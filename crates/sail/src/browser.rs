@@ -26,6 +26,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::{AutoPip, MediaState, TabId};
 use sail_webkit::{WebEvent, WebView, focus_host};
 
+use crate::adblock::Adblock;
 use crate::style;
 
 actions!(
@@ -147,6 +148,7 @@ impl Browser {
         let subscriptions = vec![
             cx.subscribe_in(&address, window, Self::on_address_event),
             cx.observe_window_activation(window, |this, window, cx| this.update_in_view(window, cx)),
+            cx.observe_global_in::<Adblock>(window, |this, _, cx| this.apply_rules(cx)),
             cx.observe_window_visibility(window, |this, visibility, window, cx| {
                 this.visible = visibility.is_visible();
                 this.update_in_view(window, cx);
@@ -211,6 +213,7 @@ impl Browser {
             tab.opened = true;
             tab.loading = true;
         }
+        tab.web.set_rule_lists(&cx.global::<Adblock>().lists());
         let index = if self.tabs.is_empty() { 0 } else { self.active + 1 };
         self.tabs.insert(index, tab);
         self.select(index, window, cx);
@@ -283,6 +286,14 @@ impl Browser {
             tab.web.set_picture_in_picture(true);
         } else if hide {
             tab.web.set_visible(false);
+        }
+    }
+
+    /// New blocking rules arrived: every page uses them from now on.
+    fn apply_rules(&mut self, cx: &mut Context<Self>) {
+        let lists = cx.global::<Adblock>().lists();
+        for tab in &self.tabs {
+            tab.web.set_rule_lists(&lists);
         }
     }
 

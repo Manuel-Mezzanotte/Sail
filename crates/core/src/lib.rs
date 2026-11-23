@@ -2,6 +2,7 @@
 //! tested on its own: what the address bar opens and when a video goes
 //! picture-in-picture by itself.
 
+pub mod adblock;
 mod address;
 mod pip;
 

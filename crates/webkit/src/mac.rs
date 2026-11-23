@@ -350,6 +350,17 @@ impl WebView {
         unsafe { self.view.stopLoading() };
     }
 
+    /// Replaces the blocking rules applied to this page. WebKit applies them
+    /// from the next request on.
+    pub fn set_rule_lists(&self, lists: &[crate::RuleList]) {
+        unsafe {
+            self.content.removeAllContentRuleLists();
+            for list in lists {
+                self.content.addContentRuleList(&list.0);
+            }
+        }
+    }
+
     /// Gives the page the keyboard.
     pub fn focus(&self) {
         unsafe {

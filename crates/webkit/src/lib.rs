@@ -6,10 +6,14 @@
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod rules;
 mod scripts;
 
 #[cfg(target_os = "macos")]
 pub use mac::{WebView, focus_host};
+#[cfg(target_os = "macos")]
+pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
 
 use sail_core::{MediaState, TabId};
 

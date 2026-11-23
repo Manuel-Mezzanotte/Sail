@@ -3,8 +3,10 @@
 //! GPUI draws the window (tabs, address bar); each page is the system's
 //! `WKWebView`, placed where the window leaves room for it.
 
+mod adblock;
 mod browser;
 mod menus;
+mod paths;
 mod style;
 
 use gpui::{App, QuitMode};
@@ -24,6 +26,7 @@ fn main() {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         menus::init(cx);
+        adblock::init(cx);
         browser::open_window(addresses, cx);
         cx.activate(true);
     });
