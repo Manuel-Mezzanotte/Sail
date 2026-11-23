@@ -16,6 +16,7 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Sessione salvata:** preferiti, spazi e schede tornano come li hai lasciati, con la cronologia avanti/indietro di ogni scheda. All’avvio le schede restano addormentate finché non le apri.
 - **Schede addormentate:** una scheda ferma da 15 minuti, senza nulla che suona, chiude la sua pagina e libera la memoria; quando la riapri torna dov’era. Nella barra laterale si riconosce perché è più chiara.
 - **Adblock nativo:** EasyList, EasyPrivacy ed EasyList Italia convertite in regole di WebKit, che blocca dentro il suo processo di rete senza costo per le pagine. Le liste si aggiornano da sole ogni 4 giorni.
+- **Impostazioni (⌘,):** il motore di ricerca (Google, DuckDuckGo, Bing, Ecosia, Kagi, Startpage), dopo quanto addormentare le schede, l'adblock acceso o spento anche per singolo sito, i permessi e lo zoom ricordati, la cancellazione di cronologia e dati dei siti, e il pulsante per fare di Sail il browser predefinito.
 - **Download:** finiscono in ~/Download (con il nome libero successivo, se c’è già) e sono marcati come scaricati da internet, come fa Safari. La freccia in basso mostra l’avanzamento e apre l’elenco: clic per aprire il file, cartella per vederlo nel Finder.
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
 - **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
@@ -56,6 +57,7 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 
 | Tasti | Azione |
 |---|---|
+| ⌘, | Impostazioni |
 | ⌘N | Nuova finestra (anche dal Dock) |
 | ⌘⇧W | Chiudi finestra |
 | ⌘T | Barra comandi per una nuova scheda |

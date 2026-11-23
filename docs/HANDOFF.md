@@ -159,6 +159,24 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
 - **Riapri scheda chiusa (⌘⇧T):** ogni finestra ricorda le ultime 25 schede chiuse, con la loro cronologia, e le riapre nel loro spazio.
 - **Ripristino di macOS spento:** le finestre di Sail non sono «restorable» (`opt_out_of_restoration`). Sail riapre già da sola la sua sessione; dopo una chiusura improvvisa macOS chiedeva anche lui di riaprire le finestre.
 
+### Le impostazioni di Sail
+
+⌘, (o Sail → Impostazioni…, o il comando «Impostazioni» nella barra comandi) apre una **finestra a parte** (`settings_window.rs`), come nelle altre app del Mac: lì GPUI disegna liberamente, perché sotto non c'è nessuna pagina. Una sola finestra: se è già aperta torna davanti. Ogni modifica si scrive subito in `settings.json` (`settings::update`), e le finestre del browser la seguono perché osservano le impostazioni.
+- **Generale:**
+  - il motore di ricerca: Google, DuckDuckGo, Bing, Ecosia, Kagi o Startpage (`core::SEARCH_ENGINES`; quello che si scrive passa da `settings::resolve`);
+  - l'attesa prima che una scheda ferma dorma: 5, 15, 30 minuti, un'ora o mai (`may_sleep_after`);
+  - il video nella barra laterale;
+  - il browser predefinito: un pulsante chiede a macOS di cambiarlo (`system::become_default_browser`), e macOS chiede conferma all'utente. Si vede solo nell'app installata.
+- **Privacy e siti:**
+  - l'adblock acceso o spento in generale, e i siti dove è spento, da riaccendere;
+  - i permessi e lo zoom ricordati per ogni sito, da dimenticare;
+  - cancellare la cronologia o i dati dei siti (cookie, accessi, dati salvati, cache: `system::clear_website_data`), dopo una conferma con il pulsante rosso.
+- **Informazioni:** la versione e la cartella dei dati, da mostrare nel Finder.
+
+**L'adblock per sito:** le regole di blocco valgono per ogni scheda (il suo `WKUserContentController`). Una pagina su un sito con l'adblock spento non ne riceve nessuna; quando una pagina passa a un altro sito le regole cambiano con lei (`follow_site_rules`). Si spegne dal clic destro sulla scheda o dal comando «Adblock su questo sito»: la pagina si ricarica, perché WebKit applica le regole dalla richiesta successiva.
+
+Nel menu Sail c'è anche «Informazioni su Sail», il pannello standard di macOS con la versione dell'`Info.plist`.
+
 ### Le impostazioni di WebKit
 
 In `configure` (`mac.rs`):
@@ -264,7 +282,8 @@ Quando una pagina riferisce la sua icona, Sail la scarica una volta con `curl` e
 ### Dove tiene i dati
 
 `~/Library/Application Support/Sail`, oppure la cartella in **`SAIL_DATA_DIR`**:
-- `session.json`, `history.sqlite`, `downloads.json`, `settings.json`;
+- `session.json`, `history.sqlite`, `downloads.json`;
+- `settings.json`: motore di ricerca, adblock, attesa del sonno, video nella barra laterale, profilo di WebKit;
 - `sites.json`: per ogni sito lo zoom e i permessi ricordati (`core/src/sites.rs`);
 - `adblock/` (le liste scaricate e `state.json`);
 - `favicons/`.
@@ -325,10 +344,11 @@ Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento; poi i
 Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
 1. **Le basi:** finestre di dialogo delle pagine, file da caricare, accesso HTTP, permessi, pagine aperte da altre pagine legate alla loro, zoom per sito, stampa, schede chiuse.
 2. **Le sovrimpressioni:** la barra comandi al posto del campo degli indirizzi, la ricerca nella pagina, l'indirizzo del link sotto il puntatore, i menu nativi del clic destro.
+3. **Le impostazioni:** la finestra con ⌘,, il motore di ricerca, il sonno delle schede, l'adblock per sito, la cancellazione di cronologia e dati.
 
 ### Come è stato verificato
 
-- **45 test** (37 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **49 test** (41 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -352,6 +372,7 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
     - la posizione chiesta e rifiutata con «Ricorda»: scritta in `sites.json`, e la volta dopo rifiutata senza chiedere;
     - lo zoom dai menu, salvato per il sito, con l'etichetta che lo azzera;
     - chiudi e riapri scheda, e il pannello di stampa con l'anteprima della pagina.
+  - la tappa 3 nell'app di prova: la finestra delle impostazioni e le sue tre sezioni; DuckDuckGo, «Mai» e il video nella barra laterale spento, scritti in `settings.json`; la cronologia cancellata dopo la conferma, con l'avviso e il conteggio a zero;
   - la tappa 2, con tastiera e mouse veri nell'app di prova:
     - la barra comandi sopra la pagina viva, scurita; ⌘L con l'indirizzo selezionato, ⌘T vuota con le altre schede;
     - «spazio» propone la ricerca e il comando «Nuovo spazio»: freccia giù e Invio lo esegue;
@@ -385,7 +406,8 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - scegliere davvero un file da caricare;
   - entrare in un sito con la password giusta (i campi password li compila solo l'autore);
   - una videochiamata con fotocamera e microfono consentiti;
-  - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo.
+  - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo;
+- della tappa 3: l'adblock spento su un sito dal clic destro sulla scheda, «Rendi predefinito» nell'app installata, la cancellazione dei dati dei siti (fa uscire da tutti gli accessi).
 
 ### Punti deboli noti
 
@@ -403,8 +425,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 - riordinare le schede trascinandole, e spostarle fra spazi;
 - **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
-- una pagina della cronologia e una delle impostazioni;
-- adblock disattivabile per un sito;
+- una pagina della cronologia;
 - barra laterale ridimensionabile o nascondibile;
 - un'anteprima della pagina sulle schede addormentate (`takeSnapshot`);
 - sospensione anche sotto pressione di memoria del sistema;

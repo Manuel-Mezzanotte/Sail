@@ -148,10 +148,12 @@ impl SettingsView {
 
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = HistoryStore::count(cx);
-        let message = format!(
-            "Sail dimenticherà {} visitate. Le schede aperte restano.",
-            if count == 1 { "la pagina".to_string() } else { format!("le {count} pagine") }
-        );
+        let pages = if count == 1 {
+            "la pagina visitata".to_string()
+        } else {
+            format!("le {count} pagine visitate")
+        };
+        let message = format!("Sail dimenticherà {pages}. Le schede aperte restano.");
         self.confirm("Cancellare la cronologia?", &message, "Cancella", window, cx, |this, cx| {
             HistoryStore::clear(cx);
             this.say("Cronologia cancellata.", cx);
