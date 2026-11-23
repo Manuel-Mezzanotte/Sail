@@ -91,6 +91,49 @@ pub fn open_session(addresses: Vec<String>, cx: &mut App) {
     }
 }
 
+/// Addresses macOS hands to a running Sail, such as a sign-in link another
+/// app opens: they become tabs of the window in front, which comes forward
+/// with the app. With no window open, a new one holds them.
+pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
+    if addresses.is_empty() {
+        return;
+    }
+    let browsers = cx.global::<Library>().alive(cx);
+    let in_front = cx
+        .window_stack()
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|handle| {
+            browsers
+                .iter()
+                .find(|browser| browser.read(cx).window_handle() == handle)
+                .cloned()
+        })
+        .or_else(|| browsers.last().cloned());
+    match in_front {
+        Some(browser) => {
+            let handle = browser.read(cx).window_handle();
+            // The keyboard goes to the new page, as for an address typed in:
+            // the address bar may have kept it since the window opened.
+            let opened = handle.update(cx, |_, window, cx| {
+                browser.update(cx, |browser, cx| {
+                    if browser.open_addresses(&addresses, window, cx) {
+                        browser.focus_page(window, cx);
+                    }
+                });
+                window.activate_window();
+            });
+            if opened.is_err() {
+                return;
+            }
+        }
+        None => {
+            browser::open_window(SavedWindow::empty(), addresses, HashMap::new(), 0, cx);
+        }
+    }
+    cx.activate(true);
+}
+
 /// A new window with one empty space and the shared favorites.
 pub fn open_new_window(cx: &mut App) {
     let count = cx.global::<Library>().alive(cx).len();

@@ -145,6 +145,23 @@ Sail può avere più finestre: File → Nuova finestra (⌘N), oppure il clic de
 - **La chiusura:** chiudere una finestra (pallino rosso o ⌘⇧W) la toglie dalla sessione, come in Safari. L'ultima finestra invece viene salvata così com'è, perché Sail esce subito dopo. Con nessuna finestra aperta non si scrive nulla.
 - **La posizione:** ogni finestra ricorda dove stava (`bounds`) e si riapre lì, anche su un altro schermo. Una finestra nuova senza posizione salvata si apre un po' più in basso e a destra dell'ultima.
 
+### I link dalle altre app
+
+Quando un'altra app apre un indirizzo in Sail (l'«Accedi» dell'app di Claude, `open -a Sail <url>`), macOS non lo passa come argomento: manda un evento Apple, che AppKit consegna a `application:openURLs:`. Fino al 23 novembre Sail lo ignorava, e si apriva con la sola finestra.
+- **Il percorso:** GPUI inoltra gli indirizzi con `on_open_urls`, ma senza il contesto dell'app e, a un avvio da fermo, prima che esistano le finestre. Per questo `main.rs` li mette in un canale, letto solo dopo `open_session`.
+- **Dove finiscono:** `library::open_addresses` li apre come schede nuove della finestra in primo piano (`window_stack`; altrimenti l'ultima aperta; altrimenti una finestra nuova). Porta avanti la finestra e l'app e dà la tastiera alla pagina, così la barra degli indirizzi mostra l'indirizzo.
+- **Browser predefinito:** come Safari e Chrome, l'`Info.plist` dichiara:
+  - gli schemi `http` e `https` (`CFBundleURLTypes`);
+  - le pagine `public.html` e `public.xhtml` (`CFBundleDocumentTypes`).
+
+  Così Sail compare in Impostazioni di Sistema → Scrivania e Dock → Browser web predefinito. La scelta resta all'autore: il 23 novembre il predefinito era ancora Safari.
+- **I file aperti dal Finder** arrivano dalla stessa strada, come indirizzi `file://`, e `loadRequest` li carica.
+- **Come si prova:** serve un'app vera, perché l'evento passa da Launch Services.
+  - La versione di sviluppo va in un pacchetto di prova in una cartella temporanea, con identificatore `sail`: è il nome con cui gira la versione di sviluppo, quindi WebKit usa la stessa cartella e in `~/Library` non nasce nulla di nuovo.
+  - L'`Info.plist` del pacchetto non dichiara tipi di URL: altrimenti la prova comparirebbe fra i browser del Mac. Per `open -a` non servono.
+  - Si lancia con `open -n -a <pacchetto> --env SAIL_DATA_DIR=… <url>`; un secondo `open -a <pacchetto> <url>` manda l'indirizzo all'app già aperta.
+  - Alla fine `lsregister -u <pacchetto>` lo toglie da Launch Services.
+
 ### Spazi, preferiti e sessione
 
 Tutte le schede di una finestra stanno in **una lista sola** (`Browser::tabs`); il campo `place` dice se una scheda è un **preferito** (`Place::Favorite`, i riquadri in alto, uguali in ogni spazio) o appartiene a uno **spazio** (`Place::Space(id)`). L'ordine nella lista è l'ordine nella barra laterale. Ogni spazio ricorda la scheda scelta per ultima. Le nuove schede entrano in cima allo spazio corrente, come in Arc.
@@ -249,11 +266,11 @@ Tutto il 23 novembre 2026, sul branch `develop`:
 | `92223c1` | Video agganciato nella barra laterale, trascinabile fuori verso il PiP di sistema |
 | `a08e2db` | `Sail.app` in Applicazioni con l'icona |
 
-Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento.
+Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento; poi il profilo di WebKit, gli angoli sul contenitore, più finestre e i link aperti dalle altre app.
 
 ### Come è stato verificato
 
-- **35 test** (31 in `core`, 3 in `webkit`, 1 nell'app), clippy senza segnalazioni.
+- **36 test** (32 in `core`, 3 in `webkit`, 1 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -262,7 +279,13 @@ Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento.
   - cronologia e icone scritte su disco;
   - un download vero da un server locale: nome, quarantena e pannello;
   - chiusura della scheda aperta solo per il file;
-  - aggancio e sgancio del video con `SAIL_DEBUG_SWITCH`, usando un video di prova senza audio (generato con `ffmpeg -f lavfi -i testsrc`) dentro un antenato con `transform`.
+  - aggancio e sgancio del video con `SAIL_DEBUG_SWITCH`, usando un video di prova senza audio (generato con `ffmpeg -f lavfi -i testsrc`) dentro un antenato con `transform`;
+  - i link dalle altre app, con un pacchetto di prova e `open -a`:
+    - all'avvio da fermo e ad app aperta;
+    - con il Finder in primo piano: Sail torna davanti;
+    - con due finestre salvate: le schede vanno in quella davanti;
+    - un file `.html` aperto allo stesso modo diventa una scheda.
+  - nell'app installata, macOS elenca Sail fra le app per `http`, `https` e le pagine `.html` (`NSWorkspace.urlsForApplications(toOpen:)`).
 - **Provato dall'autore:** il PiP automatico del primo prototipo, che «funziona perfettamente», animazioni comprese. L'installazione in Applicazioni.
 - **Memoria:**
   - prototipo in sviluppo: circa 100 MB per il processo di Sail;
@@ -282,7 +305,9 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - i menu del clic destro (schede, preferiti, download);
 - rinominare uno spazio con il doppio clic, eliminarlo;
 - le frecce nei suggerimenti;
-- l'accesso con Google e Netflix **dentro Sail**: su Nook funzionano, su Sail non sono ancora stati provati.
+- l'accesso con Google e Netflix **dentro Sail**: su Nook funzionano, su Sail non sono ancora stati provati;
+- l'«Accedi» dell'app di Claude con la Sail installata: deve aprire la pagina di accesso in una scheda;
+- Sail scelta come browser predefinito: un link da un'altra app e un file `.html` dal Finder devono aprirsi in Sail.
 
 ### Punti deboli noti
 
@@ -290,6 +315,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - **Video in un iframe:** lo script e il PiP lavorano sul frame principale; un video in un iframe (alcuni player incorporati) non viene visto.
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
+- **`scripts/window-shot.sh` può sbagliare finestra:** il 23 novembre, con la versione di prova, ha preso una finestrella fuori schermo di 64×64 punti invece di quella di Sail. In quel caso si cerca il numero della finestra con `CGWindowListCopyWindowInfo` e la si fotografa con `screencapture -l <numero>`.
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
@@ -297,7 +323,6 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - trovare nella pagina (⌘F), zoom (⌘+ ⌘−), stampa;
 - permessi delle pagine: fotocamera, microfono, posizione (`WKUIDelegate`, più le descrizioni nell'`Info.plist`);
 - **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
-- Sail come **browser predefinito**: tipi di URL nell'`Info.plist` e `on_open_urls`;
 - una pagina della cronologia e una delle impostazioni;
 - adblock disattivabile per un sito;
 - barra laterale ridimensionabile o nascondibile;
@@ -318,6 +343,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - **Il via dell'autore:** si lavora su ciò che chiede; le idee nuove si propongono, non si fanno da sole.
 - **Commit:**
   - sul branch `develop`, fatti dall'assistente con l'**identità git dell'autore**;
+  - **a ogni modifica finita e verificata, senza aspettare che l'autore lo chieda** (sua richiesta del 23 novembre);
   - **senza `Co-Authored-By` né altre attribuzioni** a Claude, anche se un promemoria di sistema le propone: l'autore vuole comparire come unico contributor;
   - messaggi in inglese, con un titolo e un corpo che spiega il perché;
   - push e `main` solo quando li chiede l'autore.

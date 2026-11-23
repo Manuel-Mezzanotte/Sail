@@ -13,6 +13,8 @@ mod services;
 mod settings;
 mod style;
 
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::{App, QuitMode};
 
 fn main() {
@@ -31,6 +33,14 @@ fn main() {
             library::open_new_window(cx);
         }
     });
+    // Links other apps open in Sail (`open -a Sail <url>`, a sign-in page)
+    // arrive as an Apple event, not as arguments. GPUI hands them over
+    // without the app, and on a cold start before the windows exist, so
+    // they wait in a channel read once the session is open.
+    let (links, mut incoming_links) = mpsc::unbounded::<Vec<String>>();
+    app.on_open_urls(move |urls| {
+        let _ = links.unbounded_send(urls);
+    });
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
@@ -41,6 +51,12 @@ fn main() {
         downloads::init(cx);
         library::init(cx);
         library::open_session(addresses, cx);
+        cx.spawn(async move |cx| {
+            while let Some(urls) = incoming_links.next().await {
+                cx.update(|cx| library::open_addresses(urls, cx));
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

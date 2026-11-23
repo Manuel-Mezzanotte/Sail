@@ -21,8 +21,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, SharedString,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Pixels,
+    SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
+    point, px, size,
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
@@ -227,6 +228,9 @@ pub fn open_window(
 pub struct Browser {
     /// The window's `NSView`, the parent of every page.
     host: NonNull<c_void>,
+    /// The window this browser fills, to reach it from outside: a link
+    /// another app opens lands in the window in front.
+    window: AnyWindowHandle,
     pub tabs: Vec<Tab>,
     pub spaces: Vec<Space>,
     /// The index of the space shown in the sidebar.
@@ -314,6 +318,7 @@ impl Browser {
 
         let mut browser = Self {
             host,
+            window: Window::window_handle(window),
             tabs: Vec::new(),
             spaces: Vec::new(),
             current: 0,
@@ -337,13 +342,7 @@ impl Browser {
             _subscriptions: subscriptions,
         };
         browser.restore(saved, states, window, cx);
-        let urls: Vec<String> = addresses
-            .iter()
-            .filter_map(|text| sail_core::resolve(text))
-            .collect();
-        for url in urls {
-            browser.open_tab(Some(url), window, cx);
-        }
+        browser.open_addresses(&addresses, window, cx);
         if browser.active.is_none() {
             browser.focus_address(window, cx);
         }
@@ -667,6 +666,26 @@ impl Browser {
     }
 
     // MARK: Tabs
+
+    pub fn window_handle(&self) -> AnyWindowHandle {
+        self.window
+    }
+
+    /// Opens each address or search in a new tab of the current space; the
+    /// last one is selected. Says whether any tab opened.
+    pub fn open_addresses(
+        &mut self,
+        addresses: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut opened = false;
+        for url in addresses.iter().filter_map(|text| sail_core::resolve(text)) {
+            self.open_tab(Some(url), window, cx);
+            opened = true;
+        }
+        opened
+    }
 
     /// Opens a tab at the top of the current space and selects it.
     fn open_tab(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
