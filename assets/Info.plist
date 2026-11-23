@@ -30,6 +30,14 @@
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Sail usa la fotocamera solo per i siti a cui lo permetti, per esempio in una videochiamata.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sail usa il microfono solo per i siti a cui lo permetti, per esempio in una videochiamata.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Sail condivide la tua posizione solo con i siti a cui lo permetti.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Sail condivide la tua posizione solo con i siti a cui lo permetti.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

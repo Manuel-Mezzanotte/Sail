@@ -9,8 +9,8 @@ use crate::library::NewWindow;
 use crate::settings::{self, Settings};
 use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
-    NextTab, PreviousSpace, PreviousTab, Reload, SuggestionDown, SuggestionUp, ToggleFavorite,
-    TogglePictureInPicture,
+    NextTab, PreviousSpace, PreviousTab, Print, Reload, ReopenClosedTab, SuggestionDown, SuggestionUp,
+    ToggleFavorite, TogglePictureInPicture, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip]);
@@ -52,6 +52,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-n", NewSpace, None),
         KeyBinding::new("cmd-alt-right", NextSpace, None),
         KeyBinding::new("cmd-alt-left", PreviousSpace, None),
+        KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
+        KeyBinding::new("cmd-p", Print, None),
+        // ⌘+ is its own key on an Italian keyboard, ⌘= on an American one.
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-shift-=", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
         // In the address bar: move through the suggestions, or give up.
         KeyBinding::new("up", SuggestionUp, Some("Input")),
         KeyBinding::new("down", SuggestionDown, Some("Input")),
@@ -80,11 +88,14 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Nuova finestra", NewWindow),
             MenuItem::action("Nuova scheda", NewTab),
             MenuItem::action("Apri indirizzo…", FocusAddress),
+            MenuItem::action("Riapri scheda chiusa", ReopenClosedTab),
             MenuItem::separator(),
             MenuItem::action("Chiudi scheda", CloseTab),
             MenuItem::action("Chiudi finestra", CloseWindow),
             MenuItem::separator(),
             MenuItem::action("Nuovo spazio", NewSpace),
+            MenuItem::separator(),
+            MenuItem::action("Stampa…", Print),
         ]),
         Menu::new("Modifica").items([
             MenuItem::os_action("Annulla", Undo, OsAction::Undo),
@@ -97,6 +108,10 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("Vista").items([
             MenuItem::action("Ricarica", Reload),
+            MenuItem::separator(),
+            MenuItem::action("Dimensioni reali", ZoomReset),
+            MenuItem::action("Ingrandisci", ZoomIn),
+            MenuItem::action("Riduci", ZoomOut),
             MenuItem::separator(),
             MenuItem::action("Indietro", GoBack),
             MenuItem::action("Avanti", GoForward),

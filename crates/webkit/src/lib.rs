@@ -5,6 +5,8 @@
 //! moves them, and passes along what they report.
 
 #[cfg(target_os = "macos")]
+pub mod dialogs;
+#[cfg(target_os = "macos")]
 mod downloads;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -15,10 +17,15 @@ mod scripts;
 #[cfg(target_os = "macos")]
 pub use downloads::{Download, downloads_dir};
 #[cfg(target_os = "macos")]
-pub use mac::{WebView, focus_host, new_profile_id};
+pub use mac::{NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration};
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
 
+use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+
+use sail_core::sites::Permission;
 use sail_core::{MediaState, TabId};
 
 /// Something a page did that Sail shows or acts on. Events arrive on the
@@ -49,6 +56,82 @@ pub enum WebEvent {
     DownloadNamed { id: u64, path: std::path::PathBuf },
     DownloadFinished(u64),
     DownloadFailed(u64),
+    /// The page shows one of its sheets (an alert, a file to choose, a name
+    /// and password): its tab should be the one in view.
+    Attention(TabId),
+    /// A page opened another (`window.open`, `target="_blank"`) that stays
+    /// tied to it, so a sign-in window can answer its opener. WebKit already
+    /// made the view and loads `url` in it.
+    #[cfg(target_os = "macos")]
+    NewPage { opener: TabId, page: NewPage, url: String },
+    /// A page asks to use the camera, the microphone or the location.
+    Permission(PermissionRequest),
+    /// A page that another opened closed itself (`window.close()`).
+    CloseRequested(TabId),
+    /// The page's process ended: WebKit shows nothing until it reloads.
+    Crashed(TabId),
+}
+
+/// A page waiting to know whether it may use something. Dropping it
+/// unanswered refuses.
+#[derive(Clone)]
+pub struct PermissionRequest {
+    pub tab: TabId,
+    /// The asking site, its host without `www.`.
+    pub site: String,
+    pub permission: Permission,
+    reply: Rc<RefCell<Reply>>,
+}
+
+struct Reply(Option<Box<dyn FnOnce(bool)>>);
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if let Some(reply) = self.0.take() {
+            reply(false);
+        }
+    }
+}
+
+impl PermissionRequest {
+    pub fn new(
+        tab: TabId,
+        site: String,
+        permission: Permission,
+        reply: impl FnOnce(bool) + 'static,
+    ) -> Self {
+        Self {
+            tab,
+            site,
+            permission,
+            reply: Rc::new(RefCell::new(Reply(Some(Box::new(reply))))),
+        }
+    }
+
+    /// Answers the page; only the first answer counts.
+    pub fn answer(&self, allowed: bool) {
+        let reply = self.reply.borrow_mut().0.take();
+        if let Some(reply) = reply {
+            reply(allowed);
+        }
+    }
+}
+
+impl fmt::Debug for PermissionRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PermissionRequest")
+            .field("tab", &self.tab)
+            .field("site", &self.site)
+            .field("permission", &self.permission)
+            .finish()
+    }
+}
+
+impl PartialEq for PermissionRequest {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.reply, &other.reply)
+    }
 }
 
 /// Where a view sends its events.
@@ -100,6 +183,28 @@ mod tests {
         let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>Safari</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>27.2</string>\n</dict>";
         assert_eq!(safari_version(plist).as_deref(), Some("27.2"));
         assert_eq!(safari_version("binary"), None);
+    }
+
+    #[test]
+    fn a_permission_is_answered_once_and_refused_if_forgotten() {
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let record = |answers: &Rc<RefCell<Vec<bool>>>| {
+            let answers = answers.clone();
+            move |allowed| answers.borrow_mut().push(allowed)
+        };
+        let request = PermissionRequest::new(1, "a.it".into(), Permission::Camera, record(&answers));
+        let copy = request.clone();
+        request.answer(true);
+        copy.answer(false);
+        drop((request, copy));
+        assert_eq!(*answers.borrow(), vec![true]);
+
+        let forgotten = PermissionRequest::new(1, "a.it".into(), Permission::Camera, record(&answers));
+        let copy = forgotten.clone();
+        drop(forgotten);
+        assert_eq!(*answers.borrow(), vec![true], "a copy still holds the question");
+        drop(copy);
+        assert_eq!(*answers.borrow(), vec![true, false]);
     }
 
     #[test]

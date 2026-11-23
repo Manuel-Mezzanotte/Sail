@@ -18,7 +18,9 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
 - **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
 - **Link dalle altre app:** un indirizzo che un'altra app apre in Sail, per esempio una pagina di accesso, diventa una scheda della finestra in primo piano, e Sail passa davanti. Lo stesso vale per una pagina `.html` aperta dal Finder.
-- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda; clic destro su una scheda o un preferito per gli altri comandi.
+- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda. Le finestrelle di accesso (per esempio «Accedi con Google») restano legate alla pagina che le ha aperte e, quando si chiudono, Sail torna lì. Clic destro su una scheda o un preferito per gli altri comandi.
+- **Le richieste delle pagine** usano le finestre di macOS: avvisi e conferme, i file da caricare, nome e password chiesti dal server. Per fotocamera, microfono e posizione Sail chiede sito per sito, e può ricordare la risposta.
+- **Zoom per sito:** ⌘+ e ⌘− cambiano lo zoom e Sail lo ricorda per quel sito. La percentuale compare in alto; un clic la riporta al 100%.
 
 ## Installazione
 
@@ -56,6 +58,9 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 | ⌘⇧W | Chiudi finestra |
 | ⌘T | Nuova scheda |
 | ⌘W | Chiudi scheda (un preferito si addormenta soltanto) |
+| ⌘⇧T | Riapri l'ultima scheda chiusa |
+| ⌘+ / ⌘− / ⌘0 | Ingrandisci / riduci / dimensioni reali |
+| ⌘P | Stampa |
 | ⌘L | Barra degli indirizzi |
 | ⌘R | Ricarica |
 | ⌘[ / ⌘] | Indietro / avanti |

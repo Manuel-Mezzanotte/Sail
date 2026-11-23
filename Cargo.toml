@@ -19,8 +19,8 @@ url = "2.5"
 
 objc2 = "0.6.5"
 block2 = "0.6"
-objc2-foundation = { version = "0.3.2", features = ["NSKeyValueObserving", "NSDictionary", "NSString", "NSURL", "NSURLRequest", "NSError", "NSGeometry", "NSValue", "NSNotification", "NSOperation"] }
-objc2-app-kit = { version = "0.3.2", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSRunningApplication", "NSEvent"] }
+objc2-foundation = { version = "0.3.2", features = ["NSKeyValueObserving", "NSDictionary", "NSString", "NSURL", "NSURLRequest", "NSError", "NSGeometry", "NSValue", "NSNotification", "NSOperation", "NSArray", "NSURLAuthenticationChallenge", "NSURLCredential", "NSURLProtectionSpace", "NSURLSession"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSRunningApplication", "NSEvent", "NSAlert", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSTextField", "NSSecureTextField", "NSControl", "NSButton", "NSCell", "NSAppearance", "NSPrintOperation", "NSPrintInfo"] }
 raw-window-handle = "0.6"
 objc2-web-kit = { version = "0.3.2", features = [
     "WKWebView",
@@ -44,6 +44,10 @@ objc2-web-kit = { version = "0.3.2", features = [
     "WKDownloadDelegate",
     "WKNavigationResponse",
     "WKSnapshotConfiguration",
+    "WKOpenPanelParameters",
+    "WKSecurityOrigin",
+    "WKFindConfiguration",
+    "WKFindResult",
     "block2",
     "objc2-app-kit",
 ] }

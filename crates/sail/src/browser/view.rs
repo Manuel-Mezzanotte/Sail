@@ -10,7 +10,7 @@ use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use sail_core::TabId;
 
-use super::{Browser, GoBack, GoForward, NewSpace, NewTab, Reload, SpaceId, Tab, place};
+use super::{Browser, GoBack, GoForward, NewSpace, NewTab, Reload, SpaceId, Tab, ZoomReset, place};
 use sail_core::downloads::format_size;
 
 use crate::downloads::{self, Downloads, Item, Status};
@@ -51,6 +51,11 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_suggestion_up))
             .on_action(cx.listener(Self::on_suggestion_down))
             .on_action(cx.listener(Self::on_address_escape))
+            .on_action(cx.listener(Self::on_zoom_in))
+            .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_zoom_reset))
+            .on_action(cx.listener(Self::on_print))
+            .on_action(cx.listener(Self::on_reopen_closed_tab))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab.
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -114,6 +119,8 @@ impl Browser {
         let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
         let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
         let opened = tab.is_some_and(Tab::opened);
+        let zoom = self.active_zoom();
+        let zoomed = opened && (zoom - 1.0).abs() > 0.001;
         div()
             .id("top-row")
             .h(px(style::TOP_ROW))
@@ -129,6 +136,29 @@ impl Browser {
                 } else {
                     window.start_window_move();
                 }
+            })
+            // The page's zoom, when it is not 100%: a click resets it.
+            .when(zoomed, |row| {
+                row.child(
+                    div()
+                        .id("zoom")
+                        .h(px(22.))
+                        .px(px(7.))
+                        .mr(px(2.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .bg(style::veil(0.07))
+                        .text_size(px(11.))
+                        .text_color(style::muted())
+                        .cursor_pointer()
+                        .hover(|pill| pill.bg(style::veil(0.11)).text_color(style::text()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_zoom_reset(&ZoomReset, window, cx);
+                        }))
+                        .child(sail_core::sites::zoom_label(zoom)),
+                )
             })
             .child(icon_button(
                 "back",
@@ -762,9 +792,9 @@ impl Browser {
                                     .get()
                                     .map(|content| f32::from(content.size.width))
                                     .unwrap_or(1000.);
-                                web.set_page_zoom(
+                                web.set_dock_scale(Some(
                                     (f32::from(bounds.size.width) / page_width.max(1.)).clamp(0.1, 1.) as f64,
-                                );
+                                ));
                             },
                             |_, _, _, _| {},
                         )

@@ -9,7 +9,9 @@ pub mod downloads;
 pub mod history;
 mod pip;
 pub mod session;
+pub mod sites;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use address::{SEARCH_URL, resolve};
@@ -27,6 +29,15 @@ pub fn may_sleep(idle: Duration, selected: bool, media: MediaState) -> bool {
 
 /// Identifies a tab for as long as Sail runs.
 pub type TabId = u64;
+
+static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
+
+/// A tab id no other tab of any window has. Pages opened by a page
+/// (`window.open`) are made inside WebKit's callback, before Sail's window
+/// hears of them, so ids come from one place.
+pub fn new_tab_id() -> TabId {
+    NEXT_TAB.fetch_add(1, Ordering::Relaxed)
+}
 
 #[cfg(test)]
 mod tests {

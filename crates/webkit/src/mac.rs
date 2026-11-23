@@ -12,28 +12,35 @@
 
 use std::cell::Cell;
 use std::ffi::{CString, c_void};
+use std::fmt;
 use std::ptr::{NonNull, null_mut};
+use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSEventModifierFlags, NSResponder, NSView};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView};
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
-    NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
-    NSURLRequest, NSUUID,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect,
+    NSSize, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
+    NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
+    NSURLAuthenticationMethodNTLM, NSURLCredential, NSURLCredentialPersistence, NSURLRequest,
+    NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKPreferences, WKScriptMessage,
-    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
-    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
-    WKWindowFeatures,
+    WKContentWorld, WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
+    WKPreferences, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use sail_core::TabId;
+use sail_core::sites::Permission;
 
-use crate::{Sink, WebEvent, parse_message, scripts};
+use crate::{PermissionRequest, Sink, WebEvent, dialogs, parse_message, scripts};
 
 /// The view's properties Sail shows; any change is reported as
 /// [`WebEvent::Changed`].
@@ -45,6 +52,8 @@ const CORNER_RADIUS: f64 = 10.0;
 pub struct DelegateIvars {
     tab: TabId,
     sink: Sink,
+    /// The window's view, where pages this one opens are put too.
+    host: Retained<NSView>,
     /// WebKit committed a page in this view at least once.
     committed: Cell<bool>,
 }
@@ -156,23 +165,221 @@ define_class!(
         ) {
             self.changed();
         }
+
+        /// A server asking for a name and password (HTTP authentication).
+        /// Anything else, such as a certificate check, WebKit handles.
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn authenticate(
+            &self,
+            web_view: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            completion: &block2::DynBlock<
+                dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential),
+            >,
+        ) {
+            let challenge = real_challenge(challenge);
+            let space = unsafe { challenge.protectionSpace() };
+            let method = unsafe { space.authenticationMethod() }.to_string();
+            let asks_password = unsafe {
+                [
+                    NSURLAuthenticationMethodHTTPBasic,
+                    NSURLAuthenticationMethodHTTPDigest,
+                    NSURLAuthenticationMethodNTLM,
+                    NSURLAuthenticationMethodDefault,
+                ]
+            }
+            .iter()
+            .any(|known| known.to_string() == method);
+            let window = unsafe { web_view.window() };
+            let (true, Some(window)) = (asks_password, window) else {
+                completion.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, null_mut()));
+                return;
+            };
+            self.send(WebEvent::Attention(self.ivars().tab));
+            let host = unsafe { space.host() }.to_string();
+            let message = if unsafe { challenge.previousFailureCount() } > 0 {
+                "Nome utente o password non corretti. Riprova.".to_string()
+            } else {
+                match unsafe { space.realm() }.map(|realm| realm.to_string()) {
+                    Some(realm) if !realm.is_empty() => {
+                        format!("Il sito chiede nome utente e password per «{realm}».")
+                    }
+                    _ => "Il sito chiede nome utente e password.".to_string(),
+                }
+            };
+            let user = unsafe { challenge.proposedCredential() }
+                .and_then(|credential| unsafe { credential.user() })
+                .map(|user| user.to_string())
+                .unwrap_or_default();
+            let completion = completion.copy();
+            dialogs::show_credentials(
+                &window,
+                &format!("Accedi a {host}"),
+                &message,
+                &user,
+                move |answer| match answer {
+                    Some((user, password)) => {
+                        let credential = unsafe {
+                            NSURLCredential::credentialWithUser_password_persistence(
+                                &NSString::from_str(&user),
+                                &NSString::from_str(&password),
+                                NSURLCredentialPersistence::ForSession,
+                            )
+                        };
+                        completion.call((
+                            NSURLSessionAuthChallengeDisposition::UseCredential,
+                            Retained::as_ptr(&credential).cast_mut(),
+                        ));
+                    }
+                    None => completion.call((
+                        NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
+                        null_mut(),
+                    )),
+                },
+            );
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn did_terminate(&self, _web_view: &WKWebView) {
+            self.send(WebEvent::Crashed(self.ivars().tab));
+        }
     }
 
     unsafe impl WKUIDelegate for Delegate {
-        /// `target="_blank"` and `window.open` become a new tab; WebKit gets
-        /// no view back, so the page's own request is dropped.
+        /// `target="_blank"` and `window.open` get a real view, made here
+        /// with WebKit's configuration, so the new page and its opener know
+        /// each other: a sign-in window can answer the page that opened it.
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
             _web_view: &WKWebView,
-            _configuration: &WKWebViewConfiguration,
+            configuration: &WKWebViewConfiguration,
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            if let Some(url) = request_url(action) {
-                self.send(WebEvent::OpenTab(url));
-            }
-            None
+            self.open_page(configuration, action)
+        }
+
+        /// `window.close()` in a page another page opened.
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, _web_view: &WKWebView) {
+            self.send(WebEvent::CloseRequested(self.ivars().tab));
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_alert(
+            &self,
+            web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            completion: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let Some(window) = (unsafe { web_view.window() }) else {
+                completion.call(());
+                return;
+            };
+            self.send(WebEvent::Attention(self.ivars().tab));
+            let completion = completion.copy();
+            dialogs::show_alert(&window, &page_says(frame), &message.to_string(), move || {
+                completion.call(());
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_confirm(
+            &self,
+            web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            completion: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            let Some(window) = (unsafe { web_view.window() }) else {
+                completion.call((Bool::NO,));
+                return;
+            };
+            self.send(WebEvent::Attention(self.ivars().tab));
+            let completion = completion.copy();
+            dialogs::show_confirm(&window, &page_says(frame), &message.to_string(), move |ok| {
+                completion.call((Bool::new(ok),));
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn run_prompt(
+            &self,
+            web_view: &WKWebView,
+            prompt: &NSString,
+            default: Option<&NSString>,
+            frame: &WKFrameInfo,
+            completion: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let Some(window) = (unsafe { web_view.window() }) else {
+                completion.call((null_mut(),));
+                return;
+            };
+            self.send(WebEvent::Attention(self.ivars().tab));
+            let completion = completion.copy();
+            let default = default.map(|text| text.to_string()).unwrap_or_default();
+            dialogs::show_prompt(
+                &window,
+                &page_says(frame),
+                &prompt.to_string(),
+                &default,
+                move |text| match text {
+                    Some(text) => {
+                        let text = NSString::from_str(&text);
+                        completion.call((Retained::as_ptr(&text).cast_mut(),));
+                    }
+                    None => completion.call((null_mut(),)),
+                },
+            );
+        }
+
+        /// `<input type="file">`: the system's panel, as a sheet.
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn run_open_panel(
+            &self,
+            web_view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            completion: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            let Some(window) = (unsafe { web_view.window() }) else {
+                completion.call((null_mut(),));
+                return;
+            };
+            self.send(WebEvent::Attention(self.ivars().tab));
+            let completion = completion.copy();
+            let (multiple, directories) =
+                unsafe { (parameters.allowsMultipleSelection(), parameters.allowsDirectories()) };
+            dialogs::choose_files(&window, multiple, directories, move |urls| match urls {
+                Some(urls) => completion.call((Retained::as_ptr(&urls).cast_mut(),)),
+                None => completion.call((null_mut(),)),
+            });
+        }
+
+        /// The camera or the microphone: Sail decides, from what the user
+        /// answered before or by asking.
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn request_media_capture(
+            &self,
+            _web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            decision: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let permission = if kind == WKMediaCaptureType::Camera {
+                Permission::Camera
+            } else if kind == WKMediaCaptureType::Microphone {
+                Permission::Microphone
+            } else {
+                Permission::CameraAndMicrophone
+            };
+            let decision = decision.copy();
+            self.ask_permission(site_of_origin(origin), permission, move |allowed| {
+                decision.call((grant_or_deny(allowed),));
+            });
         }
     }
 
@@ -207,14 +414,46 @@ define_class!(
         fn may_return_to_inline(&self, _web_view: &WKWebView) {
             self.send(WebEvent::PipReturn(self.ivars().tab));
         }
+
+        /// The location, through WebKit's private calls on macOS: without
+        /// them WebKit refuses every page. Newer WebKit asks with the
+        /// origin, older with the frame; whichever it has, it uses.
+        #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn request_location(
+            &self,
+            _web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            decision: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let decision = decision.copy();
+            self.ask_permission(site_of_origin(origin), Permission::Location, move |allowed| {
+                decision.call((grant_or_deny(allowed),));
+            });
+        }
+
+        #[unsafe(method(_webView:requestGeolocationPermissionForFrame:decisionHandler:))]
+        fn request_location_for_frame(
+            &self,
+            _web_view: &WKWebView,
+            frame: &WKFrameInfo,
+            decision: &block2::DynBlock<dyn Fn(Bool)>,
+        ) {
+            let origin = unsafe { frame.securityOrigin() };
+            let decision = decision.copy();
+            self.ask_permission(site_of_origin(&origin), Permission::Location, move |allowed| {
+                decision.call((Bool::new(allowed),));
+            });
+        }
     }
 );
 
 impl Delegate {
-    fn new(tab: TabId, sink: Sink, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(tab: TabId, sink: Sink, host: Retained<NSView>, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars {
             tab,
             sink,
+            host,
             committed: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
@@ -222,6 +461,37 @@ impl Delegate {
 
     fn send(&self, event: WebEvent) {
         (self.ivars().sink)(event);
+    }
+
+    /// Makes the view of a page this one opens, and hands it to Sail.
+    fn open_page(
+        &self,
+        configuration: &WKWebViewConfiguration,
+        action: &WKNavigationAction,
+    ) -> Option<Retained<WKWebView>> {
+        let mtm = MainThreadMarker::new()?;
+        let url = request_url(action)
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| "about:blank".to_string());
+        let page = WebView::build(
+            sail_core::new_tab_id(),
+            self.ivars().host.clone(),
+            self.ivars().sink.clone(),
+            configuration,
+            mtm,
+        );
+        let view: Retained<WKWebView> = Retained::into_super(page.view.clone());
+        self.send(WebEvent::NewPage {
+            opener: self.ivars().tab,
+            page: NewPage(Rc::new(page)),
+            url,
+        });
+        Some(view)
+    }
+
+    fn ask_permission(&self, site: String, permission: Permission, reply: impl FnOnce(bool) + 'static) {
+        let request = PermissionRequest::new(self.ivars().tab, site, permission, reply);
+        self.send(WebEvent::Permission(request));
     }
 
     fn changed(&self) {
@@ -315,6 +585,63 @@ fn request_url(action: &WKNavigationAction) -> Option<String> {
     Some(text.to_string())
 }
 
+/// The challenge itself. WebKit hands a proxy (`WKNSURLAuthenticationChallenge`,
+/// an `NSProxy`) that forwards every message to it; objc2's debug checks
+/// look for each method on the proxy's own class, find none and stop the
+/// app. The proxy's `forwardingTargetForSelector:` gives the real one; a
+/// real challenge answers nil and is used as it is.
+fn real_challenge(challenge: &NSURLAuthenticationChallenge) -> Retained<NSURLAuthenticationChallenge> {
+    let target: *mut NSURLAuthenticationChallenge =
+        unsafe { msg_send![challenge, forwardingTargetForSelector: sel!(protectionSpace)] };
+    // SAFETY: the proxy forwards to the challenge it wraps, a live object.
+    unsafe { Retained::retain(target) }.unwrap_or_else(|| challenge.retain())
+}
+
+/// The site behind an origin: its host without `www.`.
+fn site_of_origin(origin: &WKSecurityOrigin) -> String {
+    let host = unsafe { origin.host() }.to_string().to_ascii_lowercase();
+    match host.strip_prefix("www.") {
+        Some(site) => site.to_string(),
+        None => host,
+    }
+}
+
+/// The heading of a page's alert: who is speaking.
+fn page_says(frame: &WKFrameInfo) -> String {
+    let origin = unsafe { frame.securityOrigin() };
+    let site = site_of_origin(&origin);
+    if site.is_empty() {
+        "Messaggio dalla pagina".to_string()
+    } else {
+        format!("Messaggio da {site}")
+    }
+}
+
+fn grant_or_deny(allowed: bool) -> WKPermissionDecision {
+    if allowed {
+        WKPermissionDecision::Grant
+    } else {
+        WKPermissionDecision::Deny
+    }
+}
+
+/// A page another page opened, made inside WebKit's callback and handed to
+/// Sail's window to keep.
+#[derive(Clone)]
+pub struct NewPage(pub Rc<WebView>);
+
+impl fmt::Debug for NewPage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("NewPage").field(&self.0.tab).finish()
+    }
+}
+
+impl PartialEq for NewPage {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// One tab's page.
 pub struct WebView {
     tab: TabId,
@@ -327,7 +654,12 @@ pub struct WebView {
     host: Retained<NSView>,
     /// The last frame set, with the host's height it was computed for.
     frame: Cell<Option<[f64; 5]>>,
-    zoom: Cell<f64>,
+    /// The zoom chosen for the page's site.
+    site_zoom: Cell<f64>,
+    /// How much smaller the page is drawn while docked in the sidebar.
+    dock_scale: Cell<Option<f64>>,
+    /// The zoom WebKit has now: the two above, multiplied.
+    applied_zoom: Cell<f64>,
 }
 
 impl WebView {
@@ -348,10 +680,7 @@ impl WebView {
         // tabs; retaining it keeps it valid for this view regardless.
         let host = unsafe { Retained::retain(host.as_ptr().cast::<NSView>()) }
             .expect("the window has a view");
-        let delegate = Delegate::new(tab, sink, mtm);
-
         unsafe {
-            let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
             let config = WKWebViewConfiguration::new(mtm);
             if let Some(store) = profile.and_then(|profile| data_store(profile, mtm)) {
                 config.setWebsiteDataStore(&store);
@@ -359,8 +688,27 @@ impl WebView {
             let preferences = config.preferences();
             configure(&preferences);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
+            Self::build(tab, host, sink, &config, mtm)
+        }
+    }
 
-            let content = config.userContentController();
+    /// A page made with `config`, inside `host`: Sail's script and its
+    /// handler, the delegate, the rounded frame.
+    fn build(
+        tab: TabId,
+        host: Retained<NSView>,
+        sink: Sink,
+        config: &WKWebViewConfiguration,
+        mtm: MainThreadMarker,
+    ) -> Self {
+        let delegate = Delegate::new(tab, sink, host.clone(), mtm);
+        unsafe {
+            let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
+            // A page opened by another comes with its opener's
+            // configuration, whose controller already has Sail's handler:
+            // every page gets a controller of its own.
+            let content = WKUserContentController::new(mtm);
+            config.setUserContentController(&content);
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                 WKUserScript::alloc(mtm),
                 &NSString::from_str(scripts::PAGE),
@@ -379,7 +727,7 @@ impl WebView {
                 passthrough: Cell::new(false),
             });
             let view: Retained<PageView> =
-                msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: &*config];
+                msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: config];
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setAllowsBackForwardNavigationGestures(true);
@@ -415,7 +763,9 @@ impl WebView {
                 world,
                 host,
                 frame: Cell::new(None),
-                zoom: Cell::new(1.0),
+                site_zoom: Cell::new(1.0),
+                dock_scale: Cell::new(None),
+                applied_zoom: Cell::new(1.0),
             }
         }
     }
@@ -462,16 +812,58 @@ impl WebView {
         self.frame_view.ivars().passthrough.set(passthrough);
     }
 
-    /// WebKit's page zoom: below 1 the page keeps its width in CSS pixels
-    /// but is drawn smaller, so a narrow view does not relayout it.
-    pub fn set_page_zoom(&self, zoom: f64) {
-        if (self.zoom.get() - zoom).abs() < 0.001 {
+    /// The zoom chosen for the page's site (⌘+, ⌘−).
+    pub fn set_site_zoom(&self, zoom: f64) {
+        self.site_zoom.set(zoom);
+        self.apply_zoom();
+    }
+
+    pub fn site_zoom(&self) -> f64 {
+        self.site_zoom.get()
+    }
+
+    /// Draws the page smaller while it is docked in the sidebar, or as
+    /// usual again with `None`. The page keeps its width in CSS pixels, so a
+    /// narrow view does not relayout it.
+    pub fn set_dock_scale(&self, scale: Option<f64>) {
+        self.dock_scale.set(scale);
+        self.apply_zoom();
+    }
+
+    /// WebKit's page zoom is the site's zoom, shrunk further when docked.
+    fn apply_zoom(&self) {
+        let zoom = self.site_zoom.get() * self.dock_scale.get().unwrap_or(1.0);
+        if (self.applied_zoom.get() - zoom).abs() < 0.001 {
             return;
         }
-        self.zoom.set(zoom);
+        self.applied_zoom.set(zoom);
         let available: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(setPageZoom:)] };
         if available {
             let _: () = unsafe { msg_send![&*self.view, setPageZoom: zoom] };
+        }
+    }
+
+    /// The system's print panel for the page, as a sheet.
+    pub fn print(&self) {
+        let Some(window) = (unsafe { self.view.window() }) else {
+            return;
+        };
+        unsafe {
+            let info = NSPrintInfo::sharedPrintInfo();
+            let operation = self.view.printOperationWithPrintInfo(&info);
+            operation.setShowsPrintPanel(true);
+            operation.setShowsProgressPanel(true);
+            // WebKit's print view starts with no size, and prints blank
+            // pages until it has the page's.
+            if let Some(view) = operation.view() {
+                view.setFrame(self.view.bounds());
+            }
+            operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
+                &window,
+                None,
+                None,
+                null_mut(),
+            );
         }
     }
 
@@ -645,6 +1037,17 @@ fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retained<WKWebsite
 /// A new profile identifier.
 pub fn new_profile_id() -> String {
     NSUUID::new().UUIDString().to_string().to_lowercase()
+}
+
+/// Keeps macOS from saving and reopening the window itself: Sail reopens
+/// its own session, and after a crash macOS would otherwise ask whether to
+/// reopen windows Sail is about to restore anyway.
+pub fn opt_out_of_restoration(host: NonNull<c_void>) {
+    // SAFETY: the caller passes the window's live NSView.
+    let host = unsafe { host.cast::<NSView>().as_ref() };
+    if let Some(window) = unsafe { host.window() } {
+        unsafe { window.setRestorable(false) };
+    }
 }
 
 /// Gives the window's own view the keyboard again, for GPUI's fields.

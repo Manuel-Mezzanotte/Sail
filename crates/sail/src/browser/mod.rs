@@ -30,14 +30,16 @@ use gpui_component::input::{InputEvent, InputState};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::history::Page;
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
-use sail_core::{AutoPip, MediaState, TabId, may_sleep};
-use sail_webkit::{WebEvent, WebView, focus_host};
+use sail_core::sites::{site_of, step_zoom};
+use sail_core::{AutoPip, MediaState, TabId, may_sleep, new_tab_id};
+use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
 
 use crate::adblock::Adblock;
 use crate::downloads;
 use crate::library::{self, Favorite, FavoriteId, Library};
 use crate::services::{Favicons, HistoryStore};
 use crate::settings::Settings;
+use crate::sites::{self, SiteStore};
 
 actions!(
     sail,
@@ -58,7 +60,12 @@ actions!(
         SuggestionUp,
         SuggestionDown,
         AddressEscape,
-        CloseWindow
+        CloseWindow,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        Print,
+        ReopenClosedTab
     ]
 );
 
@@ -69,6 +76,8 @@ const PIP_SETTLE: Duration = Duration::from_millis(700);
 const SLEEP_CHECK: Duration = Duration::from_secs(30);
 /// Suggestions under the address bar.
 const SUGGESTIONS: usize = 6;
+/// Closed tabs ⌘⇧T can bring back.
+const CLOSED_KEPT: usize = 25;
 
 pub type SpaceId = u64;
 
@@ -97,6 +106,9 @@ pub struct Tab {
     last_active: Instant,
     /// The address last counted in the history.
     recorded: String,
+    /// The tab whose page opened this one (`window.open`): closing this
+    /// one, a sign-in window for instance, goes back there.
+    opener: Option<TabId>,
 }
 
 impl Tab {
@@ -115,6 +127,7 @@ impl Tab {
             saved_state: None,
             last_active: Instant::now(),
             recorded: String::new(),
+            opener: None,
         }
     }
 
@@ -176,6 +189,14 @@ pub struct Space {
     pub name: String,
     /// The tab last selected in this space.
     selected: Option<TabId>,
+}
+
+/// A closed tab, as ⌘⇧T reopens it: where it was, with its history.
+struct ClosedTab {
+    url: String,
+    title: String,
+    state: Option<Vec<u8>>,
+    space: SpaceId,
 }
 
 pub struct Renaming {
@@ -258,6 +279,8 @@ pub struct Browser {
     content: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Where the window is on screen, to reopen it there.
     bounds: Bounds<Pixels>,
+    /// The last tabs closed, the latest at the end.
+    closed: Vec<ClosedTab>,
     dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -275,6 +298,7 @@ impl Browser {
             panic!("Sail runs on macOS");
         };
         let host = appkit.ns_view;
+        sail_webkit::opt_out_of_restoration(host);
 
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Cerca o scrivi un indirizzo"));
@@ -308,6 +332,7 @@ impl Browser {
                 this.bounds = window.bounds();
                 this.dirty = true;
             }),
+            cx.observe_global_in::<SiteStore>(window, |this, _, cx| this.apply_site_zooms(cx)),
         ];
         let weak = cx.entity().downgrade();
         library::register(weak.clone(), cx);
@@ -338,6 +363,7 @@ impl Browser {
             events,
             content: Rc::default(),
             bounds: window.bounds(),
+            closed: Vec::new(),
             dirty: false,
             _subscriptions: subscriptions,
         };
@@ -472,7 +498,7 @@ impl Browser {
 
     /// A tab from the saved session, asleep until it is selected.
     fn add_saved(&mut self, saved: &SavedTab, place: Place) -> TabId {
-        let id = self.next_id();
+        let id = new_tab_id();
         let mut tab = Tab::new(id, place);
         tab.url = saved.url.clone();
         tab.title = saved.title.clone();
@@ -487,7 +513,7 @@ impl Browser {
 
     /// This window's sleeping copy of a shared favorite.
     fn add_favorite_tab(&mut self, favorite: &Favorite, state: Option<Vec<u8>>) -> TabId {
-        let id = self.next_id();
+        let id = new_tab_id();
         let mut tab = Tab::new(id, Place::Favorite);
         tab.favorite = Some(favorite.id);
         tab.url = favorite.url.clone();
@@ -615,6 +641,7 @@ impl Browser {
             profile.as_deref(),
         ));
         web.set_rule_lists(&rules);
+        web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         if let Some(state) = tab.saved_state.take() {
             web.restore_interaction_state(&state);
             tab.loading = true;
@@ -689,19 +716,66 @@ impl Browser {
 
     /// Opens a tab at the top of the current space and selects it.
     fn open_tab(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.next_id();
         let space = self.current_space().id;
-        let mut tab = Tab::new(id, Place::Space(space));
+        let mut tab = Tab::new(new_tab_id(), Place::Space(space));
         if let Some(url) = url {
             tab.url = url;
         }
+        self.insert_tab(tab, window, cx);
+    }
+
+    /// Puts a tab at the top of its space and selects it.
+    fn insert_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let id = tab.id;
         let first = self
             .tabs
             .iter()
-            .position(|tab| tab.place == Place::Space(space))
+            .position(|other| other.place == tab.place)
             .unwrap_or(self.tabs.len());
         self.tabs.insert(first, tab);
         self.activate(Some(id), window, cx);
+    }
+
+    /// Keeps a page another page opened, in its opener's space.
+    fn adopt_page(
+        &mut self,
+        opener: TabId,
+        page: NewPage,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let web = page.0;
+        let space = match self.tab(opener).map(|tab| tab.place) {
+            Some(Place::Space(space)) => space,
+            _ => self.current_space().id,
+        };
+        let mut tab = Tab::new(web.tab(), Place::Space(space));
+        tab.url = url;
+        tab.loading = true;
+        tab.opener = Some(opener);
+        web.set_rule_lists(&cx.global::<Adblock>().lists());
+        web.set_site_zoom(sites::zoom_for(cx, &tab.url));
+        tab.web = Some(web);
+        self.insert_tab(tab, window, cx);
+        self.focus_page(window, cx);
+    }
+
+    /// ⌘⇧T: the last closed tab, back in its space with its history.
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.closed.pop() else { return };
+        let space = if self.space_index(closed.space).is_some() {
+            closed.space
+        } else {
+            self.current_space().id
+        };
+        let mut tab = Tab::new(new_tab_id(), Place::Space(space));
+        tab.recorded = closed.url.clone();
+        tab.url = closed.url;
+        tab.title = closed.title;
+        tab.saved_state = closed.state;
+        self.insert_tab(tab, window, cx);
+        self.focus_page(window, cx);
     }
 
     /// Selects a tab, or none. The tab left behind may send its video to
@@ -763,11 +837,30 @@ impl Browser {
             .map(|tab| tab.id)
             .collect();
         let position = siblings.iter().position(|sibling| *sibling == id).unwrap_or(0);
-        let next = siblings
-            .get(position + 1)
-            .or_else(|| position.checked_sub(1).and_then(|previous| siblings.get(previous)))
-            .copied();
+        // A page another opened goes back to its opener, as a sign-in
+        // window does when it is done.
+        let opener = self.tabs[index]
+            .opener
+            .filter(|opener| self.tab(*opener).is_some());
+        let next = opener.or_else(|| {
+            siblings
+                .get(position + 1)
+                .or_else(|| position.checked_sub(1).and_then(|previous| siblings.get(previous)))
+                .copied()
+        });
 
+        if let (Place::Space(space), true) = (place, self.tabs[index].opened()) {
+            let tab = &self.tabs[index];
+            self.closed.push(ClosedTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                state: tab.state(),
+                space,
+            });
+            if self.closed.len() > CLOSED_KEPT {
+                self.closed.remove(0);
+            }
+        }
         self.auto_pip.forget(id);
         if self.docked == Some(id) {
             self.docked = None;
@@ -899,7 +992,7 @@ impl Browser {
             return;
         };
         web.isolate_video(false);
-        web.set_page_zoom(1.0);
+        web.set_dock_scale(None);
         web.set_passthrough(false);
         if self.active != Some(id) {
             web.set_visible(false);
@@ -1097,6 +1190,10 @@ impl Browser {
                 } else if title != title_before && url == tab.recorded {
                     HistoryStore::set_title(cx, &url, &title);
                 }
+                // A page that moved to another site takes that site's zoom.
+                if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+                    web.set_site_zoom(sites::zoom_for(cx, &url));
+                }
                 let favorite = self.tab(id).and_then(|tab| tab.favorite);
                 if let Some(favorite) = favorite
                     && !url.is_empty()
@@ -1156,8 +1253,108 @@ impl Browser {
             WebEvent::DownloadNamed { id, path } => downloads::named(id, path, cx),
             WebEvent::DownloadFinished(id) => downloads::finished(id, cx),
             WebEvent::DownloadFailed(id) => downloads::failed(id, cx),
+            WebEvent::Attention(id) => {
+                if self.active != Some(id) && self.tab(id).is_some() {
+                    self.activate(Some(id), window, cx);
+                }
+            }
+            WebEvent::NewPage { opener, page, url } => {
+                self.adopt_page(opener, page, url, window, cx);
+            }
+            WebEvent::Permission(request) => self.on_permission(request, window, cx),
+            WebEvent::CloseRequested(id) => self.close_tab(id, window, cx),
+            WebEvent::Crashed(id) => {
+                if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+                    web.reload();
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// A page asks for the camera, the microphone or the location: the
+    /// answer given once and for all, or a question on its tab.
+    fn on_permission(&mut self, request: PermissionRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(allowed) = sites::permission(cx, &request.site, request.permission) {
+            request.answer(allowed);
+            return;
+        }
+        if self.active != Some(request.tab) && self.tab(request.tab).is_some() {
+            self.activate(Some(request.tab), window, cx);
+        }
+        let site = if request.site.is_empty() {
+            "Questa pagina".to_string()
+        } else {
+            request.site.clone()
+        };
+        let title = format!("{site} vuole usare {}", request.permission.asks_for());
+        let app = cx.to_async();
+        dialogs::ask(
+            self.host,
+            &title,
+            "Consentilo solo ai siti di cui ti fidi.",
+            "Consenti",
+            "Non consentire",
+            move |answer| {
+                request.answer(answer.allowed);
+                if answer.remember {
+                    app.update(|cx| {
+                        sites::update(cx, |sites| {
+                            sites.set_permission(&request.site, request.permission, Some(answer.allowed));
+                        });
+                    });
+                }
+            },
+        );
+    }
+
+    // MARK: Zoom and printing
+
+    /// The zoom of the page in view.
+    pub fn active_zoom(&self) -> f64 {
+        self.active_tab()
+            .and_then(|tab| tab.web.as_ref())
+            .map_or(1.0, |web| web.site_zoom())
+    }
+
+    /// Every open page takes its site's zoom, after a change in any window.
+    fn apply_site_zooms(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let Some(web) = &tab.web {
+                web.set_site_zoom(sites::zoom_for(cx, &tab.url));
+            }
+        }
+        cx.notify();
+    }
+
+    fn change_zoom(&mut self, change: impl FnOnce(f64) -> f64, cx: &mut Context<Self>) {
+        let Some(site) = self.active_tab().and_then(|tab| site_of(&tab.url)) else {
+            return;
+        };
+        let zoom = change(cx.global::<SiteStore>().0.zoom(&site));
+        sites::update(cx, |sites| sites.set_zoom(&site, zoom));
+    }
+
+    pub fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_zoom(|zoom| step_zoom(zoom, true), cx);
+    }
+
+    pub fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_zoom(|zoom| step_zoom(zoom, false), cx);
+    }
+
+    pub fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        self.change_zoom(|_| 1.0, cx);
+    }
+
+    fn on_print(&mut self, _: &Print, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.print();
+        }
+    }
+
+    fn on_reopen_closed_tab(&mut self, _: &ReopenClosedTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.reopen_closed_tab(window, cx);
     }
 
     /// Hides a page that went to picture-in-picture, unless it was selected

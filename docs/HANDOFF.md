@@ -97,14 +97,48 @@ Ogni scheda ha un oggetto delegato (`Delegate` in `mac.rs`, classe Objective‑C
 - **osservazione** (KVO) di `title`, `URL`, `loading`, `canGoBack`, `canGoForward` → `Changed`;
 - **navigazione:** inizio, conferma (`didCommit`, che segna anche che la vista ha mostrato almeno una pagina), fine ed errori;
 - **⌘‑clic su un link** → `OpenTab` (la navigazione viene annullata);
-- **nuove finestre** (`target="_blank"`, `window.open`) → `OpenTab`, e a WebKit non si restituisce nessuna vista;
+- **nuove finestre** (`target="_blank"`, `window.open`) → `NewPage` (vedi «Le pagine aperte da altre pagine»);
 - **download** (vedi sotto);
+- **finestre di dialogo e permessi** → `Attention`, `Permission` (vedi «Le finestre di dialogo delle pagine»);
+- **`window.close()`** di una pagina aperta da un'altra → `CloseRequested`; **processo della pagina caduto** → `Crashed`, e Sail la ricarica;
 - **messaggi dello script** della pagina: `media …`, `icon …`, `focus`.
 
 Lo script (`scripts::PAGE`) gira all'inizio di ogni documento del frame principale, in un **content world chiamato «Sail»**: la pagina condivide il DOM ma non vede le funzioni di Sail e non può mandare messaggi al suo gestore. Riferisce:
 - `media <guardato> <pip> <audio> <in riproduzione>`, solo quando cambia. «Guardato» vuol dire un video in riproduzione, con audio, più largo che alto e non in loop: i feed muti, i reel e gli sfondi animati non contano;
 - `icon <url>`: l'icona più grande dichiarata dalla pagina (escluse le SVG), altrimenti `/favicon.ico`;
 - `focus` a ogni clic.
+
+### Le pagine aperte da altre pagine
+
+`target="_blank"` e `window.open` ricevono una **vista vera**, creata dentro la chiamata di WebKit con la configurazione che WebKit passa (`WebView::build`). Così la pagina nuova e quella che l'ha aperta si conoscono (`window.opener`). È quello che serve agli accessi in finestrella, come «Accedi con Google» in modalità popup e i pagamenti PayPal: rispondono alla pagina di partenza con `postMessage` e poi si chiudono. Prima Sail apriva una scheda slegata e quei flussi si rompevano.
+
+Le cose da sapere:
+- **Identificativi:** la vista nasce prima che la finestra ne sappia qualcosa, quindi l'identificativo delle schede viene da un contatore comune (`sail_core::new_tab_id`). Gli spazi tengono il contatore della finestra.
+- **Controller dei contenuti:** la configurazione passata da WebKit porta il controller della pagina di partenza, dove il gestore «sail» è già registrato. Registrarne un secondo con lo stesso nome farebbe chiudere l'app, quindi ogni pagina riceve un `WKUserContentController` suo.
+- **La scheda:** finisce in cima allo spazio della pagina di partenza (`Tab::opener`). Quando si chiude, con `window.close()` o a mano, Sail torna alla pagina di partenza.
+
+### Le finestre di dialogo delle pagine
+
+Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialogs.rs`), che stanno sopra la pagina. Hanno l'aspetto scuro anche con il sistema chiaro. Prima di mostrarne una, la pagina manda `Attention` e la sua scheda torna in vista.
+- **`alert`, `confirm`, `prompt`:** intitolate «Messaggio da <sito>». Senza queste risposte WebKit annullava: un `confirm` riceveva sempre «no».
+- **`<input type="file">`:** il pannello di sistema per scegliere i file (`runOpenPanel`), con selezione multipla e cartelle come chiede la pagina.
+- **Nome e password chiesti dal server** (autenticazione HTTP Basic, Digest o NTLM): una finestra con i due campi. Dopo un tentativo sbagliato dice «Nome utente o password non corretti» e ripropone il nome. Le credenziali valgono per la sessione. Senza questa risposta WebKit rifiutava e quei siti non si aprivano.
+- **Attenzione:** l'oggetto della richiesta è un `WKNSURLAuthenticationChallenge`, cioè un `NSProxy` che inoltra i messaggi. Nella versione di sviluppo `objc2` cerca i metodi sulla classe del proxy, non li trova e chiude l'app. Sail chiede l'oggetto vero con `forwardingTargetForSelector:` (`real_challenge`).
+- **Fotocamera, microfono, posizione:** WebKit manda `Permission` con una risposta che, se nessuno risponde, rifiuta da sola (`PermissionRequest`).
+  - Sail guarda se c'è una scelta ricordata in `sites.json`; se no chiede «<sito> vuole usare …», con la casella «Ricorda la scelta per questo sito».
+  - La posizione passa da metodi privati di WebKit (`_webView:requestGeolocationPermissionForOrigin:…` e la variante più vecchia `…ForFrame:…`); senza di loro WebKit rifiuta ogni pagina.
+  - Per fotocamera e microfono **macOS chiede prima il suo permesso all'app**, e solo dopo WebKit interpella Sail. Le descrizioni d'uso sono nell'`Info.plist`: senza, macOS chiude l'app quando una pagina accende la fotocamera.
+
+### Zoom, stampa e schede chiuse
+
+- **Zoom per sito:** ⌘+ (o ⌘=), ⌘− e ⌘0 seguono i livelli di Safari (`sites::ZOOM_LEVELS`), dal 50 al 300%.
+  - Il livello vale per il sito senza `www.` e sta in `sites.json`; il 100% non viene scritto.
+  - Ogni finestra osserva il registro (`SiteStore`), così tutte le pagine dello stesso sito cambiano insieme.
+  - Quando non è al 100%, la riga in alto mostra la percentuale; un clic la riporta al 100%.
+  - Lo zoom di WebKit è il prodotto di due fattori: quello del sito e quello del video agganciato (`set_site_zoom`, `set_dock_scale`).
+- **Stampa (⌘P):** `printOperationWithPrintInfo`, come finestra agganciata. La vista di stampa di WebKit nasce senza dimensioni e stamperebbe pagine bianche: Sail le dà quelle della pagina.
+- **Riapri scheda chiusa (⌘⇧T):** ogni finestra ricorda le ultime 25 schede chiuse, con la loro cronologia, e le riapre nel loro spazio.
+- **Ripristino di macOS spento:** le finestre di Sail non sono «restorable» (`opt_out_of_restoration`). Sail riapre già da sola la sua sessione; dopo una chiusura improvvisa macOS chiedeva anche lui di riaprire le finestre.
 
 ### Le impostazioni di WebKit
 
@@ -130,7 +164,7 @@ Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode(
 È il comportamento predefinito al **cambio scheda**, e si spegne dal menu Vista → «Picture in picture nella barra laterale» (salvato in `settings.json`). Quando si lascia la scheda di un video guardato:
 - **la stessa `WKWebView` della scheda** viene messa nello spazio in basso nella barra laterale (16:9, largo quanto la barra meno i margini);
 - lo script `isolate_video(true)` fa riempire la pagina al video: lo mette `position: fixed` a tutta pagina e toglie `transform`, `filter` e `contain` agli antenati, che altrimenti lo intrappolerebbero. Ogni stile toccato viene salvato e rimesso com'era con `isolate_video(false)`;
-- la pagina viene **rimpicciolita con lo zoom di WebKit** (`setPageZoom:` = larghezza dello spazio / larghezza del pannello). Così mantiene la larghezza in pixel CSS e non si reimpagina;
+- la pagina viene **rimpicciolita con lo zoom di WebKit**: `set_dock_scale` = larghezza dello spazio / larghezza del pannello, moltiplicato per lo zoom del sito. Così mantiene la larghezza in pixel CSS e non si reimpagina;
 - la vista lascia passare i clic (`set_passthrough`): li riceve GPUI. Un clic senza trascinare torna alla scheda. Un trascinamento oltre il bordo della barra laterale (`SIDEBAR_WIDTH + 8`) manda il video nel **PiP di sistema**, con le animazioni di Apple, e dopo 700 ms la pagina viene rimessa a posto e nascosta;
 - sotto il video ci sono titolo, pausa/riproduzione, stacca (PiP di sistema), torna alla scheda e chiudi (mette in pausa e sgancia);
 - se si passa a un'altra app con un video agganciato, il video va nel PiP di sistema e rientra nell'aggancio al ritorno. Se è in vista anche il video della scheda attiva, il PiP di sistema va a quello: ce n'è uno solo.
@@ -212,6 +246,7 @@ Quando una pagina riferisce la sua icona, Sail la scarica una volta con `curl` e
 
 `~/Library/Application Support/Sail`, oppure la cartella in **`SAIL_DATA_DIR`**:
 - `session.json`, `history.sqlite`, `downloads.json`, `settings.json`;
+- `sites.json`: per ogni sito lo zoom e i permessi ricordati (`core/src/sites.rs`);
 - `adblock/` (le liste scaricate e `state.json`);
 - `favicons/`.
 
@@ -268,9 +303,12 @@ Tutto il 23 novembre 2026, sul branch `develop`:
 
 Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento; poi il profilo di WebKit, gli angoli sul contenitore, più finestre e i link aperti dalle altre app.
 
+Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
+1. **Le basi:** finestre di dialogo delle pagine, file da caricare, accesso HTTP, permessi, pagine aperte da altre pagine legate alla loro, zoom per sito, stampa, schede chiuse.
+
 ### Come è stato verificato
 
-- **36 test** (32 in `core`, 3 in `webkit`, 1 nell'app), clippy senza segnalazioni.
+- **42 test** (37 in `core`, 4 in `webkit`, 1 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -285,7 +323,15 @@ Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento; poi i
     - con il Finder in primo piano: Sail torna davanti;
     - con due finestre salvate: le schede vanno in quella davanti;
     - un file `.html` aperto allo stesso modo diventa una scheda.
-  - nell'app installata, macOS elenca Sail fra le app per `http`, `https` e le pagine `.html` (`NSWorkspace.urlsForApplications(toOpen:)`).
+  - nell'app installata, macOS elenca Sail fra le app per `http`, `https` e le pagine `.html` (`NSWorkspace.urlsForApplications(toOpen:)`);
+  - le basi della tappa 1, su pagine locali servite da `127.0.0.1` e cliccate nell'app di prova:
+    - `alert`, `confirm` (Annulla dà `false`) e `prompt` (il testo scritto arriva alla pagina);
+    - il pannello dei file si apre e, annullato, lascia la pagina libera;
+    - una finestrella aperta con `window.open` vede `window.opener`, gli risponde con `postMessage` e con `window.close()` riporta alla pagina di partenza;
+    - la pagina protetta da password: la richiesta col nome dell'area, il secondo tentativo che dice «non corretti» con il nome già scritto, l'annullamento;
+    - la posizione chiesta e rifiutata con «Ricorda»: scritta in `sites.json`, e la volta dopo rifiutata senza chiedere;
+    - lo zoom dai menu, salvato per il sito, con l'etichetta che lo azzera;
+    - chiudi e riapri scheda, e il pannello di stampa con l'anteprima della pagina.
 - **Provato dall'autore:** il PiP automatico del primo prototipo, che «funziona perfettamente», animazioni comprese. L'installazione in Applicazioni.
 - **Memoria:**
   - prototipo in sviluppo: circa 100 MB per il processo di Sail;
@@ -307,7 +353,12 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - le frecce nei suggerimenti;
 - l'accesso con Google e Netflix **dentro Sail**: su Nook funzionano, su Sail non sono ancora stati provati;
 - l'«Accedi» dell'app di Claude con la Sail installata: deve aprire la pagina di accesso in una scheda;
-- Sail scelta come browser predefinito: un link da un'altra app e un file `.html` dal Finder devono aprirsi in Sail.
+- Sail scelta come browser predefinito: un link da un'altra app e un file `.html` dal Finder devono aprirsi in Sail;
+- della tappa 1, quello che qui non si poteva fare:
+  - scegliere davvero un file da caricare;
+  - entrare in un sito con la password giusta (i campi password li compila solo l'autore);
+  - una videochiamata con fotocamera e microfono consentiti;
+  - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo.
 
 ### Punti deboli noti
 
@@ -315,13 +366,13 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - **Video in un iframe:** lo script e il PiP lavorano sul frame principale; un video in un iframe (alcuni player incorporati) non viene visto.
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
+- **I permessi di macOS si richiedono a ogni installazione:** Sail è firmata in locale («ad hoc»), e macOS lega fotocamera, microfono e posizione a quella firma, che cambia a ogni compilazione. Per non sentirsi richiedere dopo ogni `install.sh` serve una firma stabile: un certificato proprio o l'account sviluppatore.
 - **`scripts/window-shot.sh` può sbagliare finestra:** il 23 novembre, con la versione di prova, ha preso una finestrella fuori schermo di 64×64 punti invece di quella di Sail. In quel caso si cerca il numero della finestra con `CGWindowListCopyWindowInfo` e la si fotografa con `screencapture -l <numero>`.
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
 - riordinare le schede trascinandole, e spostarle fra spazi;
-- trovare nella pagina (⌘F), zoom (⌘+ ⌘−), stampa;
-- permessi delle pagine: fotocamera, microfono, posizione (`WKUIDelegate`, più le descrizioni nell'`Info.plist`);
+- trovare nella pagina (⌘F);
 - **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
 - una pagina della cronologia e una delle impostazioni;
 - adblock disattivabile per un sito;
