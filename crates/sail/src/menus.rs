@@ -10,8 +10,8 @@ use crate::settings::{self, Settings};
 use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, Find, FindNext, FindPrevious, FocusAddress, GoBack,
     GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print, Reload,
-    ReopenClosedTab, SuggestionDown, SuggestionUp, ToggleFavorite, TogglePictureInPicture, ZoomIn,
-    ZoomOut, ZoomReset,
+    ReopenClosedTab, ShowHistory, SuggestionDown, SuggestionUp, ToggleFavorite,
+    TogglePictureInPicture, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About]);
@@ -58,6 +58,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-left", PreviousSpace, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
         KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-s", ToggleSidebar, None),
+        KeyBinding::new("cmd-y", ShowHistory, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-p", Print, None),
@@ -128,6 +130,9 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("Vista").items([
             MenuItem::action("Ricarica", Reload),
+            MenuItem::separator(),
+            MenuItem::action("Mostra o nascondi la barra laterale", ToggleSidebar),
+            MenuItem::action("Cronologia", ShowHistory),
             MenuItem::separator(),
             MenuItem::action("Dimensioni reali", ZoomReset),
             MenuItem::action("Ingrandisci", ZoomIn),

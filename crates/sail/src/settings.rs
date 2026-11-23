@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
+/// How narrow and how wide the sidebar may be dragged.
+pub const SIDEBAR_MIN: f32 = 200.;
+pub const SIDEBAR_MAX: f32 = 420.;
+
 /// The waits before an idle tab sleeps the settings offer, in minutes;
 /// `None` is never.
 pub const SLEEP_CHOICES: &[Option<u32>] = &[Some(5), Some(15), Some(30), Some(60), None];
@@ -30,6 +34,10 @@ pub struct Settings {
     pub adblock: bool,
     /// Minutes before an idle tab sleeps; `None` never.
     pub sleep_after_minutes: Option<u32>,
+    /// The sidebar's width in points, dragged from its edge.
+    pub sidebar_width: f32,
+    /// The sidebar is hidden (⌘S): a slim bar on top takes its place.
+    pub sidebar_hidden: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +48,8 @@ impl Default for Settings {
             search_engine: "google".into(),
             adblock: true,
             sleep_after_minutes: Some(15),
+            sidebar_width: crate::style::SIDEBAR_WIDTH,
+            sidebar_hidden: false,
         }
     }
 }
@@ -47,6 +57,11 @@ impl Default for Settings {
 impl Settings {
     pub fn engine(&self) -> &'static SearchEngine {
         search_engine(&self.search_engine)
+    }
+
+    /// The sidebar's width, kept within what its contents need.
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
     }
 
     pub fn sleep_after(&self) -> Option<Duration> {

@@ -44,6 +44,15 @@ impl HistoryStore {
             .unwrap_or_default()
     }
 
+    /// The pages visited last, the latest first.
+    pub fn recent(cx: &App, limit: usize) -> Vec<Page> {
+        cx.global::<Self>()
+            .0
+            .as_ref()
+            .and_then(|history| history.recent(limit).ok())
+            .unwrap_or_default()
+    }
+
     /// How many pages the history remembers.
     pub fn count(cx: &App) -> u64 {
         cx.global::<Self>()
@@ -61,6 +70,11 @@ impl HistoryStore {
             eprintln!("sail: the history could not be cleared: {error}");
         }
     }
+}
+
+/// Seconds since 1970, as the history counts them.
+pub fn now_seconds() -> i64 {
+    now()
 }
 
 fn now() -> i64 {

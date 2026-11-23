@@ -14,7 +14,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use sail_core::TabId;
 
 use crate::browser::{
-    AddressEscape, Browser, Find, NewSpace, Print, Reload, ReopenClosedTab, SuggestionDown,
+    AddressEscape, Browser, Find, NewSpace, PaletteMode, Print, Reload, ReopenClosedTab,
+    ShowHistory, SuggestionDown, ToggleSidebar,
     SuggestionUp, ToggleFavorite, TogglePictureInPicture, ToggleSiteAdblock, ZoomIn, ZoomOut,
     ZoomReset,
 };
@@ -24,8 +25,9 @@ use crate::services::{Favicons, HistoryStore};
 use crate::style;
 use crate::widgets::{icon, pretty_url, site_icon};
 
-/// Rows the bar shows at most.
+/// Rows the bar shows at most, and in the history.
 const MOST: usize = 9;
+const MOST_HISTORY: usize = 12;
 
 /// What a row of the bar does.
 #[derive(Clone)]
@@ -34,8 +36,8 @@ pub enum Choice {
     Go { url: String, title: SharedString, search: bool },
     /// Shows a tab that is already open.
     Tab { id: TabId, title: SharedString, url: String },
-    /// Reopens a page from the history.
-    Page { url: String, title: SharedString },
+    /// Reopens a page from the history; `when` it was last visited.
+    Page { url: String, title: SharedString, when: Option<SharedString> },
     Command(Command),
 }
 
@@ -55,6 +57,8 @@ pub enum Command {
     ZoomReset,
     Print,
     SiteAdblock,
+    Sidebar,
+    History,
     Settings,
 }
 
@@ -73,6 +77,8 @@ impl Command {
         Command::ZoomReset,
         Command::Print,
         Command::SiteAdblock,
+        Command::Sidebar,
+        Command::History,
         Command::Settings,
     ];
 
@@ -91,6 +97,8 @@ impl Command {
             Command::ZoomReset => "Dimensioni reali",
             Command::Print => "Stampa",
             Command::SiteAdblock => "Adblock su questo sito: spegni o riaccendi",
+            Command::Sidebar => "Mostra o nascondi la barra laterale",
+            Command::History => "Cronologia",
             Command::Settings => "Impostazioni",
         }
     }
@@ -109,6 +117,8 @@ impl Command {
             Command::ZoomReset => "icons/search.svg",
             Command::Print => "icons/printer.svg",
             Command::SiteAdblock => "icons/shield.svg",
+            Command::Sidebar => "icons/panel-left.svg",
+            Command::History => "icons/clock.svg",
             Command::Settings => "icons/settings.svg",
         }
     }
@@ -130,6 +140,8 @@ impl Command {
             Command::ZoomReset => Box::new(ZoomReset),
             Command::Print => Box::new(Print),
             Command::SiteAdblock => Box::new(ToggleSiteAdblock),
+            Command::Sidebar => Box::new(ToggleSidebar),
+            Command::History => Box::new(ShowHistory),
             Command::Settings => Box::new(OpenSettings),
         }
     }
@@ -146,8 +158,8 @@ pub struct TabEntry {
 pub struct Palette {
     browser: WeakEntity<Browser>,
     parent: AnyWindowHandle,
-    /// What is opened goes in a new tab (⌘T) or in the tab in view (⌘L).
-    new_tab: bool,
+    /// What the bar was opened for: a new tab, the tab in view, the history.
+    mode: PaletteMode,
     input: Entity<InputState>,
     /// The window's open tabs, read when the bar opened.
     tabs: Vec<TabEntry>,
@@ -163,7 +175,7 @@ impl Palette {
     pub fn new(
         browser: WeakEntity<Browser>,
         parent: AnyWindowHandle,
-        new_tab: bool,
+        mode: PaletteMode,
         text: String,
         tabs: Vec<TabEntry>,
         window: &mut Window,
@@ -171,7 +183,11 @@ impl Palette {
     ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Cerca, scrivi un indirizzo o un comando")
+                .placeholder(if mode == PaletteMode::History {
+                    "Cerca nella cronologia"
+                } else {
+                    "Cerca, scrivi un indirizzo o un comando"
+                })
                 .default_value(text)
         });
         let subscriptions = vec![
@@ -191,7 +207,7 @@ impl Palette {
         let mut palette = Self {
             browser,
             parent,
-            new_tab,
+            mode,
             input,
             tabs,
             choices: Vec::new(),
@@ -224,6 +240,26 @@ impl Palette {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
         let tabs = &self.tabs;
         let mut choices = Vec::new();
+
+        if self.mode == PaletteMode::History {
+            let pages = if text.is_empty() {
+                HistoryStore::recent(cx, MOST_HISTORY)
+            } else {
+                HistoryStore::suggest(cx, &text, MOST_HISTORY)
+            };
+            let now = crate::services::now_seconds();
+            self.choices = pages
+                .into_iter()
+                .map(|page| Choice::Page {
+                    title: if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() }.into(),
+                    when: Some(sail_core::history::ago(page.last_visit, now).into()),
+                    url: page.url,
+                })
+                .collect();
+            self.highlighted = 0;
+            cx.notify();
+            return;
+        }
 
         if !text.is_empty()
             && let Some(url) = crate::settings::resolve(cx, &text)
@@ -265,6 +301,7 @@ impl Palette {
                 choices.push(Choice::Page {
                     url: page.url,
                     title: title.into(),
+                    when: None,
                 });
             }
             let commands = Command::ALL
@@ -287,7 +324,8 @@ impl Palette {
             self.close(true, window, cx);
             return;
         };
-        let (browser, new_tab) = (self.browser.clone(), self.new_tab);
+        // From the history a page opens in a new tab, leaving this one be.
+        let (browser, new_tab) = (self.browser.clone(), self.mode != PaletteMode::ThisTab);
         self.close(false, window, cx);
         let _ = self.parent.update(cx, |_, window, cx| {
             window.activate_window();
@@ -334,7 +372,7 @@ impl Palette {
     }
 
     fn render_choice(&self, index: usize, choice: &Choice, cx: &mut Context<Self>) -> impl IntoElement {
-        let (leading, title, detail, hint): (gpui::AnyElement, SharedString, Option<SharedString>, &str) =
+        let (leading, title, detail, hint): (gpui::AnyElement, SharedString, Option<SharedString>, SharedString) =
             match choice {
                 Choice::Go { url, title, search } => (
                     if *search {
@@ -344,25 +382,25 @@ impl Palette {
                     },
                     title.clone(),
                     None,
-                    if *search { cx.global::<crate::settings::Settings>().engine().name } else { "Apri" },
+                    if *search { cx.global::<crate::settings::Settings>().engine().name } else { "Apri" }.into(),
                 ),
                 Choice::Tab { title, url, .. } => (
                     site_icon(Favicons::for_page(cx, url), style::muted()),
                     title.clone(),
                     Some(pretty_url(url).into()),
-                    "Scheda aperta",
+                    "Scheda aperta".into(),
                 ),
-                Choice::Page { url, title } => (
+                Choice::Page { url, title, when } => (
                     site_icon(Favicons::for_page(cx, url), style::muted()),
                     title.clone(),
                     Some(pretty_url(url).into()),
-                    "Cronologia",
+                    when.clone().unwrap_or_else(|| "Cronologia".into()),
                 ),
                 Choice::Command(command) => (
                     icon(command.icon(), style::muted()).into_any_element(),
                     command.label().into(),
                     None,
-                    "Comando",
+                    "Comando".into(),
                 ),
             };
         let highlighted = index == self.highlighted;

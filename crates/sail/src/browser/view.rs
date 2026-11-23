@@ -10,13 +10,14 @@ use gpui_component::input::Input;
 use sail_core::TabId;
 
 use super::{
-    Browser, FocusAddress, GoBack, GoForward, NewSpace, NewTab, Reload, SpaceId, Tab, ZoomReset,
-    place,
+    Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward, NewSpace,
+    NewTab, Reload, SpaceId, Tab, ToggleSidebar, ZoomReset, place,
 };
 use sail_core::downloads::format_size;
 
 use crate::downloads::{self, Downloads, Item, Status};
 use crate::services::Favicons;
+use crate::settings::{self, SIDEBAR_MAX, SIDEBAR_MIN, Settings};
 use crate::style;
 use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon};
 
@@ -25,12 +26,13 @@ const FAVORITE_COLUMNS: usize = 3;
 
 impl Render for Browser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let hidden = cx.global::<Settings>().sidebar_hidden;
+        let width = self.sidebar_width_now(cx);
+        let root = div()
             .id("browser")
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .flex_row()
             .bg(linear_gradient(
                 180.,
                 linear_color_stop(style::color(style::DESK_TOP), 0.),
@@ -70,19 +72,32 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_print))
             .on_action(cx.listener(Self::on_reopen_closed_tab))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_show_history))
+            .on_action(cx.listener(Self::on_move_tab_to_space))
             // Dragging the docked video out of the sidebar detaches it; a
-            // press without a drag goes back to its tab.
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.dock_press.is_some()
-                    && event.pressed_button == Some(MouseButton::Left)
-                    && event.position.x > px(style::SIDEBAR_WIDTH + 8.)
-                {
+            // press without a drag goes back to its tab. Dragging the
+            // sidebar's edge resizes it.
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                let pressed = event.pressed_button == Some(MouseButton::Left);
+                if this.resizing.is_some() && pressed {
+                    let x = f32::from(event.position.x).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                    this.resizing = Some(x);
+                    cx.notify();
+                    return;
+                }
+                if this.dock_press.is_some() && pressed && event.position.x > px(width + 8.) {
                     this.pop_out_docked(window, cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if let Some(width) = this.resizing.take() {
+                        settings::update(cx, |settings| settings.sidebar_width = width);
+                        cx.notify();
+                        return;
+                    }
                     let Some(start) = this.dock_press.take() else { return };
                     let moved = (event.position.x - start.x).abs() + (event.position.y - start.y).abs();
                     if moved < px(6.) {
@@ -90,17 +105,60 @@ impl Render for Browser {
                     }
                     cx.notify();
                 }),
-            )
-            .child(self.render_sidebar(cx))
-            .child(self.render_page(cx))
+            );
+        if hidden {
+            root.flex_col()
+                .child(self.render_compact_bar(cx))
+                .child(self.render_page(true, cx))
+        } else {
+            root.flex_row()
+                .child(self.render_sidebar(width, cx))
+                .child(self.render_page(false, cx))
+        }
     }
 }
 
 impl Browser {
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// With the sidebar hidden: the traffic lights, the page's buttons, its
+    /// address and the button that brings the sidebar back.
+    fn render_compact_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("compact-bar")
+            .h(px(style::TOP_ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(px(84.))
+            .pr(px(style::GAP + 2.))
+            .gap(px(4.))
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(self.render_top_row(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .child(div().w_full().max_w(px(560.)).child(self.render_address(cx))),
+            )
+            .child(icon_button(
+                "show-sidebar",
+                "icons/panel-left.svg",
+                true,
+                cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+            ))
+    }
+
+    fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
-            .w(px(style::SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .flex()
             .flex_col()
@@ -124,7 +182,26 @@ impl Browser {
             )
             .children(self.docked.map(|_| self.render_dock(cx)))
             .child(self.render_bottom_bar(cx))
-            .children(self.downloads_open.then(|| self.render_downloads(cx)))
+            .children(self.downloads_open.then(|| self.render_downloads(width, cx)))
+            .child(
+                div()
+                    .id("sidebar-edge")
+                    .absolute()
+                    .top(px(style::TOP_ROW))
+                    .bottom_0()
+                    .right_0()
+                    .w(px(5.))
+                    .cursor_col_resize()
+                    .hover(|edge| edge.bg(style::veil(0.06)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.resizing = Some(width);
+                            cx.notify();
+                        }),
+                    ),
+            )
     }
 
     fn render_top_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -233,9 +310,33 @@ impl Browser {
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let favorites: Vec<&Tab> = self.favorites().collect();
         if favorites.is_empty() {
-            return None;
+            // While a tab is dragged, a place to make it the first favorite.
+            if !cx.has_active_drag() {
+                return None;
+            }
+            return Some(
+                div()
+                    .id("favorites-drop")
+                    .mt(px(12.))
+                    .h(px(46.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(11.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(style::veil(0.16))
+                    .text_size(px(12.))
+                    .text_color(style::faint_text())
+                    .drag_over::<DraggedTab>(|zone, _, _, _| zone.border_color(style::accent()).bg(style::veil(0.05)))
+                    .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                        this.drop_tab(dragged.id, DropTarget::Favorites, window, cx);
+                    }))
+                    .child("Lascia qui per i preferiti")
+                    .into_any_element(),
+            );
         }
-        let tile_width = (style::SIDEBAR_WIDTH - 20. - 6. * (FAVORITE_COLUMNS as f32 - 1.))
+        let tile_width = (self.sidebar_width_now(cx) - 20. - 6. * (FAVORITE_COLUMNS as f32 - 1.))
             / FAVORITE_COLUMNS as f32;
         let tiles = favorites.iter().map(|tab| {
             let id = tab.id;
@@ -265,14 +366,27 @@ impl Browser {
                         this.show_tab_menu(id, event.position, window, cx);
                     }),
                 )
+                .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| {
+                    cx.new(|_| DragPreview::new(dragged.label.clone()))
+                })
+                .drag_over::<DraggedTab>(|tile, _, _, _| tile.border_2().border_color(style::accent()))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    cx.stop_propagation();
+                    this.drop_tab(dragged.id, DropTarget::Before(id), window, cx);
+                }))
                 .child(big_site_icon(Favicons::for_page(cx, &tab.url), tab.label()))
-        });
+        })
+        .collect::<Vec<_>>();
         Some(
             div()
+                .id("favorites")
                 .mt(px(12.))
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
+                .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                    this.drop_tab(dragged.id, DropTarget::Favorites, window, cx);
+                }))
                 .children(tiles)
                 .into_any_element(),
         )
@@ -363,6 +477,11 @@ impl Browser {
             .hover(|row| row.bg(style::veil(0.05)))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)))
+            .drag_over::<DraggedTab>(|row, _, _, _| row.bg(style::veil(0.08)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                let space = this.current_space().id;
+                this.drop_tab(dragged.id, DropTarget::Space(space), window, cx);
+            }))
             .child(icon("icons/plus.svg", style::muted()))
             .child("Nuova scheda")
     }
@@ -424,6 +543,14 @@ impl Browser {
                     this.show_tab_menu(id, event.position, window, cx);
                 }),
             )
+            .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| {
+                cx.new(|_| DragPreview::new(dragged.label.clone()))
+            })
+            .drag_over::<DraggedTab>(|row, _, _, _| row.border_t_2().border_color(style::accent()))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                cx.stop_propagation();
+                this.drop_tab(dragged.id, DropTarget::Before(id), window, cx);
+            }))
             .child(
                 div()
                     .size(px(16.))
@@ -468,6 +595,7 @@ impl Browser {
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dots = self.spaces.iter().enumerate().map(|(index, space)| {
             let current = index == self.current;
+            let space_id = space.id;
             div()
                 .id(("space", space.id as usize))
                 .size(px(22.))
@@ -479,6 +607,10 @@ impl Browser {
                 .hover(|dot| dot.bg(style::veil(0.07)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.switch_space(index, window, cx);
+                }))
+                .drag_over::<DraggedTab>(|dot, _, _, _| dot.bg(style::accent().opacity(0.35)))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    this.drop_tab(dragged.id, DropTarget::Space(space_id), window, cx);
                 }))
                 .child(
                     div()
@@ -536,7 +668,7 @@ impl Browser {
     }
 
     /// Recent downloads, above the bottom bar: a click opens the file.
-    fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_downloads(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let items: Vec<Item> = cx.global::<Downloads>().items.iter().take(8).cloned().collect();
         let rows = items.into_iter().map(|item| {
             let id = item.id;
@@ -659,7 +791,7 @@ impl Browser {
             .absolute()
             .left(px(10.))
             .right(px(10.))
-            .bottom(px(48. + if self.docked.is_some() { dock_height() + 6. } else { 0. }))
+            .bottom(px(48. + if self.docked.is_some() { dock_height(width) + 6. } else { 0. }))
             .p(px(6.))
             .flex()
             .flex_col()
@@ -714,7 +846,7 @@ impl Browser {
         let title = tab.map(Tab::label).unwrap_or_default();
         let content = self.content.clone();
         let pressed = self.dock_press.is_some();
-        let width = style::SIDEBAR_WIDTH - 20.;
+        let width = self.sidebar_width_now(cx) - 20.;
 
         div()
             .mx(px(10.))
@@ -806,16 +938,17 @@ impl Browser {
             )
     }
 
-    fn render_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page(&self, sidebar_hidden: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
 
         div()
             .flex_1()
-            .h_full()
+            .min_h_0()
             .min_w_0()
-            .py(px(style::GAP))
+            .when(!sidebar_hidden, |page| page.h_full().py(px(style::GAP)))
+            .when(sidebar_hidden, |page| page.w_full().pl(px(style::GAP)).pb(px(style::GAP)))
             .pr(px(style::GAP))
             .child(
                 div()
@@ -884,8 +1017,8 @@ impl Browser {
 }
 
 /// The docked video and its controls, with their margin.
-fn dock_height() -> f32 {
-    (style::SIDEBAR_WIDTH - 20.) * 9. / 16. + 32.
+fn dock_height(sidebar: f32) -> f32 {
+    (sidebar - 20.) * 9. / 16. + 32.
 }
 
 /// An icon for a file by its extension.

@@ -19,6 +19,9 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Impostazioni (⌘,):** il motore di ricerca (Google, DuckDuckGo, Bing, Ecosia, Kagi, Startpage), dopo quanto addormentare le schede, l'adblock acceso o spento anche per singolo sito, i permessi e lo zoom ricordati, la cancellazione di cronologia e dati dei siti, e il pulsante per fare di Sail il browser predefinito.
 - **Download:** finiscono in ~/Download (con il nome libero successivo, se c’è già) e sono marcati come scaricati da internet, come fa Safari. La freccia in basso mostra l’avanzamento e apre l’elenco: clic per aprire il file, cartella per vederlo nel Finder.
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
+- **Schede da trascinare:** una scheda trascinata su un'altra ne prende il posto; sul pallino di uno spazio ci va; fra i preferiti diventa un preferito. Dal clic destro, «Sposta in» la manda in un altro spazio.
+- **Barra laterale a piacere:** si allarga dal bordo destro; ⌘S la nasconde, lasciando in alto una barra sottile con l'indirizzo.
+- **Cronologia (⌘Y):** le ultime pagine visitate, da cercare, nella barra comandi.
 - **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
 - **Link dalle altre app:** un indirizzo che un'altra app apre in Sail, per esempio una pagina di accesso, diventa una scheda della finestra in primo piano, e Sail passa davanti. Lo stesso vale per una pagina `.html` aperta dal Finder.
 - I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda. Le finestrelle di accesso (per esempio «Accedi con Google») restano legate alla pagina che le ha aperte e, quando si chiudono, Sail torna lì. Il clic destro su una scheda, un preferito, il nome di uno spazio o un download apre il menu dei suoi comandi.
@@ -71,6 +74,8 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 | ⌘[ / ⌘] | Indietro / avanti |
 | ⌃⇥ / ⌃⇧⇥ | Scheda successiva / precedente |
 | ⌘D | Aggiungi o togli dai preferiti |
+| ⌘S | Mostra o nascondi la barra laterale |
+| ⌘Y | Cronologia |
 | ⌘⇧N | Nuovo spazio |
 | ⌘⌥→ / ⌘⌥← | Spazio successivo / precedente |
 | ⌘⇧P | Picture in picture |

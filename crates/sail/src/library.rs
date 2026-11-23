@@ -189,6 +189,21 @@ pub fn add_favorite(url: String, title: String, cx: &mut App) -> FavoriteId {
     })
 }
 
+/// Moves a favorite before another, or to the end; every window follows.
+pub fn move_favorite(id: FavoriteId, before: Option<FavoriteId>, cx: &mut App) {
+    cx.update_global::<Library, _>(|library, _| {
+        let Some(from) = library.favorites.iter().position(|favorite| favorite.id == id) else {
+            return;
+        };
+        let favorite = library.favorites.remove(from);
+        let to = before
+            .and_then(|before| library.favorites.iter().position(|favorite| favorite.id == before))
+            .unwrap_or(library.favorites.len());
+        library.favorites.insert(to, favorite);
+        library.dirty = true;
+    });
+}
+
 pub fn remove_favorite(id: FavoriteId, cx: &mut App) {
     cx.update_global::<Library, _>(|library, _| {
         library.favorites.retain(|favorite| favorite.id != id);

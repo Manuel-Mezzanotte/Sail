@@ -137,6 +137,23 @@ impl History {
     }
 }
 
+/// How long ago a visit was, as the history shows it: «adesso», «5 min fa»,
+/// «3 ore fa», «ieri», «4 giorni fa». `now` and `then` are seconds since 1970.
+pub fn ago(then: i64, now: i64) -> String {
+    let seconds = (now - then).max(0);
+    let minutes = seconds / 60;
+    let hours = minutes / 60;
+    let days = hours / 24;
+    match (days, hours, minutes) {
+        (0, 0, 0) => "adesso".to_string(),
+        (0, 0, minutes) => format!("{minutes} min fa"),
+        (0, 1, _) => "1 ora fa".to_string(),
+        (0, hours, _) => format!("{hours} ore fa"),
+        (1, _, _) => "ieri".to_string(),
+        (days, _, _) => format!("{days} giorni fa"),
+    }
+}
+
 fn page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Page> {
     Ok(Page {
         url: row.get(0)?,
@@ -169,6 +186,18 @@ mod tests {
         assert_eq!(page.last_visit, 20);
         history.set_title("https://a.it/", "A nuovo").unwrap();
         assert_eq!(history.get("https://a.it/").unwrap().unwrap().title, "A nuovo");
+    }
+
+    #[test]
+    fn visits_read_as_how_long_ago() {
+        let now = 1_000_000;
+        assert_eq!(ago(now - 20, now), "adesso");
+        assert_eq!(ago(now - 5 * 60, now), "5 min fa");
+        assert_eq!(ago(now - 60 * 60, now), "1 ora fa");
+        assert_eq!(ago(now - 3 * 60 * 60, now), "3 ore fa");
+        assert_eq!(ago(now - 30 * 60 * 60, now), "ieri");
+        assert_eq!(ago(now - 4 * 24 * 60 * 60, now), "4 giorni fa");
+        assert_eq!(ago(now + 10, now), "adesso");
     }
 
     #[test]

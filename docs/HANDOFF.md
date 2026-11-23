@@ -159,6 +159,21 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
 - **Riapri scheda chiusa (⌘⇧T):** ogni finestra ricorda le ultime 25 schede chiuse, con la loro cronologia, e le riapre nel loro spazio.
 - **Ripristino di macOS spento:** le finestre di Sail non sono «restorable» (`opt_out_of_restoration`). Sail riapre già da sola la sua sessione; dopo una chiusura improvvisa macOS chiedeva anche lui di riaprire le finestre.
 
+### Schede e barra laterale
+
+- **Trascinare le schede** (`on_drag` / `on_drop` di GPUI, `DraggedTab`):
+  - lasciata su un'altra scheda ne prende il posto, e quella scende;
+  - su un preferito diventa preferito in quel punto, e i preferiti si riordinano per tutte le finestre (`library::move_favorite`);
+  - sul pallino di uno spazio, o sulla riga «Nuova scheda», va in cima a quello spazio;
+  - nel gruppo dei preferiti, o nella zona «Lascia qui per i preferiti» che compare durante il trascinamento quando non ce ne sono, diventa preferito;
+  - un preferito lasciato fra le schede torna una scheda dello spazio.
+
+  Dove atterra lo decide `core::order::landing`, che ha i test. Se si sposta la scheda in vista, la barra laterale la segue nel suo spazio.
+- **«Sposta in»** nel menu del clic destro della scheda, con gli altri spazi.
+- **La larghezza della barra laterale** si trascina dal bordo destro, fra 200 e 420 punti. Durante il trascinamento vive solo nel browser (`resizing`) e si scrive in `settings.json` al rilascio: le finestre osservano le impostazioni, e riscriverle a ogni movimento sarebbe inutile.
+- **⌘S nasconde la barra laterale.** Al suo posto una barra sottile in alto con i pallini, le frecce, l'indirizzo e il pulsante per riaprirla. Un video agganciato va nel PiP di sistema, e con la barra nascosta i video non si agganciano.
+- **⌘Y, la cronologia:** la barra comandi in modalità cronologia (`PaletteMode::History`). A campo vuoto mostra le ultime pagine, scrivendo quelle che corrispondono, con «quanto tempo fa» (`history::ago`). Una pagina scelta si apre in una scheda nuova.
+
 ### Le impostazioni di Sail
 
 ⌘, (o Sail → Impostazioni…, o il comando «Impostazioni» nella barra comandi) apre una **finestra a parte** (`settings_window.rs`), come nelle altre app del Mac: lì GPUI disegna liberamente, perché sotto non c'è nessuna pagina. Una sola finestra: se è già aperta torna davanti. Ogni modifica si scrive subito in `settings.json` (`settings::update`), e le finestre del browser la seguono perché osservano le impostazioni.
@@ -345,10 +360,11 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
 1. **Le basi:** finestre di dialogo delle pagine, file da caricare, accesso HTTP, permessi, pagine aperte da altre pagine legate alla loro, zoom per sito, stampa, schede chiuse.
 2. **Le sovrimpressioni:** la barra comandi al posto del campo degli indirizzi, la ricerca nella pagina, l'indirizzo del link sotto il puntatore, i menu nativi del clic destro.
 3. **Le impostazioni:** la finestra con ⌘,, il motore di ricerca, il sonno delle schede, l'adblock per sito, la cancellazione di cronologia e dati.
+4. **Schede e barra laterale:** trascinare le schede, «Sposta in», la barra laterale larga a piacere e nascondibile, la cronologia con ⌘Y.
 
 ### Come è stato verificato
 
-- **49 test** (41 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **54 test** (46 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -372,6 +388,7 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
     - la posizione chiesta e rifiutata con «Ricorda»: scritta in `sites.json`, e la volta dopo rifiutata senza chiedere;
     - lo zoom dai menu, salvato per il sito, con l'etichetta che lo azzera;
     - chiudi e riapri scheda, e il pannello di stampa con l'anteprima della pagina.
+  - della tappa 4 solo la barra sottile al posto della barra laterale nascosta, fotografata all'avvio: l'app di prova era su un'altra scrivania mentre l'autore usava un'app a tutto schermo, e lì macOS tiene spenti i menu e GPUI non ridisegna;
   - la tappa 3 nell'app di prova: la finestra delle impostazioni e le sue tre sezioni; DuckDuckGo, «Mai» e il video nella barra laterale spento, scritti in `settings.json`; la cronologia cancellata dopo la conferma, con l'avviso e il conteggio a zero;
   - la tappa 2, con tastiera e mouse veri nell'app di prova:
     - la barra comandi sopra la pagina viva, scurita; ⌘L con l'indirizzo selezionato, ⌘T vuota con le altre schede;
@@ -407,6 +424,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - entrare in un sito con la password giusta (i campi password li compila solo l'autore);
   - una videochiamata con fotocamera e microfono consentiti;
   - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo;
+- della tappa 4, tutto con il mouse: trascinare una scheda su un'altra, su un preferito, sul pallino di uno spazio; «Sposta in»; allargare la barra laterale dal bordo; ⌘S avanti e indietro; ⌘Y;
 - della tappa 3: l'adblock spento su un sito dal clic destro sulla scheda, «Rendi predefinito» nell'app installata, la cancellazione dei dati dei siti (fa uscire da tutti gli accessi).
 
 ### Punti deboli noti
@@ -423,10 +441,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
-- riordinare le schede trascinandole, e spostarle fra spazi;
 - **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
-- una pagina della cronologia;
-- barra laterale ridimensionabile o nascondibile;
 - un'anteprima della pagina sulle schede addormentate (`takeSnapshot`);
 - sospensione anche sotto pressione di memoria del sistema;
 - passkey: chiedere il permesso ad Apple (serve l'account sviluppatore);

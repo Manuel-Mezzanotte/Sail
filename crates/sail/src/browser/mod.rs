@@ -75,7 +75,9 @@ actions!(
         Find,
         FindNext,
         FindPrevious,
-        ToggleSiteAdblock
+        ToggleSiteAdblock,
+        ToggleSidebar,
+        ShowHistory
     ]
 );
 
@@ -100,6 +102,71 @@ pub struct CopyTabAddress(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct ToggleSiteAdblockById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct MoveTabToSpace(pub TabId, pub SpaceId);
+
+/// A tab being dragged in the sidebar.
+#[derive(Clone)]
+pub struct DraggedTab {
+    pub id: TabId,
+    pub label: SharedString,
+}
+
+/// What follows the pointer while a tab is dragged.
+pub struct DragPreview {
+    label: SharedString,
+}
+
+impl gpui::Render for DragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement, Styled, div};
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .max_w(px(220.))
+            .rounded(px(8.))
+            .bg(crate::style::color(crate::style::POPOVER))
+            .border_1()
+            .border_color(crate::style::veil(0.12))
+            .shadow_lg()
+            .text_size(px(12.5))
+            .text_color(crate::style::text())
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(self.label.clone())
+    }
+}
+
+impl DragPreview {
+    pub fn new(label: SharedString) -> Self {
+        Self { label }
+    }
+}
+
+/// Where a dragged tab is let go.
+#[derive(Clone, Copy)]
+pub enum DropTarget {
+    /// In place of another tab or favorite, which moves down.
+    Before(TabId),
+    /// At the top of a space.
+    Space(SpaceId),
+    /// Among the favorites, at the end.
+    Favorites,
+}
+
+/// What the command bar is opened for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PaletteMode {
+    /// ⌘T: a page in a new tab.
+    NewTab,
+    /// ⌘L: the tab in view, its address ready to change.
+    ThisTab,
+    /// ⌘Y: the pages visited, the latest first.
+    History,
+}
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -320,6 +387,10 @@ pub struct Browser {
     find_query: String,
     /// The address of the link under the pointer, at the page's corner.
     status: Option<StatusBubble>,
+    /// The sidebar's width while its edge is being dragged.
+    pub resizing: Option<f32>,
+    /// Whether adblock was on when the rules were last applied.
+    adblock_on: bool,
     /// The downloads panel at the bottom of the sidebar is open.
     pub downloads_open: bool,
     /// The tab whose video plays docked at the bottom of the sidebar.
@@ -391,7 +462,15 @@ impl Browser {
                 this.apply_site_zooms(cx);
                 this.apply_rules(cx);
             }),
-            cx.observe_global_in::<Settings>(window, |this, _, cx| this.apply_rules(cx)),
+            cx.observe_global_in::<Settings>(window, |this, _, cx| {
+                // Only a change of adblock touches the pages' rules.
+                let adblock = cx.global::<Settings>().adblock;
+                if adblock != this.adblock_on {
+                    this.adblock_on = adblock;
+                    this.apply_rules(cx);
+                }
+                cx.notify();
+            }),
         ];
         let weak = cx.entity().downgrade();
         library::register(weak.clone(), cx);
@@ -416,6 +495,8 @@ impl Browser {
             find: None,
             find_query: String::new(),
             status: StatusBubble::new(host),
+            resizing: None,
+            adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
             docked: None,
             dock_press: None,
@@ -1022,6 +1103,7 @@ impl Browser {
         // sidebar instead of the system's window.
         if hide
             && cx.global::<Settings>().pip_in_sidebar
+            && !cx.global::<Settings>().sidebar_hidden
             && self.docked.is_none()
             && self.auto_pip.entered().is_none()
             && media.watching
@@ -1515,13 +1597,13 @@ impl Browser {
     // MARK: Command bar
 
     /// Where the page panel is in the window, the overlays' frame.
-    fn page_rect(&self, window: &Window) -> Bounds<Pixels> {
+    fn page_rect(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
         self.content.get().unwrap_or_else(|| {
             let size = window.viewport_size();
             Bounds {
-                origin: point(px(crate::style::SIDEBAR_WIDTH), px(crate::style::GAP)),
+                origin: point(px(self.sidebar_width_now(cx)), px(crate::style::GAP)),
                 size: gpui::size(
-                    size.width - px(crate::style::SIDEBAR_WIDTH + crate::style::GAP),
+                    size.width - px(self.sidebar_width_now(cx) + crate::style::GAP),
                     size.height - px(2. * crate::style::GAP),
                 ),
             }
@@ -1530,23 +1612,22 @@ impl Browser {
 
     /// Opens the command bar over the page: for a new tab (⌘T), or for the
     /// tab in view with its address ready to change (⌘L).
-    pub fn open_palette(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_some() {
             return;
         }
-        let text = if new_tab {
-            String::new()
-        } else {
-            self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
+        let text = match mode {
+            PaletteMode::ThisTab => self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default(),
+            PaletteMode::NewTab | PaletteMode::History => String::new(),
         };
         let browser = cx.entity().downgrade();
         let parent = self.window;
-        let rect = self.page_rect(window);
+        let rect = self.page_rect(window, cx);
         // The bar is made while this window is being updated: it gets the
         // tabs now, rather than reading them back.
         let tabs = self.palette_tabs();
         self.palette = overlay::open(window, self.host, rect, true, cx, move |window, cx| {
-            cx.new(|cx| Palette::new(browser, parent, new_tab, text, tabs, window, cx))
+            cx.new(|cx| Palette::new(browser, parent, mode, text, tabs, window, cx))
         });
         cx.notify();
     }
@@ -1725,6 +1806,108 @@ impl Browser {
         }
     }
 
+    // MARK: Moving tabs
+
+    /// Lets a dragged tab go: in place of another, at the top of a space,
+    /// or among the favorites.
+    pub fn drop_tab(&mut self, id: TabId, target: DropTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(was_favorite) = self.tab(id).map(|tab| tab.place == Place::Favorite) else {
+            return;
+        };
+        match target {
+            DropTarget::Before(other) if other == id => return,
+            DropTarget::Favorites => {
+                if !was_favorite {
+                    self.toggle_favorite(id, cx);
+                }
+            }
+            DropTarget::Before(other) => match self.tab(other).map(|tab| tab.place) {
+                Some(Place::Favorite) => {
+                    if !was_favorite {
+                        self.toggle_favorite(id, cx);
+                    }
+                    let favorite = self.tab(id).and_then(|tab| tab.favorite);
+                    let before = self.tab(other).and_then(|tab| tab.favorite);
+                    if let Some(favorite) = favorite {
+                        library::move_favorite(favorite, before, cx);
+                    }
+                }
+                Some(Place::Space(space)) => self.move_into_space(id, space, Some(other), cx),
+                None => return,
+            },
+            DropTarget::Space(space) => self.move_into_space(id, space, None, cx),
+        }
+        self.follow_active(window, cx);
+        self.changed(cx);
+    }
+
+    fn on_move_tab_to_space(&mut self, action: &MoveTabToSpace, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_tab(action.0, DropTarget::Space(action.1), window, cx);
+    }
+
+    /// Puts a tab in a space, before `before` or at its top. A favorite
+    /// leaves the shared favorites, as when unpinned.
+    fn move_into_space(&mut self, id: TabId, space: SpaceId, before: Option<TabId>, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
+        let mut tab = self.tabs.remove(index);
+        let favorite = if tab.place == Place::Favorite { tab.favorite.take() } else { None };
+        tab.place = Place::Space(space);
+        for other in &mut self.spaces {
+            if other.id != space && other.selected == Some(id) {
+                other.selected = None;
+            }
+        }
+        let at = sail_core::order::landing(
+            &self.tabs,
+            |other| Some(other.id) == before,
+            |other| other.place == Place::Space(space),
+        );
+        self.tabs.insert(at, tab);
+        if let Some(favorite) = favorite {
+            library::remove_favorite(favorite, cx);
+        }
+    }
+
+    /// The tab in view moved to another space: the sidebar follows it.
+    fn follow_active(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        let Some(Place::Space(space)) = self.active_tab().map(|tab| tab.place) else {
+            return;
+        };
+        if let Some(index) = self.space_index(space) {
+            self.current = index;
+            self.spaces[index].selected = self.active;
+        }
+    }
+
+    // MARK: Sidebar
+
+    /// The sidebar's width now: while its edge is dragged, where the
+    /// pointer is; otherwise the settings'; none when it is hidden.
+    pub fn sidebar_width_now(&self, cx: &App) -> f32 {
+        let settings = cx.global::<Settings>();
+        if settings.sidebar_hidden {
+            0.
+        } else {
+            self.resizing.unwrap_or_else(|| settings.sidebar_width())
+        }
+    }
+
+    /// ⌘S: hides the sidebar for a slim bar on top, or shows it again. A
+    /// docked video leaves for the system's picture-in-picture.
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        let hiding = !cx.global::<Settings>().sidebar_hidden;
+        if hiding && self.docked.is_some() {
+            self.pop_out_docked(window, cx);
+        }
+        crate::settings::update(cx, |settings| settings.sidebar_hidden = hiding);
+        cx.notify();
+    }
+
+    /// ⌘Y: the command bar with the pages visited.
+    fn on_show_history(&mut self, _: &ShowHistory, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(PaletteMode::History, window, cx);
+    }
+
     // MARK: Right-click menus
 
     /// The menu of a tab or a favorite, as macOS draws it: it can spill
@@ -1752,6 +1935,19 @@ impl Browser {
                 "Riattiva l'adblock su questo sito"
             };
             menu = menu.menu(label, Box::new(ToggleSiteAdblockById(id))).separator();
+        }
+        let others: Vec<(SpaceId, String)> = self
+            .spaces
+            .iter()
+            .filter(|space| tab_space(self.tab(id)) != Some(space.id))
+            .map(|space| (space.id, space.name.clone()))
+            .collect();
+        if !others.is_empty() {
+            let mut spaces = NativeMenu::new();
+            for (space, name) in others {
+                spaces = spaces.menu(name, Box::new(MoveTabToSpace(id, space)));
+            }
+            menu = menu.submenu("Sposta in", spaces);
         }
         menu.menu(
             if favorite { "Togli dai preferiti" } else { "Aggiungi ai preferiti" },
@@ -1866,7 +2062,7 @@ impl Browser {
 
     /// ⌘T: the command bar, for a page in a new tab.
     pub fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_palette(true, window, cx);
+        self.open_palette(PaletteMode::NewTab, window, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1877,7 +2073,7 @@ impl Browser {
 
     /// ⌘L: the command bar, with the address of the page in view.
     pub fn on_focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_palette(false, window, cx);
+        self.open_palette(PaletteMode::ThisTab, window, cx);
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, _: &mut Context<Self>) {
@@ -1992,6 +2188,14 @@ impl Focusable for Browser {
 fn blocks_ads(cx: &App, url: &str) -> bool {
     cx.global::<Settings>().adblock
         && site_of(url).is_none_or(|site| cx.global::<SiteStore>().0.blocks_ads(&site))
+}
+
+/// The space a tab is in, if it is not a favorite.
+fn tab_space(tab: Option<&Tab>) -> Option<SpaceId> {
+    match tab?.place {
+        Place::Space(space) => Some(space),
+        Place::Favorite => None,
+    }
 }
 
 /// Puts a page over the panel GPUI laid out for it.

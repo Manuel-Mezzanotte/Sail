@@ -7,6 +7,7 @@ pub mod adblock;
 mod address;
 pub mod downloads;
 pub mod history;
+pub mod order;
 mod pip;
 pub mod session;
 pub mod sites;
