@@ -2,6 +2,7 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
     img, linear_color_stop, linear_gradient, prelude::*, px, svg,
 };
@@ -49,6 +50,27 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_suggestion_up))
             .on_action(cx.listener(Self::on_suggestion_down))
             .on_action(cx.listener(Self::on_address_escape))
+            // Dragging the docked video out of the sidebar detaches it; a
+            // press without a drag goes back to its tab.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.dock_press.is_some()
+                    && event.pressed_button == Some(MouseButton::Left)
+                    && event.position.x > px(style::SIDEBAR_WIDTH + 8.)
+                {
+                    this.pop_out_docked(window, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    let Some(start) = this.dock_press.take() else { return };
+                    let moved = (event.position.x - start.x).abs() + (event.position.y - start.y).abs();
+                    if moved < px(6.) {
+                        this.return_to_docked(window, cx);
+                    }
+                    cx.notify();
+                }),
+            )
             .child(self.render_sidebar(cx))
             .child(self.render_page())
     }
@@ -81,6 +103,7 @@ impl Browser {
                     .child(self.render_new_tab_row(cx))
                     .children(self.render_tabs(cx)),
             )
+            .children(self.docked.map(|_| self.render_dock(cx)))
             .child(self.render_bottom_bar(cx))
             .children(self.downloads_open.then(|| self.render_downloads(cx)))
     }
@@ -646,7 +669,7 @@ impl Browser {
             .absolute()
             .left(px(10.))
             .right(px(10.))
-            .bottom(px(48.))
+            .bottom(px(48. + if self.docked.is_some() { dock_height() + 6. } else { 0. }))
             .p(px(6.))
             .flex()
             .flex_col()
@@ -693,6 +716,106 @@ impl Browser {
             .children(rows)
     }
 
+    /// The docked video and its controls, above the bottom bar.
+    fn render_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.docked.and_then(|id| self.tab(id));
+        let web = tab.and_then(|tab| tab.web.clone());
+        let playing = tab.is_some_and(|tab| tab.media.playing);
+        let title = tab.map(Tab::label).unwrap_or_default();
+        let content = self.content.clone();
+        let pressed = self.dock_press.is_some();
+        let width = style::SIDEBAR_WIDTH - 20.;
+
+        div()
+            .mx(px(10.))
+            .mb(px(6.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(style::veil(0.05))
+            .child(
+                div()
+                    .id("dock-video")
+                    .w(px(width))
+                    .h(px(width * 9. / 16.))
+                    .rounded(px(10.))
+                    .bg(gpui::black())
+                    .cursor_pointer()
+                    .when(pressed, |slot| slot.border_2().border_color(style::accent()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.dock_press = Some(event.position);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                let Some(web) = web else { return };
+                                place(&web, bounds);
+                                // The page keeps the width it had in the panel,
+                                // drawn smaller: no relayout, only the video shown.
+                                let page_width = content
+                                    .get()
+                                    .map(|content| f32::from(content.size.width))
+                                    .unwrap_or(1000.);
+                                web.set_page_zoom(
+                                    (f32::from(bounds.size.width) / page_width.max(1.)).clamp(0.1, 1.) as f64,
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(32.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(4.))
+                            .text_size(px(11.5))
+                            .text_color(style::muted())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(icon_button(
+                        "dock-play",
+                        if playing { "icons/pause.svg" } else { "icons/play.svg" },
+                        true,
+                        cx.listener(|this, _, _, _| this.toggle_docked_playback()),
+                    ))
+                    .child(icon_button(
+                        "dock-pop-out",
+                        "icons/picture-in-picture-2.svg",
+                        true,
+                        cx.listener(|this, _, window, cx| this.pop_out_docked(window, cx)),
+                    ))
+                    .child(icon_button(
+                        "dock-return",
+                        "icons/maximize-2.svg",
+                        true,
+                        cx.listener(|this, _, window, cx| this.return_to_docked(window, cx)),
+                    ))
+                    .child(icon_button(
+                        "dock-close",
+                        "icons/x.svg",
+                        true,
+                        cx.listener(|this, _, _, cx| this.close_docked(cx)),
+                    )),
+            )
+    }
+
     fn render_page(&self) -> impl IntoElement {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
@@ -736,6 +859,11 @@ impl Browser {
                     ),
             )
     }
+}
+
+/// The docked video and its controls, with their margin.
+fn dock_height() -> f32 {
+    (style::SIDEBAR_WIDTH - 20.) * 9. / 16. + 32.
 }
 
 /// An icon for a file by its extension.

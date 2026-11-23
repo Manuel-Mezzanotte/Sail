@@ -132,7 +132,7 @@ fn host_key(url: &str) -> Option<String> {
 fn download_icon(url: &str, path: &Path) -> bool {
     let raw = path.with_extension("download");
     let fetched = std::process::Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--max-time", "15", "--max-filesize", "2000000", "-o"])
+        .args(["-fsL", "--max-time", "15", "--max-filesize", "2000000", "-o"])
         .arg(&raw)
         .arg(url)
         .status()

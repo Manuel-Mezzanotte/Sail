@@ -5,19 +5,24 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
+use crate::settings::{self, Settings};
 use crate::browser::{
     AddressEscape, CloseTab, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
     NextTab, PreviousSpace, PreviousTab, Reload, SuggestionDown, SuggestionUp, ToggleFavorite,
     TogglePictureInPicture,
 };
 
-actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize]);
+actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip]);
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideSail, cx| cx.hide());
     cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &ToggleSidebarPip, cx| {
+        settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
+        set_menus(cx);
+    });
     cx.on_action(|_: &Minimize, cx| {
         if let Some(window) = cx.active_window() {
             let _ = window.update(cx, |_, window, _| window.minimize_window());
@@ -50,6 +55,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", AddressEscape, Some("Input")),
     ]);
 
+    set_menus(cx);
+}
+
+/// The menu bar; set again when a checked item changes.
+fn set_menus(cx: &mut App) {
+    let pip_in_sidebar = cx.global::<Settings>().pip_in_sidebar;
     cx.set_menus([
         Menu::new("Sail").items([
             MenuItem::os_submenu("Servizi", SystemMenuType::Services),
@@ -84,6 +95,8 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Avanti", GoForward),
             MenuItem::separator(),
             MenuItem::action("Picture in picture", TogglePictureInPicture),
+            MenuItem::action("Picture in picture nella barra laterale", ToggleSidebarPip)
+                .checked(pip_in_sidebar),
             MenuItem::separator(),
             MenuItem::action("Aggiungi o togli dai preferiti", ToggleFavorite),
         ]),

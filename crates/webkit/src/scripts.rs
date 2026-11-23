@@ -33,8 +33,10 @@ pub(crate) const PAGE: &str = r#"
         const videos = [...document.querySelectorAll('video')];
         const watching = videos.some(watched);
         const pip = videos.some(inPip) || !!document.pictureInPictureElement;
-        const sound = [...document.querySelectorAll('video, audio')].some(audible);
-        const message = `media ${watching ? 1 : 0} ${pip ? 1 : 0} ${sound ? 1 : 0}`;
+        const media = [...document.querySelectorAll('video, audio')];
+        const sound = media.some(audible);
+        const any = media.some(playing);
+        const message = `media ${watching ? 1 : 0} ${pip ? 1 : 0} ${sound ? 1 : 0} ${any ? 1 : 0}`;
         if (message !== last) {
             last = message;
             post(message);
@@ -103,6 +105,68 @@ pub(crate) fn picture_in_picture(on: bool) -> String {
     )
 }
 
+/// Plays or pauses the docked video, or the page's main one.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TOGGLE_PLAYBACK: &str = r#"
+(() => {
+    const docked = window.__sailDock && window.__sailDock.video;
+    const area = v => { const r = v.getBoundingClientRect(); return r.width * r.height; };
+    const video = docked || [...document.querySelectorAll('video')].sort((a, b) => area(b) - area(a))[0];
+    if (!video) return false;
+    if (video.paused) { video.play(); } else { video.pause(); }
+    return true;
+})()
+"#;
+
+/// Makes the playing video fill the page (`on`), or undoes it. Ancestors'
+/// transforms and filters are lifted too, since they would trap a fixed
+/// element; every style touched is restored as it was.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn isolate_video(on: bool) -> String {
+    format!(
+        r#"
+(() => {{
+    const dock = window.__sailDock || (window.__sailDock = {{}});
+    if (!{on}) {{
+        if (!dock.saved) return false;
+        for (const [element, style] of dock.saved.reverse()) {{
+            if (style === null) element.removeAttribute('style');
+            else element.setAttribute('style', style);
+        }}
+        dock.sheet.remove();
+        dock.saved = dock.sheet = dock.video = null;
+        return true;
+    }}
+    if (dock.saved) return true;
+    const playing = v => !v.paused && !v.ended && v.readyState >= 2;
+    const area = v => {{ const r = v.getBoundingClientRect(); return r.width * r.height; }};
+    const videos = [...document.querySelectorAll('video')].sort((a, b) => area(b) - area(a));
+    const video = videos.find(playing) || videos[0];
+    if (!video) return false;
+    const saved = [];
+    const add = (element, css) => {{
+        saved.push([element, element.getAttribute('style')]);
+        element.style.cssText += css;
+    }};
+    for (let element = video.parentElement; element && element !== document.documentElement;
+         element = element.parentElement) {{
+        add(element, ';transform:none !important;filter:none !important;' +
+            'contain:none !important;will-change:auto !important;');
+    }}
+    add(video, ';position:fixed !important;inset:0 !important;width:100vw !important;' +
+        'height:100vh !important;max-width:none !important;max-height:none !important;' +
+        'margin:0 !important;transform:none !important;object-fit:contain !important;' +
+        'background:#000 !important;z-index:2147483647 !important;');
+    const sheet = document.createElement('style');
+    sheet.textContent = 'html, body {{ overflow: hidden !important; background: #000 !important; }}';
+    document.documentElement.appendChild(sheet);
+    Object.assign(dock, {{ saved, sheet, video }});
+    return true;
+}})()
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +175,7 @@ mod tests {
     fn the_command_carries_the_direction() {
         assert!(picture_in_picture(true).contains("const on = true;"));
         assert!(picture_in_picture(false).contains("const on = false;"));
+        assert!(isolate_video(true).contains("if (!true)"));
+        assert!(isolate_video(false).contains("if (!false)"));
     }
 }

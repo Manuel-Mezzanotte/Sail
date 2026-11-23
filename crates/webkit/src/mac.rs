@@ -18,7 +18,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSEventModifierFlags, NSView};
+use objc2_app_kit::{NSEventModifierFlags, NSResponder, NSView};
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -236,6 +236,31 @@ impl Delegate {
     }
 }
 
+pub struct PageViewIvars {
+    /// Clicks go through the page to the window: the docked video is moved
+    /// and clicked as part of Sail's sidebar.
+    passthrough: Cell<bool>,
+}
+
+define_class!(
+    /// `WKWebView`, able to let clicks through to the window behind it.
+    #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SailPageView"]
+    #[ivars = PageViewIvars]
+    struct PageView;
+
+    impl PageView {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if self.ivars().passthrough.get() {
+                return null_mut();
+            }
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+    }
+);
+
 fn request_url(action: &WKNavigationAction) -> Option<String> {
     let request = unsafe { action.request() };
     let url = unsafe { request.URL() }?;
@@ -246,13 +271,14 @@ fn request_url(action: &WKNavigationAction) -> Option<String> {
 /// One tab's page.
 pub struct WebView {
     tab: TabId,
-    view: Retained<WKWebView>,
+    view: Retained<PageView>,
     delegate: Retained<Delegate>,
     content: Retained<WKUserContentController>,
     world: Retained<WKContentWorld>,
     host: Retained<NSView>,
     /// The last frame set, with the host's height it was computed for.
     frame: Cell<Option<[f64; 5]>>,
+    zoom: Cell<f64>,
 }
 
 impl WebView {
@@ -292,11 +318,11 @@ impl WebView {
                 &NSString::from_str(scripts::HANDLER),
             );
 
-            let view = WKWebView::initWithFrame_configuration(
-                WKWebView::alloc(mtm),
-                NSRect::ZERO,
-                &config,
-            );
+            let view = PageView::alloc(mtm).set_ivars(PageViewIvars {
+                passthrough: Cell::new(false),
+            });
+            let view: Retained<PageView> =
+                msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: &*config];
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setAllowsBackForwardNavigationGestures(true);
@@ -321,6 +347,7 @@ impl WebView {
                 world,
                 host,
                 frame: Cell::new(None),
+                zoom: Cell::new(1.0),
             }
         }
     }
@@ -356,6 +383,46 @@ impl WebView {
         unsafe {
             self.view
                 .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+        }
+    }
+
+    /// Lets clicks through to the window, or gives them back to the page.
+    pub fn set_passthrough(&self, passthrough: bool) {
+        self.view.ivars().passthrough.set(passthrough);
+    }
+
+    /// WebKit's page zoom: below 1 the page keeps its width in CSS pixels
+    /// but is drawn smaller, so a narrow view does not relayout it.
+    pub fn set_page_zoom(&self, zoom: f64) {
+        if (self.zoom.get() - zoom).abs() < 0.001 {
+            return;
+        }
+        self.zoom.set(zoom);
+        let available: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(setPageZoom:)] };
+        if available {
+            let _: () = unsafe { msg_send![&*self.view, setPageZoom: zoom] };
+        }
+    }
+
+    /// Makes the playing video fill the page, or puts the page back as it
+    /// was: the docked video in the sidebar is the whole page, shrunk.
+    pub fn isolate_video(&self, on: bool) {
+        self.run(&scripts::isolate_video(on));
+    }
+
+    pub fn toggle_playback(&self) {
+        self.run(scripts::TOGGLE_PLAYBACK);
+    }
+
+    /// Runs one of Sail's scripts in its own world, ignoring the result.
+    fn run(&self, script: &str) {
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(script),
+                None,
+                &self.world,
+                None,
+            );
         }
     }
 

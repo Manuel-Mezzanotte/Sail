@@ -5,11 +5,16 @@ Browser personale e leggero per macOS, scritto in Rust.
 - **Interfaccia:** GPUI, il motore grafico di Zed, con gpui-component, come Keel.
 - **Pagine:** la `WKWebView` di sistema (WebKit), una per scheda, pilotata con `objc2`. Niente Chromium da compilare.
 
-## Cosa fa il prototipo
+## Cosa fa
 
-- Schede nella barra laterale, barra degli indirizzi (indirizzo o ricerca Google), indietro, avanti, ricarica.
-- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda.
-- **Picture in picture automatico:** se stai guardando un video con l’audio, il video passa nella finestrella quando cambi scheda, passi a un’altra app o la finestra non si vede più (altra scrivania, schermo, finestra ridotta). Torna nella pagina quando ci torni tu. Non parte per video muti, in loop o verticali (feed e reel). Un PiP aperto a mano (⌘⇧P) resta finché non lo chiudi.
+- **Barra laterale:** in alto i **preferiti** (riquadri con l’icona del sito, uguali in tutti gli spazi), poi lo **spazio** corrente con le sue schede. In basso i download, i pallini degli spazi e il `+` per crearne uno nuovo. Doppio clic sul nome di uno spazio per rinominarlo.
+- **Barra degli indirizzi:** indirizzo o ricerca Google, con i suggerimenti dalla cronologia (frecce ↑ ↓ per sceglierli).
+- **Sessione salvata:** preferiti, spazi e schede tornano come li hai lasciati, con la cronologia avanti/indietro di ogni scheda. All’avvio le schede restano addormentate finché non le apri.
+- **Schede addormentate:** una scheda ferma da 15 minuti, senza nulla che suona, chiude la sua pagina e libera la memoria; quando la riapri torna dov’era. Nella barra laterale si riconosce perché è più chiara.
+- **Adblock nativo:** EasyList, EasyPrivacy ed EasyList Italia convertite in regole di WebKit, che blocca dentro il suo processo di rete senza costo per le pagine. Le liste si aggiornano da sole ogni 4 giorni.
+- **Download:** finiscono in ~/Download (con il nome libero successivo, se c’è già) e sono marcati come scaricati da internet, come fa Safari. La freccia in basso mostra l’avanzamento e apre l’elenco: clic per aprire il file, cartella per vederlo nel Finder.
+- **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
+- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda; clic destro su una scheda o un preferito per gli altri comandi.
 
 ## Avvio
 
@@ -23,27 +28,32 @@ Si possono passare indirizzi o ricerche, uno per scheda:
 cargo run -p sail -- netflix.com "meteo trento"
 ```
 
-Con `SAIL_DEBUG=1` Sail scrive nel terminale gli eventi delle pagine.
+Aiuti per le prove: con `SAIL_DEBUG=1` Sail scrive nel terminale gli eventi delle pagine; con `SAIL_DEBUG_SWITCH=4` passa da solo alla scheda successiva dopo 4 secondi e poi ancora dopo altri 4.
+
+I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.sqlite`, `downloads.json`, `settings.json`, le liste dell’adblock e le icone dei siti.
 
 ## Scorciatoie
 
 | Tasti | Azione |
 |---|---|
 | ⌘T | Nuova scheda |
-| ⌘W | Chiudi scheda |
+| ⌘W | Chiudi scheda (un preferito si addormenta soltanto) |
 | ⌘L | Barra degli indirizzi |
 | ⌘R | Ricarica |
 | ⌘[ / ⌘] | Indietro / avanti |
 | ⌃⇥ / ⌃⇧⇥ | Scheda successiva / precedente |
+| ⌘D | Aggiungi o togli dai preferiti |
+| ⌘⇧N | Nuovo spazio |
+| ⌘⌥→ / ⌘⌥← | Spazio successivo / precedente |
 | ⌘⇧P | Picture in picture |
 
 ## Com’è fatto
 
 | Percorso | Contenuto |
 |---|---|
-| `crates/core` | modello senza interfaccia: cosa apre la barra degli indirizzi, regole del PiP automatico (con test) |
-| `crates/webkit` | le `WKWebView`: creazione, posizione nella finestra, eventi (titolo, indirizzo, video, nuove schede), script nelle pagine |
-| `crates/sail` | l’app: finestra, barra laterale, menu e scorciatoie |
+| `crates/core` | modello senza interfaccia, con i test: barra degli indirizzi, regole del PiP e delle schede addormentate, sessione, cronologia (SQLite), conversione delle liste dell’adblock, nomi dei download |
+| `crates/webkit` | le `WKWebView`: creazione, posizione nella finestra, eventi (titolo, indirizzo, video, icone, nuove schede, download), regole di blocco, script nelle pagine |
+| `crates/sail` | l’app: finestra, barra laterale, video agganciato, download, menu e scorciatoie |
 
 Gli script di Sail girano in un *content world* tutto suo: la pagina condivide il DOM ma non può vederli né fingersi Sail.
 

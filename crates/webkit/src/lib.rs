@@ -54,7 +54,7 @@ pub enum WebEvent {
 /// Where a view sends its events.
 pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
 
-/// Parses what the page script posts: `media <watching> <pip> <audible>`,
+/// Parses what the page script posts: `media <watching> <pip> <audible> <playing>`,
 /// `icon <url>` or `focus`.
 pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
     let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
@@ -66,12 +66,14 @@ pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
             let watching = flags.next()? == "1";
             let pip = flags.next()? == "1";
             let audible = flags.next()? == "1";
+            let playing = flags.next() == Some("1");
             Some(WebEvent::Media(
                 tab,
                 MediaState {
                     watching,
                     pip,
                     audible,
+                    playing,
                 },
             ))
         }
@@ -103,24 +105,26 @@ mod tests {
     #[test]
     fn reads_page_messages() {
         assert_eq!(
-            parse_message(3, "media 1 0 1"),
+            parse_message(3, "media 1 0 1 1"),
             Some(WebEvent::Media(
                 3,
                 MediaState {
                     watching: true,
                     pip: false,
                     audible: true,
+                    playing: true,
                 }
             ))
         );
         assert_eq!(
-            parse_message(3, "media 0 1 0"),
+            parse_message(3, "media 0 1 0 0"),
             Some(WebEvent::Media(
                 3,
                 MediaState {
                     watching: false,
                     pip: true,
                     audible: false,
+                    playing: false,
                 }
             ))
         );

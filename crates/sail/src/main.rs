@@ -9,6 +9,7 @@ mod downloads;
 mod menus;
 mod paths;
 mod services;
+mod settings;
 mod style;
 
 use gpui::{App, QuitMode};
@@ -27,6 +28,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+        settings::init(cx);
         menus::init(cx);
         adblock::init(cx);
         services::init(cx);

@@ -18,6 +18,8 @@ pub struct MediaState {
     pub pip: bool,
     /// Something on the page plays with sound: a video, or music.
     pub audible: bool,
+    /// Something on the page plays, with sound or not.
+    pub playing: bool,
 }
 
 /// Remembers the one video Sail moved to picture-in-picture by itself.
@@ -81,6 +83,7 @@ mod tests {
         watching: true,
         pip: false,
         audible: true,
+        playing: true,
     };
 
     #[test]

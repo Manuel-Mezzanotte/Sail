@@ -35,6 +35,7 @@ use crate::adblock::Adblock;
 use crate::downloads;
 use crate::paths;
 use crate::services::{Favicons, HistoryStore};
+use crate::settings::Settings;
 
 actions!(
     sail,
@@ -213,6 +214,11 @@ pub struct Browser {
     pub renaming: Option<Renaming>,
     /// The downloads panel at the bottom of the sidebar is open.
     pub downloads_open: bool,
+    /// The tab whose video plays docked at the bottom of the sidebar.
+    pub docked: Option<TabId>,
+    /// Where the docked video was pressed, while the button is down: a
+    /// drag out of the sidebar detaches it.
+    pub dock_press: Option<gpui::Point<Pixels>>,
     focus: FocusHandle,
     auto_pip: AutoPip,
     /// The window is shown and in front: the active page is in view.
@@ -276,6 +282,8 @@ impl Browser {
             highlighted: None,
             renaming: None,
             downloads_open: false,
+            docked: None,
+            dock_press: None,
             focus: cx.focus_handle(),
             auto_pip: AutoPip::default(),
             in_view: true,
@@ -296,7 +304,28 @@ impl Browser {
         if browser.active.is_none() {
             browser.focus_address(window, cx);
         }
+        browser.debug_switch(window, cx);
         browser
+    }
+
+    /// A test aid: `SAIL_DEBUG_SWITCH=4` selects the next tab after four
+    /// seconds, and the next again four seconds later, to watch what happens
+    /// to a playing video without touching the window.
+    fn debug_switch(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(seconds) = std::env::var("SAIL_DEBUG_SWITCH")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..2 {
+                cx.background_executor().timer(Duration::from_secs(seconds)).await;
+                let _ =
+                    this.update_in(cx, |this, window, cx| this.on_next_tab(&NextTab, window, cx));
+            }
+        })
+        .detach();
     }
 
     fn start_timers(window: &mut Window, cx: &mut Context<Self>) {
@@ -487,6 +516,9 @@ impl Browser {
             return;
         }
         self.auto_pip.forget(id);
+        if self.docked == Some(id) {
+            self.docked = None;
+        }
         let Some(tab) = self.tab_mut(id) else { return };
         let Some(web) = tab.web.take() else { return };
         tab.saved_state = web.interaction_state();
@@ -543,13 +575,16 @@ impl Browser {
         if let Some(previous) = self.active
             && Some(previous) != id
         {
-            self.leave(previous, true);
+            self.leave(previous, true, cx);
             if let Some(tab) = self.tab_mut(previous) {
                 tab.last_active = Instant::now();
             }
         }
         self.active = id;
         if let Some(id) = id {
+            if self.docked == Some(id) {
+                self.undock(id);
+            }
             self.wake(id, cx);
             let place = self.tab(id).map(|tab| tab.place);
             if let Some(Place::Space(space)) = place
@@ -599,6 +634,9 @@ impl Browser {
             .copied();
 
         self.auto_pip.forget(id);
+        if self.docked == Some(id) {
+            self.docked = None;
+        }
         for space in &mut self.spaces {
             if space.selected == Some(id) {
                 space.selected = None;
@@ -669,17 +707,110 @@ impl Browser {
     /// The tab left the user's view. Its video moves to picture-in-picture
     /// if someone was watching it; `hide` hides its page too, once the
     /// video has had time to move.
-    fn leave(&mut self, id: TabId, hide: bool) {
+    fn leave(&mut self, id: TabId, hide: bool, cx: &mut Context<Self>) {
         let other_pip = self.tabs.iter().any(|other| other.id != id && other.media.pip);
         let Some(tab) = self.tab(id) else { return };
         let Some(web) = tab.web.clone() else { return };
-        if self.auto_pip.on_leave(id, tab.media, other_pip) {
+        let media = tab.media;
+        // Leaving for another tab, the video can stay in sight in the
+        // sidebar instead of the system's window.
+        if hide
+            && cx.global::<Settings>().pip_in_sidebar
+            && self.docked.is_none()
+            && self.auto_pip.entered().is_none()
+            && media.watching
+            && !media.pip
+            && !other_pip
+        {
+            self.dock(id);
+            return;
+        }
+        if self.auto_pip.on_leave(id, media, other_pip) {
             if hide {
                 web.fade_out();
             }
             web.set_picture_in_picture(true);
         } else if hide {
             web.set_visible(false);
+        }
+    }
+
+    // MARK: Docked video
+
+    /// Shrinks a tab's page into the slot at the bottom of the sidebar,
+    /// with its video filling it. The view is placed when the sidebar draws.
+    fn dock(&mut self, id: TabId) {
+        let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) else {
+            return;
+        };
+        web.set_passthrough(true);
+        web.isolate_video(true);
+        web.set_visible(true);
+        self.docked = Some(id);
+    }
+
+    /// Puts the docked page back as it was; hidden, unless it is the tab
+    /// being shown.
+    fn undock(&mut self, id: TabId) {
+        if self.docked != Some(id) {
+            return;
+        }
+        self.docked = None;
+        self.dock_press = None;
+        let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) else {
+            return;
+        };
+        web.isolate_video(false);
+        web.set_page_zoom(1.0);
+        web.set_passthrough(false);
+        if self.active != Some(id) {
+            web.set_visible(false);
+        }
+    }
+
+    /// The docked video leaves for the system's picture-in-picture window,
+    /// which the user can put anywhere.
+    pub fn pop_out_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.docked else { return };
+        self.dock_press = None;
+        if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+            web.set_picture_in_picture(true);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PIP_SETTLE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.undock(id);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Back to the docked video's tab.
+    pub fn return_to_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.docked {
+            self.activate(Some(id), window, cx);
+            self.focus_page(window, cx);
+        }
+    }
+
+    /// Pauses the docked video and lets its page go.
+    pub fn close_docked(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.docked else { return };
+        if let Some(tab) = self.tab(id)
+            && let Some(web) = tab.web.clone()
+            && tab.media.playing
+        {
+            web.toggle_playback();
+        }
+        self.undock(id);
+        cx.notify();
+    }
+
+    pub fn toggle_docked_playback(&mut self) {
+        if let Some(web) = self.docked.and_then(|id| self.tab(id)).and_then(|tab| tab.web.clone()) {
+            web.toggle_playback();
         }
     }
 
@@ -729,6 +860,9 @@ impl Browser {
         let closing: Vec<TabId> = self.space_tabs(id).map(|tab| tab.id).collect();
         for tab in &closing {
             self.auto_pip.forget(*tab);
+        }
+        if self.docked.is_some_and(|docked| closing.contains(&docked)) {
+            self.docked = None;
         }
         let active_closing = self.active.is_some_and(|active| closing.contains(&active));
         self.tabs.retain(|tab| tab.place != Place::Space(id));
@@ -790,15 +924,19 @@ impl Browser {
             return;
         }
         self.in_view = in_view;
-        let Some(id) = self.active else { return };
-        if in_view {
-            if self.auto_pip.on_return(id)
-                && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
-            {
-                web.set_picture_in_picture(false);
+        // The active page and the docked video both leave the user's view;
+        // only one can have the system's window, the active page first.
+        let watched: Vec<TabId> = self.active.into_iter().chain(self.docked).collect();
+        for id in watched {
+            if in_view {
+                if self.auto_pip.on_return(id)
+                    && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
+                {
+                    web.set_picture_in_picture(false);
+                }
+            } else {
+                self.leave(id, false, cx);
             }
-        } else {
-            self.leave(id, false);
         }
         cx.notify();
     }
@@ -887,6 +1025,7 @@ impl Browser {
             }
             let _ = this.update(cx, |this, _| {
                 if this.active != Some(id)
+                    && this.docked != Some(id)
                     && let Some(web) = this.tab(id).and_then(|tab| tab.web.clone())
                 {
                     web.set_visible(false);
