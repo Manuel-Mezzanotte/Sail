@@ -11,12 +11,17 @@ pub struct Settings {
     /// A video left behind on a tab switch docks at the bottom of the
     /// sidebar, rather than going to the system's picture-in-picture.
     pub pip_in_sidebar: bool,
+    /// The WebKit profile (a UUID) holding cookies, logins and site data:
+    /// `~/Library/WebKit/com.manuelmezzanotte.sail/WebsiteDataStore/<profile>`.
+    /// Made at the first launch.
+    pub profile: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             pip_in_sidebar: true,
+            profile: None,
         }
     }
 }
@@ -32,7 +37,11 @@ pub fn init(cx: &mut App) {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    let needs_profile = settings.profile.is_none();
     cx.set_global(settings);
+    if needs_profile {
+        update(cx, |settings| settings.profile = Some(sail_webkit::new_profile_id()));
+    }
 }
 
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {

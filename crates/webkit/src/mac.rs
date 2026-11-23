@@ -22,13 +22,14 @@ use objc2_app_kit::{NSEventModifierFlags, NSResponder, NSView};
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
-    NSURLRequest,
+    NSURLRequest, NSUUID,
 };
 use objc2_web_kit::{
     WKContentWorld, WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
     WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKPreferences, WKScriptMessage,
     WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
-    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKWindowFeatures,
 };
 use sail_core::TabId;
 
@@ -285,10 +286,15 @@ impl WebView {
     /// Creates a hidden, empty page inside `host`, the `NSView` of the
     /// window. Must run on the main thread.
     ///
+    /// `profile` is the identifier of the WebKit profile whose cookies,
+    /// logins and site data the page uses, kept in
+    /// `~/Library/WebKit/<app>/WebsiteDataStore/<profile>`; without one, or
+    /// with an invalid one, WebKit's default store.
+    ///
     /// # Panics
     ///
     /// Off the main thread, or if `host` is not a view.
-    pub fn new(tab: TabId, host: NonNull<c_void>, sink: Sink) -> Self {
+    pub fn new(tab: TabId, host: NonNull<c_void>, sink: Sink, profile: Option<&str>) -> Self {
         let mtm = MainThreadMarker::new().expect("web views are made on the main thread");
         // SAFETY: the caller passes the window's NSView, which outlives its
         // tabs; retaining it keeps it valid for this view regardless.
@@ -299,6 +305,9 @@ impl WebView {
         unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
             let config = WKWebViewConfiguration::new(mtm);
+            if let Some(store) = profile.and_then(|profile| data_store(profile, mtm)) {
+                config.setWebsiteDataStore(&store);
+            }
             let preferences = config.preferences();
             configure(&preferences);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
@@ -562,6 +571,17 @@ impl Drop for WebView {
             self.view.removeFromSuperview();
         }
     }
+}
+
+/// The WebKit profile with this identifier, a UUID.
+fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
+    let uuid = NSUUID::from_string(&NSString::from_str(profile))?;
+    Some(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) })
+}
+
+/// A new profile identifier.
+pub fn new_profile_id() -> String {
+    NSUUID::new().UUIDString().to_string().to_lowercase()
 }
 
 /// Gives the window's own view the keyboard again, for GPUI's fields.

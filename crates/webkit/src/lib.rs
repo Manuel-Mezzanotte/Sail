@@ -15,7 +15,7 @@ mod scripts;
 #[cfg(target_os = "macos")]
 pub use downloads::{Download, downloads_dir};
 #[cfg(target_os = "macos")]
-pub use mac::{WebView, focus_host};
+pub use mac::{WebView, focus_host, new_profile_id};
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
 

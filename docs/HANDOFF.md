@@ -186,7 +186,9 @@ Quando una pagina riferisce la sua icona, Sail la scarica una volta con `curl` e
 - `adblock/` (le liste scaricate e `state.json`);
 - `favicons/`.
 
-Cookie, accessi e cache delle pagine sono di WebKit e dipendono dall'identità dell'app. L'app installata (`com.manuelmezzanotte.sail`) e la versione di sviluppo hanno accessi separati.
+Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDataStore` con un identificatore, macOS 14+). L'identificatore, un UUID, sta in `settings.json` (`profile`) e nasce al primo avvio. La cartella è `~/Library/WebKit/<app>/WebsiteDataStore/<profile>`: `com.manuelmezzanotte.sail` per l'app installata, `sail` per la versione di sviluppo, quindi le due hanno accessi separati.
+
+**Gli accessi vengono da Nook.** Il 23 novembre, su richiesta dell'autore, il profilo di Nook (`a96ee16d-25d8-46ab-962a-eb7fc33367df`, in `~/Library/WebKit/com.gstudios.nook/WebsiteDataStore/`) è stato copiato con le due app chiuse in quello di Sail, con lo stesso identificatore. Sono stati copiati cookie, localStorage e IndexedDB, 25 MB, senza `NetworkCache` e `MediaCache` (628 MB di sola cache). Nook non è stato toccato; il vecchio archivio predefinito di Sail resta su disco, inutilizzato. Le password di Nook non passano, perché stanno nel Portachiavi.
 
 **Per le prove si usa sempre `SAIL_DATA_DIR` con una cartella a parte**, mai quella vera: l'autore usa Sail tutti i giorni.
 

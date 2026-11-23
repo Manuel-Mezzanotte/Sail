@@ -488,6 +488,7 @@ impl Browser {
         let host = self.host;
         let events = self.events.clone();
         let rules = cx.global::<Adblock>().lists();
+        let profile = cx.global::<Settings>().profile.clone();
         let Some(tab) = self.tab_mut(id) else { return };
         if tab.web.is_some() {
             return;
@@ -498,6 +499,7 @@ impl Browser {
             Rc::new(move |event| {
                 let _ = events.unbounded_send(event);
             }),
+            profile.as_deref(),
         ));
         web.set_rule_lists(&rules);
         if let Some(state) = tab.saved_state.take() {
