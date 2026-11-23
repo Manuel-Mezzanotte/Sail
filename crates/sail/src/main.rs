@@ -16,7 +16,12 @@ use gpui::{App, QuitMode};
 
 fn main() {
     // `sail example.com "una ricerca"` opens each in its own tab.
-    let addresses: Vec<String> = std::env::args().skip(1).collect();
+    // Arguments macOS may add when the Finder opens the app (`-psn_…`) are
+    // not addresses.
+    let addresses: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|argument| !argument.starts_with('-'))
+        .collect();
     let app = gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed);

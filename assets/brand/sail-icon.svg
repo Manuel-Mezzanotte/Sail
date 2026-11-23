@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Sail's icon: a sailing boat on the midnight blue of the brand. -->
+  <defs>
+    <linearGradient id="desk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#24365F"/>
+      <stop offset="0.55" stop-color="#0F1B33"/>
+      <stop offset="1" stop-color="#070B14"/>
+    </linearGradient>
+    <linearGradient id="sail" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C9D8F5"/>
+    </linearGradient>
+    <linearGradient id="jib" x1="1" y1="0" x2="0.3" y2="1">
+      <stop offset="0" stop-color="#E4ECFB"/>
+      <stop offset="1" stop-color="#9DB5E6"/>
+    </linearGradient>
+    <linearGradient id="hull" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7EA6F0"/>
+      <stop offset="1" stop-color="#4A72C4"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#desk)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="185.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <!-- Main sail, right of the mast, its edge filled by the wind. -->
+  <path d="M528 236 C 640 372, 694 520, 690 650 L 528 650 Z" fill="url(#sail)"/>
+  <!-- Jib, left of the mast. -->
+  <path d="M500 300 L 500 650 L 338 650 C 372 518, 424 400, 500 300 Z" fill="url(#jib)"/>
+  <!-- Hull. -->
+  <path d="M300 690 L 724 690 C 704 758, 650 798, 580 798 L 444 798 C 374 798, 320 758, 300 690 Z" fill="url(#hull)"/>
+</svg>

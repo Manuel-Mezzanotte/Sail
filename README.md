@@ -16,7 +16,15 @@ Browser personale e leggero per macOS, scritto in Rust.
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
 - I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda; clic destro su una scheda o un preferito per gli altri comandi.
 
-## Avvio
+## Installazione
+
+```bash
+scripts/install.sh
+```
+
+Compila Sail ottimizzato e lo mette in `/Applications/Sail.app`, con l’icona (`assets/brand`). Dopo ogni modifica basta rilanciarlo: aggiorna l’app senza cancellare nulla. L’icona si ridisegna da `assets/brand/sail-icon.svg` con `scripts/render-icon.swift` e `iconutil`.
+
+## Avvio per lo sviluppo
 
 ```bash
 cargo run -p sail
