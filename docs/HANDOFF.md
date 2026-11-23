@@ -74,7 +74,7 @@ Le versioni si aggiornano solo di proposito, e con i test.
 |---|---|
 | `crates/core` | il modello senza interfaccia e senza WebKit, tutto con test: `address.rs` (indirizzo o ricerca), `pip.rs` (quando un video va in PiP da solo), `lib.rs` (quando una scheda dorme), `session.rs`, `history.rs` (SQLite), `adblock.rs` (conversione delle liste), `downloads.rs` (nomi liberi e misure in italiano); `examples/convert.rs` misura la conversione di una lista vera |
 | `crates/webkit` | tutto ciò che tocca WebKit: `mac.rs` (la `WKWebView` di ogni scheda e il suo delegato), `scripts.rs` (il JavaScript che Sail mette nelle pagine), `rules.rs` (regole di blocco), `downloads.rs` (`WKDownload`), `lib.rs` (gli eventi `WebEvent` e la lettura dei messaggi delle pagine) |
-| `crates/sail` | l'app: `main.rs`, `browser/mod.rs` (stato e logica della finestra), `browser/view.rs` (disegno della barra laterale e del pannello), `adblock.rs`, `services.rs` (cronologia e icone condivise), `downloads.rs`, `settings.rs`, `menus.rs` (menu e scorciatoie), `paths.rs`, `style.rs` (colori e misure) |
+| `crates/sail` | l'app: `main.rs`, `library.rs` (preferiti in comune e sessione di tutte le finestre), `browser/mod.rs` (stato e logica di una finestra), `browser/view.rs` (disegno della barra laterale e del pannello), `adblock.rs`, `services.rs` (cronologia e icone condivise), `downloads.rs`, `settings.rs`, `menus.rs` (menu e scorciatoie), `paths.rs`, `style.rs` (colori e misure) |
 | `assets/` | `Info.plist` dell'app, `brand/sail-icon.svg` (l'icona) e `brand/Sail.icns` |
 | `scripts/` | `install.sh` (crea `/Applications/Sail.app`), `render-icon.swift` (disegna l'icona dall'SVG), `window-shot.sh` (foto della sola finestra di Sail) |
 
@@ -135,15 +135,25 @@ Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode(
 - sotto il video ci sono titolo, pausa/riproduzione, stacca (PiP di sistema), torna alla scheda e chiudi (mette in pausa e sgancia);
 - se si passa a un'altra app con un video agganciato, il video va nel PiP di sistema e rientra nell'aggancio al ritorno. Se è in vista anche il video della scheda attiva, il PiP di sistema va a quello: ce n'è uno solo.
 
+### Finestre
+
+Sail può avere più finestre: File → Nuova finestra (⌘N), oppure il clic destro sull'icona nel Dock. Ogni finestra ha **i suoi spazi e le sue schede**; **i preferiti sono in comune**, scelta dell'autore del 23 novembre.
+
+- **Il registro comune** (`library.rs`, globale `Library`) tiene l'elenco dei preferiti, ognuno con un suo `FavoriteId`, e le finestre aperte.
+- **Le copie dei preferiti:** ogni finestra tiene una sua copia addormentata della pagina di ogni preferito (`Tab::favorite`). Quando un preferito viene aggiunto o tolto in una finestra, l'elenco comune cambia e tutte le finestre lo seguono (`sync_favorites`). Se un preferito naviga altrove, il suo indirizzo comune si aggiorna.
+- **Il salvataggio** è unico per tutte le finestre: ogni 3 secondi se qualcosa è cambiato (le finestre segnano `dirty`, il registro lo raccoglie) e all'uscita.
+- **La chiusura:** chiudere una finestra (pallino rosso o ⌘⇧W) la toglie dalla sessione, come in Safari. L'ultima finestra invece viene salvata così com'è, perché Sail esce subito dopo. Con nessuna finestra aperta non si scrive nulla.
+- **La posizione:** ogni finestra ricorda dove stava (`bounds`) e si riapre lì, anche su un altro schermo. Una finestra nuova senza posizione salvata si apre un po' più in basso e a destra dell'ultima.
+
 ### Spazi, preferiti e sessione
 
-Tutte le schede stanno in **una lista sola** (`Browser::tabs`); il campo `place` dice se una scheda è un **preferito** (`Place::Favorite`, i riquadri in alto, uguali in ogni spazio) o appartiene a uno **spazio** (`Place::Space(id)`). L'ordine nella lista è l'ordine nella barra laterale. Ogni spazio ricorda la scheda scelta per ultima. Le nuove schede entrano in cima allo spazio corrente, come in Arc.
+Tutte le schede di una finestra stanno in **una lista sola** (`Browser::tabs`); il campo `place` dice se una scheda è un **preferito** (`Place::Favorite`, i riquadri in alto, uguali in ogni spazio) o appartiene a uno **spazio** (`Place::Space(id)`). L'ordine nella lista è l'ordine nella barra laterale. Ogni spazio ricorda la scheda scelta per ultima. Le nuove schede entrano in cima allo spazio corrente, come in Arc.
 
 - **⌘W su un preferito** non lo toglie: lo addormenta e passa alla scheda dello spazio.
 - **Togliere un preferito** (clic destro) lo rimette in cima allo spazio corrente.
 - **Eliminare uno spazio** (cestino accanto al nome, solo se ce n'è più di uno) chiude le sue schede.
 
-La sessione (`core/src/session.rs`) sta in `session.json`. Contiene preferiti, spazi con le loro schede, spazio corrente e scheda scelta. Per ogni scheda salva indirizzo, titolo e lo **stato di WebKit** (`interactionState`: cronologia avanti/indietro e scorrimento) in base64. Si scrive ogni 3 secondi se qualcosa è cambiato, e all'uscita. All'avvio **tutte le schede ripartono addormentate**, tranne quella scelta. Un file illeggibile dà una sessione nuova con uno spazio «Personale»; indici fuori misura vengono corretti.
+La sessione (`core/src/session.rs`) sta in `session.json`. Contiene i preferiti in comune e, per ogni finestra, i suoi spazi con le schede, lo spazio corrente, la scheda scelta e la posizione. Il formato di prima, con una finestra sola scritta in cima al file, viene letto e diventa la prima finestra. Per ogni scheda salva indirizzo, titolo e lo **stato di WebKit** (`interactionState`: cronologia avanti/indietro e scorrimento) in base64. Si scrive ogni 3 secondi se qualcosa è cambiato, e all'uscita. All'avvio **tutte le schede ripartono addormentate**, tranne quella scelta. Un file illeggibile dà una sessione nuova con uno spazio «Personale»; indici fuori misura vengono corretti.
 
 ### Le schede addormentate
 
@@ -267,6 +277,7 @@ Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento.
 ### Subito: le prove a mano
 
 Cose che qui non si potevano provare senza usare il mouse e la tastiera nella finestra:
+- «Nuova finestra» dal menu File, da ⌘N e dal Dock; la chiusura di una finestra con altre aperte; un preferito aggiunto in una finestra che compare nell'altra;
 - trascinare il video agganciato fuori dalla barra laterale;
 - i menu del clic destro (schede, preferiti, download);
 - rinominare uno spazio con il doppio clic, eliminarlo;
@@ -275,7 +286,6 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Punti deboli noti
 
-- **Più finestre:** una seconda finestra (clic sull'icona nel Dock senza finestre aperte) carica la stessa sessione e la sovrascrive salvando. Oggi Sail è pensato con una finestra sola.
 - **YouTube e altre pubblicità «furbe»:** passano, perché i content blocker non eseguono scriptlet. Si potrebbe aggiungere qualche script mirato.
 - **Video in un iframe:** lo script e il PiP lavorano sul frame principale; un video in un iframe (alcuni player incorporati) non viene visto.
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).

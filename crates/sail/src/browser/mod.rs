@@ -10,6 +10,7 @@
 mod view;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -27,13 +28,13 @@ use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::history::Page;
-use sail_core::session::{SavedSpace, SavedTab, Session};
+use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::{AutoPip, MediaState, TabId, may_sleep};
 use sail_webkit::{WebEvent, WebView, focus_host};
 
 use crate::adblock::Adblock;
 use crate::downloads;
-use crate::paths;
+use crate::library::{self, Favorite, FavoriteId, Library};
 use crate::services::{Favicons, HistoryStore};
 use crate::settings::Settings;
 
@@ -55,7 +56,8 @@ actions!(
         PreviousSpace,
         SuggestionUp,
         SuggestionDown,
-        AddressEscape
+        AddressEscape,
+        CloseWindow
     ]
 );
 
@@ -64,8 +66,6 @@ actions!(
 const PIP_SETTLE: Duration = Duration::from_millis(700);
 /// How often sleeping tabs are looked for.
 const SLEEP_CHECK: Duration = Duration::from_secs(30);
-/// How often a changed session is written down.
-const SAVE_EVERY: Duration = Duration::from_secs(3);
 /// Suggestions under the address bar.
 const SUGGESTIONS: usize = 6;
 
@@ -81,6 +81,8 @@ pub enum Place {
 pub struct Tab {
     pub id: TabId,
     pub place: Place,
+    /// Which shared favorite this tab shows, for a favorite.
+    pub favorite: Option<FavoriteId>,
     /// `None` while the tab is asleep.
     pub web: Option<Rc<WebView>>,
     pub title: String,
@@ -101,6 +103,7 @@ impl Tab {
         Self {
             id,
             place,
+            favorite: None,
             web: None,
             title: String::new(),
             url: String::new(),
@@ -149,13 +152,16 @@ impl Tab {
         self.can_go_forward = web.can_go_forward();
     }
 
-    fn saved(&self) -> SavedTab {
-        let state = self
-            .web
+    /// WebKit's state of the page, from the open view or kept while asleep.
+    fn state(&self) -> Option<Vec<u8>> {
+        self.web
             .as_ref()
             .and_then(|web| web.interaction_state())
             .or_else(|| self.saved_state.clone())
-            .map(|bytes| BASE64.encode(bytes));
+    }
+
+    fn saved(&self) -> SavedTab {
+        let state = self.state().map(|bytes| BASE64.encode(bytes));
         SavedTab {
             url: self.url.clone(),
             title: self.title.clone(),
@@ -177,9 +183,28 @@ pub struct Renaming {
     _subscription: Subscription,
 }
 
-/// Opens a window with the saved session, plus a tab for each address.
-pub fn open_window(addresses: Vec<String>, cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+/// Opens a window as it was saved, plus a tab for each address. `states`
+/// holds the favorites' saved pages, given to the first window only;
+/// `cascade` moves a window without a saved place below the others.
+pub fn open_window(
+    saved: SavedWindow,
+    addresses: Vec<String>,
+    states: HashMap<FavoriteId, Vec<u8>>,
+    cascade: usize,
+    cx: &mut App,
+) {
+    let bounds = match saved.bounds {
+        Some([left, top, width, height]) => Bounds {
+            origin: point(px(left), px(top)),
+            size: size(px(width), px(height)),
+        },
+        None => {
+            let mut bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+            let offset = px(28.) * cascade.min(8) as f32;
+            bounds.origin += point(offset, offset);
+            bounds
+        }
+    };
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Sail".into()),
@@ -191,7 +216,7 @@ pub fn open_window(addresses: Vec<String>, cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, |window, cx| {
-        let browser = cx.new(|cx| Browser::new(addresses, window, cx));
+        let browser = cx.new(|cx| Browser::new(saved, addresses, states, window, cx));
         cx.new(|cx| Root::new(browser, window, cx))
     });
     if let Err(error) = opened {
@@ -227,12 +252,20 @@ pub struct Browser {
     events: mpsc::UnboundedSender<WebEvent>,
     /// Where the page panel was last laid out, for pages shown later.
     content: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the window is on screen, to reopen it there.
+    bounds: Bounds<Pixels>,
     dirty: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Browser {
-    fn new(addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        saved: SavedWindow,
+        addresses: Vec<String>,
+        states: HashMap<FavoriteId, Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let handle = HasWindowHandle::window_handle(&*window).expect("the window has a handle");
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
             panic!("Sail runs on macOS");
@@ -264,11 +297,20 @@ impl Browser {
                 this.visible = visibility.is_visible();
                 this.update_in_view(window, cx);
             }),
-            cx.on_app_quit(|this, _| {
-                this.save_session();
-                async {}
+            cx.observe_global_in::<Library>(window, |this, window, cx| {
+                this.sync_favorites(window, cx)
+            }),
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.bounds = window.bounds();
+                this.dirty = true;
             }),
         ];
+        let weak = cx.entity().downgrade();
+        library::register(weak.clone(), cx);
+        window.on_window_should_close(cx, move |_, cx| {
+            library::window_closing(&weak, cx);
+            true
+        });
 
         let mut browser = Self {
             host,
@@ -290,10 +332,11 @@ impl Browser {
             visible: true,
             events,
             content: Rc::default(),
+            bounds: window.bounds(),
             dirty: false,
             _subscriptions: subscriptions,
         };
-        browser.restore_session(window, cx);
+        browser.restore(saved, states, window, cx);
         let urls: Vec<String> = addresses
             .iter()
             .filter_map(|text| sail_core::resolve(text))
@@ -333,20 +376,6 @@ impl Browser {
             loop {
                 cx.background_executor().timer(SLEEP_CHECK).await;
                 if this.update(cx, |this, cx| this.put_idle_tabs_to_sleep(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(SAVE_EVERY).await;
-                let saved = this.update(cx, |this, _| {
-                    if this.dirty {
-                        this.save_session();
-                    }
-                });
-                if saved.is_err() {
                     break;
                 }
             }
@@ -394,17 +423,24 @@ impl Browser {
 
     // MARK: Session
 
-    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = std::fs::read_to_string(session_path()).unwrap_or_default();
-        let session = Session::from_json(&text);
-        let mut favorites = Vec::new();
-        for saved in &session.favorites {
-            favorites.push(self.add_saved(saved, Place::Favorite));
+    /// Rebuilds the window from its saved form. Every tab starts asleep
+    /// except the selected one.
+    fn restore(
+        &mut self,
+        saved: SavedWindow,
+        mut states: HashMap<FavoriteId, Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let favorites = cx.global::<Library>().favorites.clone();
+        let mut favorite_tabs = Vec::new();
+        for favorite in &favorites {
+            favorite_tabs.push(self.add_favorite_tab(favorite, states.remove(&favorite.id)));
         }
-        let mut selected = session
+        let mut selected = saved
             .selected_favorite
-            .and_then(|index| favorites.get(index).copied());
-        for (index, saved_space) in session.spaces.iter().enumerate() {
+            .and_then(|index| favorite_tabs.get(index).copied());
+        for (index, saved_space) in saved.spaces.iter().enumerate() {
             let space = self.next_id();
             let mut tabs = Vec::new();
             for saved in &saved_space.tabs {
@@ -416,11 +452,19 @@ impl Browser {
                 name: saved_space.name.clone(),
                 selected: space_selected,
             });
-            if index == session.current_space && selected.is_none() {
+            if index == saved.current_space && selected.is_none() {
                 selected = space_selected;
             }
         }
-        self.current = session.current_space.min(self.spaces.len() - 1);
+        if self.spaces.is_empty() {
+            let id = self.next_id();
+            self.spaces.push(Space {
+                id,
+                name: sail_core::session::FIRST_SPACE.into(),
+                selected: None,
+            });
+        }
+        self.current = saved.current_space.min(self.spaces.len() - 1);
         if selected.is_some() {
             self.activate(selected, window, cx);
         }
@@ -442,13 +486,73 @@ impl Browser {
         id
     }
 
-    fn session(&self) -> Session {
-        let favorites: Vec<&Tab> = self.favorites().collect();
+    /// This window's sleeping copy of a shared favorite.
+    fn add_favorite_tab(&mut self, favorite: &Favorite, state: Option<Vec<u8>>) -> TabId {
+        let id = self.next_id();
+        let mut tab = Tab::new(id, Place::Favorite);
+        tab.favorite = Some(favorite.id);
+        tab.url = favorite.url.clone();
+        tab.title = favorite.title.clone();
+        tab.recorded = favorite.url.clone();
+        tab.saved_state = state;
+        let after_favorites = self
+            .tabs
+            .iter()
+            .rposition(|other| other.place == Place::Favorite)
+            .map_or(0, |last| last + 1);
+        self.tabs.insert(after_favorites, tab);
+        id
+    }
+
+    /// Follows the shared favorites: copies for new ones, none for removed
+    /// ones, and the shared order.
+    fn sync_favorites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let favorites = cx.global::<Library>().favorites.clone();
+        let gone: Vec<TabId> = self
+            .favorites()
+            .filter(|tab| {
+                tab.favorite
+                    .is_none_or(|id| !favorites.iter().any(|favorite| favorite.id == id))
+            })
+            .map(|tab| tab.id)
+            .collect();
+        for id in gone {
+            if self.active == Some(id) {
+                let next = self.current_space().selected;
+                self.activate(next, window, cx);
+            }
+            if self.docked == Some(id) {
+                self.docked = None;
+            }
+            self.auto_pip.forget(id);
+            self.tabs.retain(|tab| tab.id != id);
+        }
+        for favorite in &favorites {
+            if !self.favorites().any(|tab| tab.favorite == Some(favorite.id)) {
+                self.add_favorite_tab(favorite, None);
+            }
+        }
+        let order = |tab: &Tab| {
+            favorites
+                .iter()
+                .position(|favorite| Some(favorite.id) == tab.favorite)
+                .unwrap_or(usize::MAX)
+        };
+        let (mut shared, others): (Vec<Tab>, Vec<Tab>) =
+            std::mem::take(&mut self.tabs).into_iter().partition(|tab| tab.place == Place::Favorite);
+        shared.sort_by_key(order);
+        self.tabs = shared.into_iter().chain(others).collect();
+        cx.notify();
+    }
+
+    /// This window as the session keeps it.
+    pub fn window_session(&self, cx: &App) -> SavedWindow {
+        let favorites = &cx.global::<Library>().favorites;
         let selected_favorite = self
-            .active
-            .and_then(|active| favorites.iter().position(|tab| tab.id == active));
-        Session {
-            favorites: favorites.iter().map(|tab| tab.saved()).collect(),
+            .active_tab()
+            .and_then(|tab| tab.favorite)
+            .and_then(|id| favorites.iter().position(|favorite| favorite.id == id));
+        SavedWindow {
             spaces: self
                 .spaces
                 .iter()
@@ -465,15 +569,25 @@ impl Browser {
                 .collect(),
             current_space: self.current,
             selected_favorite,
+            bounds: Some([
+                f32::from(self.bounds.origin.x),
+                f32::from(self.bounds.origin.y),
+                f32::from(self.bounds.size.width),
+                f32::from(self.bounds.size.height),
+            ]),
         }
     }
 
-    fn save_session(&mut self) {
-        self.dirty = false;
-        let json = self.session().to_json();
-        if let Err(error) = paths::write_atomically(&session_path(), json.as_bytes()) {
-            eprintln!("sail: the session could not be saved: {error}");
-        }
+    /// The saved page of a shared favorite, if this window opened it.
+    pub fn favorite_state(&self, favorite: FavoriteId) -> Option<Vec<u8>> {
+        self.favorites()
+            .find(|tab| tab.favorite == Some(favorite))
+            .and_then(Tab::state)
+    }
+
+    /// Whether something changed since the session was last written.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -655,14 +769,15 @@ impl Browser {
         self.changed(cx);
     }
 
-    /// Moves a tab to the favorites, or a favorite back to the space.
+    /// Moves a tab to the favorites, or a favorite back to the space. The
+    /// shared list changes, and every window follows it.
     fn toggle_favorite(&mut self, id: TabId, cx: &mut Context<Self>) {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
             return;
         };
         let mut tab = self.tabs.remove(index);
         let space = self.current_space().id;
-        if tab.place == Place::Favorite {
+        if let Some(favorite) = tab.favorite.take() {
             tab.place = Place::Space(space);
             let first = self
                 .tabs
@@ -673,12 +788,14 @@ impl Browser {
             if self.active == Some(id) {
                 self.spaces[self.current].selected = Some(id);
             }
+            library::remove_favorite(favorite, cx);
         } else {
             for space in &mut self.spaces {
                 if space.selected == Some(id) {
                     space.selected = None;
                 }
             }
+            tab.favorite = Some(library::add_favorite(tab.url.clone(), tab.title.clone(), cx));
             tab.place = Place::Favorite;
             let after_favorites = self
                 .tabs
@@ -961,6 +1078,12 @@ impl Browser {
                 } else if title != title_before && url == tab.recorded {
                     HistoryStore::set_title(cx, &url, &title);
                 }
+                let favorite = self.tab(id).and_then(|tab| tab.favorite);
+                if let Some(favorite) = favorite
+                    && !url.is_empty()
+                {
+                    library::update_favorite(favorite, &url, &title, cx);
+                }
                 if self.active == Some(id) {
                     self.sync_address(window, cx);
                 }
@@ -1219,6 +1342,11 @@ impl Browser {
         }
     }
 
+    fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        library::window_closing(&cx.entity().downgrade(), cx);
+        window.remove_window();
+    }
+
     fn on_new_space(&mut self, _: &NewSpace, window: &mut Window, cx: &mut Context<Self>) {
         self.new_space(window, cx);
     }
@@ -1273,10 +1401,6 @@ impl Focusable for Browser {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-fn session_path() -> std::path::PathBuf {
-    paths::data_dir().join("session.json")
 }
 
 /// Puts a page over the panel GPUI laid out for it.

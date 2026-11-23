@@ -1,0 +1,210 @@
+//! What every window shares: the favorites, and the session of all the
+//! windows written together.
+//!
+//! Each window has its own spaces and tabs; the favorites are one list, and
+//! each window keeps its own sleeping copy of each favorite's page. Adding
+//! or removing a favorite in one window changes the list, and every window
+//! follows it.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use gpui::{App, BorrowAppContext, Entity, Global, WeakEntity, actions};
+use sail_core::session::{SavedTab, SavedWindow, Session};
+
+use crate::browser::{self, Browser};
+use crate::paths;
+
+actions!(sail, [NewWindow]);
+
+/// How often a changed session is written down.
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+
+pub type FavoriteId = u64;
+
+#[derive(Clone, Debug)]
+pub struct Favorite {
+    pub id: FavoriteId,
+    pub url: String,
+    pub title: String,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub favorites: Vec<Favorite>,
+    next_favorite: FavoriteId,
+    /// The open windows, in the order they are saved.
+    browsers: Vec<WeakEntity<Browser>>,
+    /// Something only the library knows changed: a window closed.
+    dirty: bool,
+}
+
+impl Global for Library {}
+
+fn session_path() -> std::path::PathBuf {
+    paths::data_dir().join("session.json")
+}
+
+pub fn init(cx: &mut App) {
+    cx.set_global(Library::default());
+    cx.on_action(|_: &NewWindow, cx| open_new_window(cx));
+    cx.on_app_quit(|cx| {
+        save_all(cx);
+        async {}
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(SAVE_EVERY).await;
+            cx.update(save_if_changed);
+        }
+    })
+    .detach();
+}
+
+/// Opens the saved windows, as they were and where they were; the addresses
+/// open as new tabs in the first one.
+pub fn open_session(addresses: Vec<String>, cx: &mut App) {
+    let text = std::fs::read_to_string(session_path()).unwrap_or_default();
+    let session = Session::from_json(&text);
+    let mut states = HashMap::new();
+    {
+        let library = cx.global_mut::<Library>();
+        for saved in &session.favorites {
+            let id = library.next_id();
+            library.favorites.push(Favorite {
+                id,
+                url: saved.url.clone(),
+                title: saved.title.clone(),
+            });
+            if let Some(state) = saved.state.as_deref().and_then(|state| BASE64.decode(state).ok()) {
+                states.insert(id, state);
+            }
+        }
+    }
+    let mut addresses = Some(addresses);
+    for (index, window) in session.windows.into_iter().enumerate() {
+        let states = if index == 0 { std::mem::take(&mut states) } else { HashMap::new() };
+        browser::open_window(window, addresses.take().unwrap_or_default(), states, index, cx);
+    }
+}
+
+/// A new window with one empty space and the shared favorites.
+pub fn open_new_window(cx: &mut App) {
+    let count = cx.global::<Library>().alive(cx).len();
+    browser::open_window(SavedWindow::empty(), Vec::new(), HashMap::new(), count, cx);
+}
+
+impl Library {
+    fn next_id(&mut self) -> FavoriteId {
+        self.next_favorite += 1;
+        self.next_favorite
+    }
+
+    fn alive(&self, cx: &App) -> Vec<Entity<Browser>> {
+        let _ = cx;
+        self.browsers.iter().filter_map(WeakEntity::upgrade).collect()
+    }
+}
+
+pub fn register(browser: WeakEntity<Browser>, cx: &mut App) {
+    cx.global_mut::<Library>().browsers.push(browser);
+}
+
+/// A window is closing. The last one is written down as it is, since Sail
+/// quits after it; any other simply leaves the session.
+pub fn window_closing(browser: &WeakEntity<Browser>, cx: &mut App) {
+    let others = cx
+        .global::<Library>()
+        .alive(cx)
+        .iter()
+        .filter(|other| other.downgrade() != *browser)
+        .count();
+    if others == 0 {
+        save_all(cx);
+        return;
+    }
+    let library = cx.global_mut::<Library>();
+    library.browsers.retain(|other| other != browser);
+    library.dirty = true;
+}
+
+/// Adds a favorite for every window; returns its id.
+pub fn add_favorite(url: String, title: String, cx: &mut App) -> FavoriteId {
+    cx.update_global::<Library, _>(|library, _| {
+        let id = library.next_id();
+        library.favorites.push(Favorite { id, url, title });
+        library.dirty = true;
+        id
+    })
+}
+
+pub fn remove_favorite(id: FavoriteId, cx: &mut App) {
+    cx.update_global::<Library, _>(|library, _| {
+        library.favorites.retain(|favorite| favorite.id != id);
+        library.dirty = true;
+    });
+}
+
+/// A favorite's page went elsewhere: that is the address it reopens on.
+pub fn update_favorite(id: FavoriteId, url: &str, title: &str, cx: &mut App) {
+    let library = cx.global::<Library>();
+    let changed = library
+        .favorites
+        .iter()
+        .any(|favorite| favorite.id == id && (favorite.url != url || favorite.title != title));
+    if !changed {
+        return;
+    }
+    cx.update_global::<Library, _>(|library, _| {
+        if let Some(favorite) = library.favorites.iter_mut().find(|favorite| favorite.id == id) {
+            favorite.url = url.to_string();
+            favorite.title = title.to_string();
+        }
+        library.dirty = true;
+    });
+}
+
+fn save_if_changed(cx: &mut App) {
+    let library_dirty = std::mem::take(&mut cx.global_mut::<Library>().dirty);
+    let browsers = cx.global::<Library>().alive(cx);
+    let mut dirty = library_dirty;
+    for browser in &browsers {
+        dirty |= browser.update(cx, |browser, _| browser.take_dirty());
+    }
+    if dirty {
+        save_all(cx);
+    }
+}
+
+/// Writes the favorites and every open window. With no window open nothing
+/// is written: the last window was saved as it closed.
+pub fn save_all(cx: &mut App) {
+    let browsers = cx.global::<Library>().alive(cx);
+    if browsers.is_empty() {
+        return;
+    }
+    let favorites = cx
+        .global::<Library>()
+        .favorites
+        .iter()
+        .map(|favorite| SavedTab {
+            url: favorite.url.clone(),
+            title: favorite.title.clone(),
+            state: browsers
+                .iter()
+                .find_map(|browser| browser.read(cx).favorite_state(favorite.id))
+                .map(|bytes| BASE64.encode(bytes)),
+        })
+        .collect();
+    let windows = browsers
+        .iter()
+        .map(|browser| browser.read(cx).window_session(cx))
+        .collect();
+    let json = Session::new(favorites, windows).to_json();
+    if let Err(error) = paths::write_atomically(&session_path(), json.as_bytes()) {
+        eprintln!("sail: the session could not be saved: {error}");
+    }
+}

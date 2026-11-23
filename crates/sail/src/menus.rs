@@ -5,9 +5,10 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
+use crate::library::NewWindow;
 use crate::settings::{self, Settings};
 use crate::browser::{
-    AddressEscape, CloseTab, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
+    AddressEscape, CloseTab, CloseWindow, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
     NextTab, PreviousSpace, PreviousTab, Reload, SuggestionDown, SuggestionUp, ToggleFavorite,
     TogglePictureInPicture,
 };
@@ -34,6 +35,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-h", HideSail, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-n", NewWindow, None),
+        KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-l", FocusAddress, None),
@@ -60,6 +63,8 @@ pub fn init(cx: &mut App) {
 
 /// The menu bar; set again when a checked item changes.
 fn set_menus(cx: &mut App) {
+    // Right click on the Dock icon.
+    cx.set_dock_menu(vec![MenuItem::action("Nuova finestra", NewWindow)]);
     let pip_in_sidebar = cx.global::<Settings>().pip_in_sidebar;
     cx.set_menus([
         Menu::new("Sail").items([
@@ -72,10 +77,12 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Esci da Sail", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("Nuova finestra", NewWindow),
             MenuItem::action("Nuova scheda", NewTab),
             MenuItem::action("Apri indirizzo…", FocusAddress),
             MenuItem::separator(),
             MenuItem::action("Chiudi scheda", CloseTab),
+            MenuItem::action("Chiudi finestra", CloseWindow),
             MenuItem::separator(),
             MenuItem::action("Nuovo spazio", NewSpace),
         ]),

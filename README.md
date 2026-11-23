@@ -16,6 +16,7 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Adblock nativo:** EasyList, EasyPrivacy ed EasyList Italia convertite in regole di WebKit, che blocca dentro il suo processo di rete senza costo per le pagine. Le liste si aggiornano da sole ogni 4 giorni.
 - **Download:** finiscono in ~/Download (con il nome libero successivo, se c’è già) e sono marcati come scaricati da internet, come fa Safari. La freccia in basso mostra l’avanzamento e apre l’elenco: clic per aprire il file, cartella per vederlo nel Finder.
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
+- **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
 - I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda; clic destro su una scheda o un preferito per gli altri comandi.
 
 ## Installazione
@@ -48,6 +49,8 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 
 | Tasti | Azione |
 |---|---|
+| ⌘N | Nuova finestra (anche dal Dock) |
+| ⌘⇧W | Chiudi finestra |
 | ⌘T | Nuova scheda |
 | ⌘W | Chiudi scheda (un preferito si addormenta soltanto) |
 | ⌘L | Barra degli indirizzi |

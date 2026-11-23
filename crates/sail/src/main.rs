@@ -6,6 +6,7 @@
 mod adblock;
 mod browser;
 mod downloads;
+mod library;
 mod menus;
 mod paths;
 mod services;
@@ -27,7 +28,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed);
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
-            browser::open_window(Vec::new(), cx);
+            library::open_new_window(cx);
         }
     });
     app.run(move |cx: &mut App| {
@@ -38,7 +39,8 @@ fn main() {
         adblock::init(cx);
         services::init(cx);
         downloads::init(cx);
-        browser::open_window(addresses, cx);
+        library::init(cx);
+        library::open_session(addresses, cx);
         cx.activate(true);
     });
 }

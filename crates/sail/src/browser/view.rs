@@ -45,6 +45,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_toggle_pip))
             .on_action(cx.listener(Self::on_toggle_favorite))
             .on_action(cx.listener(Self::on_new_space))
+            .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::on_next_space))
             .on_action(cx.listener(Self::on_previous_space))
             .on_action(cx.listener(Self::on_suggestion_up))
