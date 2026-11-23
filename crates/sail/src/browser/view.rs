@@ -10,6 +10,9 @@ use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use sail_core::TabId;
 
 use super::{Browser, GoBack, GoForward, NewSpace, NewTab, Reload, SpaceId, Tab, place};
+use sail_core::downloads::format_size;
+
+use crate::downloads::{self, Downloads, Item, Status};
 use crate::services::Favicons;
 use crate::style;
 
@@ -54,6 +57,7 @@ impl Render for Browser {
 impl Browser {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .w(px(style::SIDEBAR_WIDTH))
             .h_full()
             .flex()
@@ -78,6 +82,7 @@ impl Browser {
                     .children(self.render_tabs(cx)),
             )
             .child(self.render_bottom_bar(cx))
+            .children(self.downloads_open.then(|| self.render_downloads(cx)))
     }
 
     fn render_top_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -321,7 +326,7 @@ impl Browser {
                         .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| this.delete_space(id, window, cx));
                         })
-                        .child(icon("icons/trash-2.svg", style::faint())),
+                        .child(icon("icons/trash.svg", style::faint())),
                 )
             })
     }
@@ -471,6 +476,35 @@ impl Browser {
                         .bg(if current { style::text() } else { style::faint() }),
                 )
         });
+        let overall = cx.global::<Downloads>().overall();
+        let downloads_button = div()
+            .id("downloads")
+            .size(px(28.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(self.downloads_open, |button| button.bg(style::veil(0.08)))
+            .hover(|button| button.bg(style::veil(0.07)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.downloads_open = !this.downloads_open;
+                cx.notify();
+            }))
+            .child(icon(
+                "icons/arrow-down-to-line.svg",
+                if overall.is_some() { style::accent() } else { style::muted() },
+            ))
+            .children(overall.map(|fraction| {
+                div()
+                    .w(px(16.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(style::veil(0.12))
+                    .child(div().h_full().rounded_full().w(px(16. * fraction)).bg(style::accent()))
+            }));
         div()
             .h(px(44.))
             .flex_none()
@@ -478,6 +512,7 @@ impl Browser {
             .items_center()
             .px(px(12.))
             .gap(px(4.))
+            .child(downloads_button)
             .child(div().flex_1())
             .children(dots)
             .child(div().flex_1())
@@ -487,6 +522,175 @@ impl Browser {
                 true,
                 cx.listener(|this, _, window, cx| this.on_new_space(&NewSpace, window, cx)),
             ))
+    }
+
+    /// Recent downloads, above the bottom bar: a click opens the file.
+    fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: Vec<Item> = cx.global::<Downloads>().items.iter().take(8).cloned().collect();
+        let rows = items.into_iter().map(|item| {
+            let id = item.id;
+            let path = item.path.clone();
+            let reveal_path = item.path.clone();
+            let running = item.status == Status::Running;
+            let detail: SharedString = match item.status {
+                Status::Running => match item.fraction() {
+                    Some(fraction) => format!(
+                        "{} di {} · {}%",
+                        format_size(item.received.max(0) as u64),
+                        format_size(item.total.max(0) as u64),
+                        (fraction * 100.).round()
+                    ),
+                    None => format_size(item.received.max(0) as u64),
+                },
+                Status::Done if !item.exists() => "Spostato o eliminato".into(),
+                Status::Done => format_size(item.received.max(0) as u64),
+                Status::Failed => "Non riuscito".into(),
+            }
+            .into();
+            let group = SharedString::from(format!("download-{id}"));
+            div()
+                .id(("download", id as usize))
+                .group(group.clone())
+                .px(px(8.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|row| row.bg(style::veil(0.07)))
+                .on_click(move |_, _, _| {
+                    if let Some(path) = &path {
+                        downloads::open(path);
+                    }
+                })
+                .child(icon(file_icon(&item.name), style::muted()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(style::text())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(if item.status == Status::Failed {
+                                    style::danger()
+                                } else {
+                                    style::muted()
+                                })
+                                .child(detail),
+                        )
+                        .children(running.then(|| {
+                            let fraction = item.fraction().unwrap_or(0.);
+                            div()
+                                .mt(px(3.))
+                                .h(px(3.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(style::veil(0.10))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .w(gpui::relative(fraction))
+                                        .bg(style::accent()),
+                                )
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("download-action", id as usize))
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .invisible()
+                        .group_hover(group, |button| button.visible())
+                        .hover(|button| button.bg(style::veil(0.10)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            if running {
+                                downloads::cancel(id, cx);
+                            } else if let Some(path) = &reveal_path {
+                                downloads::reveal(path);
+                            }
+                        })
+                        .child(icon(
+                            if running { "icons/x.svg" } else { "icons/folder-open.svg" },
+                            style::muted(),
+                        )),
+                )
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Togli dall'elenco").on_click(move |_, _, cx| {
+                        downloads::forget(id, cx);
+                    }))
+                })
+        });
+        let empty = cx.global::<Downloads>().items.is_empty();
+
+        div()
+            .id("downloads-panel")
+            .absolute()
+            .left(px(10.))
+            .right(px(10.))
+            .bottom(px(48.))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(style::veil(0.08))
+            .bg(style::color(style::POPOVER))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(8.))
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(style::muted())
+                    .child(div().flex_1().child("Download"))
+                    .child(
+                        div()
+                            .id("open-downloads-folder")
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .cursor_pointer()
+                            .hover(|link| link.bg(style::veil(0.08)).text_color(style::text()))
+                            .on_click(|_, _, _| downloads::open_folder())
+                            .child("Apri cartella"),
+                    ),
+            )
+            .when(empty, |panel| {
+                panel.child(
+                    div()
+                        .px(px(8.))
+                        .py(px(10.))
+                        .text_size(px(12.))
+                        .text_color(style::faint_text())
+                        .child("Nessun download"),
+                )
+            })
+            .children(rows)
     }
 
     fn render_page(&self) -> impl IntoElement {
@@ -531,6 +735,19 @@ impl Browser {
                         .size_full(),
                     ),
             )
+    }
+}
+
+/// An icon for a file by its extension.
+fn file_icon(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+    match extension.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg") => "icons/file-image.svg",
+        Some("zip" | "dmg" | "gz" | "tar" | "rar" | "7z" | "pkg") => "icons/file-archive.svg",
+        Some("mp4" | "mov" | "mkv" | "webm") => "icons/file-play.svg",
+        Some("mp3" | "wav" | "m4a" | "flac") => "icons/file-music.svg",
+        Some("pdf" | "txt" | "md" | "doc" | "docx" | "rtf" | "pages") => "icons/file-text.svg",
+        _ => "icons/file.svg",
     }
 }
 

@@ -8,6 +8,8 @@ pub const DESK_TOP: u32 = 0x0F1B33;
 pub const DESK_BOTTOM: u32 = 0x070B14;
 /// Behind a page that has not loaded anything.
 pub const PANEL: u32 = 0x0B1426;
+/// Panels floating over the sidebar.
+pub const POPOVER: u32 = 0x16223B;
 
 pub const SIDEBAR_WIDTH: f32 = 248.;
 /// Space around the page panel.
@@ -34,6 +36,10 @@ pub fn faint() -> Hsla {
 /// A sleeping tab's name: readable, but quieter than the others.
 pub fn faint_text() -> Hsla {
     hsla(220. / 360., 0.14, 0.62, 0.6)
+}
+
+pub fn danger() -> Hsla {
+    hsla(2. / 360., 0.80, 0.68, 1.)
 }
 
 pub fn accent() -> Hsla {

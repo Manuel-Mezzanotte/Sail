@@ -5,6 +5,7 @@
 
 pub mod adblock;
 mod address;
+pub mod downloads;
 pub mod history;
 mod pip;
 pub mod session;

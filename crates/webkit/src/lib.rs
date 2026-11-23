@@ -5,11 +5,15 @@
 //! moves them, and passes along what they report.
 
 #[cfg(target_os = "macos")]
+mod downloads;
+#[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 mod rules;
 mod scripts;
 
+#[cfg(target_os = "macos")]
+pub use downloads::{Download, downloads_dir};
 #[cfg(target_os = "macos")]
 pub use mac::{WebView, focus_host};
 #[cfg(target_os = "macos")]
@@ -38,6 +42,13 @@ pub enum WebEvent {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
+    /// A link or a response of this tab became a download.
+    #[cfg(target_os = "macos")]
+    DownloadStarted { tab: TabId, download: Download },
+    /// The download's file was chosen.
+    DownloadNamed { id: u64, path: std::path::PathBuf },
+    DownloadFinished(u64),
+    DownloadFailed(u64),
 }
 
 /// Where a view sends its events.

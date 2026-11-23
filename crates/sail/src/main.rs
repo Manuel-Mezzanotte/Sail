@@ -5,6 +5,7 @@
 
 mod adblock;
 mod browser;
+mod downloads;
 mod menus;
 mod paths;
 mod services;
@@ -29,6 +30,7 @@ fn main() {
         menus::init(cx);
         adblock::init(cx);
         services::init(cx);
+        downloads::init(cx);
         browser::open_window(addresses, cx);
         cx.activate(true);
     });

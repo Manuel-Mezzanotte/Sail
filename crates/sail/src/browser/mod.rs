@@ -32,6 +32,7 @@ use sail_core::{AutoPip, MediaState, TabId, may_sleep};
 use sail_webkit::{WebEvent, WebView, focus_host};
 
 use crate::adblock::Adblock;
+use crate::downloads;
 use crate::paths;
 use crate::services::{Favicons, HistoryStore};
 
@@ -210,6 +211,8 @@ pub struct Browser {
     pub suggestions: Vec<Page>,
     pub highlighted: Option<usize>,
     pub renaming: Option<Renaming>,
+    /// The downloads panel at the bottom of the sidebar is open.
+    pub downloads_open: bool,
     focus: FocusHandle,
     auto_pip: AutoPip,
     /// The window is shown and in front: the active page is in view.
@@ -272,6 +275,7 @@ impl Browser {
             suggestions: Vec::new(),
             highlighted: None,
             renaming: None,
+            downloads_open: false,
             focus: cx.focus_handle(),
             auto_pip: AutoPip::default(),
             in_view: true,
@@ -855,6 +859,21 @@ impl Browser {
                     Favicons::fetch(icon, &page, cx);
                 }
             }
+            WebEvent::DownloadStarted { tab, download } => {
+                downloads::started(download, cx);
+                self.downloads_open = true;
+                // A tab opened only for the file has nothing to show.
+                let empty = self.tab(tab).is_some_and(|tab| {
+                    tab.place != Place::Favorite
+                        && tab.web.as_ref().is_some_and(|web| !web.has_page())
+                });
+                if empty {
+                    self.close_tab(tab, window, cx);
+                }
+            }
+            WebEvent::DownloadNamed { id, path } => downloads::named(id, path, cx),
+            WebEvent::DownloadFinished(id) => downloads::finished(id, cx),
+            WebEvent::DownloadFailed(id) => downloads::failed(id, cx),
         }
         cx.notify();
     }

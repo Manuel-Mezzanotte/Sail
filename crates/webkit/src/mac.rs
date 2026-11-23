@@ -20,13 +20,13 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel}
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSView};
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
     NSURLRequest,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationType, WKPreferences, WKScriptMessage,
+    WKContentWorld, WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKPreferences, WKScriptMessage,
     WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
     WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
@@ -44,6 +44,8 @@ const CORNER_RADIUS: f64 = 10.0;
 pub struct DelegateIvars {
     tab: TabId,
     sink: Sink,
+    /// WebKit committed a page in this view at least once.
+    committed: Cell<bool>,
 }
 
 define_class!(
@@ -64,6 +66,10 @@ define_class!(
             action: &WKNavigationAction,
             decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            if unsafe { action.shouldPerformDownload() } {
+                decision.call((WKNavigationActionPolicy::Download,));
+                return;
+            }
             let command = unsafe { action.modifierFlags() }.contains(NSEventModifierFlags::Command);
             let link = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
             if command
@@ -77,8 +83,51 @@ define_class!(
             decision.call((WKNavigationActionPolicy::Allow,));
         }
 
+        /// What WebKit cannot show, or what the server marks as an
+        /// attachment, is downloaded instead.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _web_view: &WKWebView,
+            response: &WKNavigationResponse,
+            decision: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            let showable = unsafe { response.canShowMIMEType() };
+            let attachment = unsafe { response.response() }
+                .downcast_ref::<NSHTTPURLResponse>()
+                .and_then(|http| unsafe { http.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")) })
+                .is_some_and(|value| value.to_string().to_ascii_lowercase().starts_with("attachment"));
+            let policy = if showable && !attachment {
+                WKNavigationResponsePolicy::Allow
+            } else {
+                WKNavigationResponsePolicy::Download
+            };
+            decision.call((policy,));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_became_download(
+            &self,
+            _web_view: &WKWebView,
+            _action: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            self.adopt_download(download);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_became_download(
+            &self,
+            _web_view: &WKWebView,
+            _response: &WKNavigationResponse,
+            download: &WKDownload,
+        ) {
+            self.adopt_download(download);
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().committed.set(true);
             self.changed();
         }
 
@@ -162,7 +211,11 @@ define_class!(
 
 impl Delegate {
     fn new(tab: TabId, sink: Sink, mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(DelegateIvars { tab, sink });
+        let this = Self::alloc(mtm).set_ivars(DelegateIvars {
+            tab,
+            sink,
+            committed: Cell::new(false),
+        });
         unsafe { msg_send![super(this), init] }
     }
 
@@ -172,6 +225,14 @@ impl Delegate {
 
     fn changed(&self) {
         self.send(WebEvent::Changed(self.ivars().tab));
+    }
+
+    fn adopt_download(&self, download: &WKDownload) {
+        let download = crate::Download::adopt(download, self.ivars().sink.clone());
+        self.send(WebEvent::DownloadStarted {
+            tab: self.ivars().tab,
+            download,
+        });
     }
 }
 
@@ -315,6 +376,12 @@ impl WebView {
     pub fn title(&self) -> Option<String> {
         let title = unsafe { self.view.title() }?.to_string();
         (!title.trim().is_empty()).then_some(title)
+    }
+
+    /// Whether the view ever showed a page: a tab opened only to download
+    /// a file never does.
+    pub fn has_page(&self) -> bool {
+        self.delegate.ivars().committed.get()
     }
 
     pub fn url(&self) -> Option<String> {
