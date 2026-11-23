@@ -14,6 +14,7 @@ mod palette;
 mod paths;
 mod services;
 mod settings;
+mod settings_window;
 mod sites;
 mod style;
 mod widgets;
@@ -33,8 +34,10 @@ fn main() {
     let app = gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed);
+    // A click on the Dock icon with no browser window open, even if the
+    // settings are, opens one.
     app.on_reopen(|cx| {
-        if cx.windows().is_empty() {
+        if !library::has_windows(cx) {
             library::open_new_window(cx);
         }
     });

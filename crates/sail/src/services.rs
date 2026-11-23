@@ -43,6 +43,24 @@ impl HistoryStore {
             .and_then(|history| history.suggest(text, limit).ok())
             .unwrap_or_default()
     }
+
+    /// How many pages the history remembers.
+    pub fn count(cx: &App) -> u64 {
+        cx.global::<Self>()
+            .0
+            .as_ref()
+            .and_then(|history| history.count().ok())
+            .unwrap_or(0)
+    }
+
+    /// Forgets every page visited.
+    pub fn clear(cx: &App) {
+        if let Some(history) = &cx.global::<Self>().0
+            && let Err(error) = history.clear()
+        {
+            eprintln!("sail: the history could not be cleared: {error}");
+        }
+    }
 }
 
 fn now() -> i64 {

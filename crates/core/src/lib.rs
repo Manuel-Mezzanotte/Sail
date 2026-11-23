@@ -14,7 +14,7 @@ pub mod sites;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-pub use address::{SEARCH_URL, resolve};
+pub use address::{SEARCH_ENGINES, SEARCH_URL, SearchEngine, resolve, resolve_with, search_engine};
 pub use pip::{AutoPip, MediaState};
 
 /// A tab left alone this long is put to sleep: its page is closed and its
@@ -24,7 +24,12 @@ pub const SLEEP_AFTER: Duration = Duration::from_secs(15 * 60);
 /// Whether a tab may sleep: not the one in view, nothing playing, and idle
 /// long enough.
 pub fn may_sleep(idle: Duration, selected: bool, media: MediaState) -> bool {
-    !selected && !media.audible && !media.pip && idle >= SLEEP_AFTER
+    may_sleep_after(idle, selected, media, Some(SLEEP_AFTER))
+}
+
+/// As [`may_sleep`], idle for `after`; with `None` no tab ever sleeps.
+pub fn may_sleep_after(idle: Duration, selected: bool, media: MediaState, after: Option<Duration>) -> bool {
+    after.is_some_and(|after| !selected && !media.audible && !media.pip && idle >= after)
 }
 
 /// Identifies a tab for as long as Sail runs.
@@ -54,5 +59,14 @@ mod tests {
         assert!(!may_sleep(idle, false, music));
         let pip = MediaState { pip: true, ..quiet };
         assert!(!may_sleep(idle, false, pip));
+    }
+
+    #[test]
+    fn the_wait_before_sleeping_can_change_or_be_never() {
+        let quiet = MediaState::default();
+        let five = Duration::from_secs(5 * 60);
+        assert!(may_sleep_after(five, false, quiet, Some(five)));
+        assert!(!may_sleep_after(five, false, quiet, Some(2 * five)));
+        assert!(!may_sleep_after(Duration::from_secs(100_000), false, quiet, None));
     }
 }

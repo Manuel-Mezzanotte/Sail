@@ -2,15 +2,49 @@
 
 use url::Url;
 
-/// Where a search goes; the words are appended, encoded.
+/// Where a search goes with the first engine, Google; the words are
+/// appended, encoded.
 pub const SEARCH_URL: &str = "https://www.google.com/search?q=";
+
+/// A search engine: where the typed words go, appended and encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchEngine {
+    /// What `settings.json` keeps.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+}
+
+/// The engines Sail offers, Google first.
+pub const SEARCH_ENGINES: &[SearchEngine] = &[
+    SearchEngine { id: "google", name: "Google", url: SEARCH_URL },
+    SearchEngine { id: "duckduckgo", name: "DuckDuckGo", url: "https://duckduckgo.com/?q=" },
+    SearchEngine { id: "bing", name: "Bing", url: "https://www.bing.com/search?q=" },
+    SearchEngine { id: "ecosia", name: "Ecosia", url: "https://www.ecosia.org/search?q=" },
+    SearchEngine { id: "kagi", name: "Kagi", url: "https://kagi.com/search?q=" },
+    SearchEngine { id: "startpage", name: "Startpage", url: "https://www.startpage.com/sp/search?query=" },
+];
+
+/// The engine with this id, or Google for an unknown one.
+pub fn search_engine(id: &str) -> &'static SearchEngine {
+    SEARCH_ENGINES
+        .iter()
+        .find(|engine| engine.id == id)
+        .unwrap_or(&SEARCH_ENGINES[0])
+}
 
 /// Schemes taken as they are. Anything else that parses as a URL, like
 /// `localhost:3000`, is really a host with a port.
 const KNOWN_SCHEMES: &[&str] = &["http", "https", "file", "about", "data"];
 
-/// Turns what was typed into the address to open, or `None` for nothing.
+/// Turns what was typed into the address to open, or `None` for nothing;
+/// a search goes to Google.
 pub fn resolve(input: &str) -> Option<String> {
+    resolve_with(input, SEARCH_URL)
+}
+
+/// As [`resolve`], with searches sent to `search_url`.
+pub fn resolve_with(input: &str, search_url: &str) -> Option<String> {
     let text = input.trim();
     if text.is_empty() {
         return None;
@@ -27,7 +61,7 @@ pub fn resolve(input: &str) -> Option<String> {
         }
     }
     let words: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    Some(format!("{SEARCH_URL}{words}"))
+    Some(format!("{search_url}{words}"))
 }
 
 /// A single word with a dot in its host part (`example.com/page`), or a
@@ -112,6 +146,18 @@ mod tests {
             resolve("a&b").as_deref(),
             Some("https://www.google.com/search?q=a%26b")
         );
+    }
+
+    #[test]
+    fn searches_go_to_the_chosen_engine() {
+        let duck = search_engine("duckduckgo");
+        assert_eq!(duck.name, "DuckDuckGo");
+        assert_eq!(
+            resolve_with("vela latina", duck.url).as_deref(),
+            Some("https://duckduckgo.com/?q=vela+latina")
+        );
+        assert_eq!(resolve_with("example.com", duck.url).as_deref(), Some("https://example.com/"));
+        assert_eq!(search_engine("unknown").id, "google");
     }
 
     #[test]

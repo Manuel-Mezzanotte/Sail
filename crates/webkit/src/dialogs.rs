@@ -53,6 +53,23 @@ pub fn show_confirm(window: &NSWindow, title: &str, message: &str, done: impl Fn
     present(&alert, window, move |response| done(response == NSAlertFirstButtonReturn));
 }
 
+/// One of Sail's questions before something that cannot be undone: the
+/// action's button, red, and Annulla.
+pub fn confirm_action(
+    window: &NSWindow,
+    title: &str,
+    message: &str,
+    action: &str,
+    done: impl FnOnce(bool) + 'static,
+) {
+    let Some(mtm) = MainThreadMarker::new() else { return done(false) };
+    let alert = alert(mtm, title, message, &[action, "Annulla"]);
+    if let Some(button) = alert.buttons().firstObject() {
+        button.setHasDestructiveAction(true);
+    }
+    present(&alert, window, move |response| done(response == NSAlertFirstButtonReturn));
+}
+
 /// A page's `prompt()`: a line of text, or nothing if cancelled.
 pub fn show_prompt(
     window: &NSWindow,

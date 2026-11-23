@@ -1,0 +1,788 @@
+//! The settings window (⌘,): a window of its own, as on every Mac app, in
+//! Sail's colors. Every change is written at once and the browser windows
+//! follow it.
+
+use gpui::{
+    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Global, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, size,
+};
+use gpui_component::Root;
+use sail_core::SEARCH_ENGINES;
+use sail_core::sites::zoom_label;
+
+use crate::overlay::ns_view;
+use crate::services::HistoryStore;
+use crate::settings::{self, SLEEP_CHOICES, Settings};
+use crate::sites::{self, SiteStore};
+use crate::widgets::icon;
+use crate::{paths, style};
+
+/// The open settings window, to bring it forward rather than open another.
+#[derive(Default)]
+struct SettingsWindow(Option<AnyWindowHandle>);
+
+impl Global for SettingsWindow {}
+
+/// Opens the settings, or brings them forward.
+pub fn open(cx: &mut App) {
+    if let Some(handle) = cx.try_global::<SettingsWindow>().and_then(|open| open.0)
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        return;
+    }
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Impostazioni".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(16.))),
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(760.), px(600.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(620.), px(460.))),
+        is_minimizable: true,
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| SettingsView::new(window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    });
+    match opened {
+        Ok(handle) => {
+            cx.set_global(SettingsWindow(Some(handle.into())));
+            cx.activate(true);
+        }
+        Err(error) => eprintln!("sail: could not open the settings: {error}"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Privacy,
+    About,
+}
+
+impl Section {
+    const ALL: [Section; 3] = [Section::General, Section::Privacy, Section::About];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::General => "Generale",
+            Section::Privacy => "Privacy e siti",
+            Section::About => "Informazioni",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Section::General => "icons/settings.svg",
+            Section::Privacy => "icons/shield.svg",
+            Section::About => "icons/info.svg",
+        }
+    }
+}
+
+struct SettingsView {
+    section: Section,
+    /// macOS opens web links with Sail.
+    default_browser: bool,
+    /// What the last action did, shown under it for a moment.
+    notice: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
+            cx.observe_global::<SiteStore>(|_, cx| cx.notify()),
+            // macOS may have changed the default browser while away.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.default_browser = sail_webkit::system::is_default_browser();
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            section: Section::General,
+            default_browser: sail_webkit::system::is_default_browser(),
+            notice: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn say(&mut self, notice: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice = Some(notice.into());
+        cx.notify();
+    }
+
+    /// Asks before something that cannot be undone, on this window.
+    fn confirm(
+        &self,
+        title: &str,
+        message: &str,
+        action: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let Some(sheet_window) = ns_view(window).and_then(sail_webkit::dialogs::host_window) else {
+            return;
+        };
+        let app = cx.to_async();
+        let this = cx.entity().downgrade();
+        sail_webkit::dialogs::confirm_action(&sheet_window, title, message, action, move |yes| {
+            if yes {
+                app.update(|cx| {
+                    let _ = this.update(cx, then);
+                });
+            }
+        });
+    }
+
+    fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = HistoryStore::count(cx);
+        let message = format!(
+            "Sail dimenticherà {} visitate. Le schede aperte restano.",
+            if count == 1 { "la pagina".to_string() } else { format!("le {count} pagine") }
+        );
+        self.confirm("Cancellare la cronologia?", &message, "Cancella", window, cx, |this, cx| {
+            HistoryStore::clear(cx);
+            this.say("Cronologia cancellata.", cx);
+        });
+    }
+
+    fn clear_site_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(
+            "Cancellare i dati dei siti?",
+            "Cookie, accessi e dati salvati da tutti i siti verranno cancellati: dovrai accedere di nuovo ai siti.",
+            "Cancella i dati",
+            window,
+            cx,
+            |this, cx| {
+                let profile = cx.global::<Settings>().profile.clone();
+                let app = cx.to_async();
+                let view = cx.entity().downgrade();
+                sail_webkit::system::clear_website_data(profile.as_deref(), move || {
+                    app.update(|cx| {
+                        let _ = view.update(cx, |this, cx| this.say("Dati dei siti cancellati.", cx));
+                    });
+                });
+                this.say("Cancellazione in corso…", cx);
+            },
+        );
+    }
+
+    fn make_default_browser(&mut self, cx: &mut Context<Self>) {
+        let app = cx.to_async();
+        let view = cx.entity().downgrade();
+        sail_webkit::system::become_default_browser(move |_| {
+            app.update(|cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.default_browser = sail_webkit::system::is_default_browser();
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    // MARK: Sections
+
+    fn render_general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let engines = SEARCH_ENGINES.iter().map(|engine| {
+            let id = engine.id;
+            chip(
+                SharedString::from(format!("engine-{id}")),
+                engine.name,
+                settings.search_engine == id,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.search_engine = id.to_string());
+                }),
+            )
+        });
+        let waits = SLEEP_CHOICES.iter().enumerate().map(|(index, minutes)| {
+            let minutes = *minutes;
+            let label = match minutes {
+                Some(60) => "1 ora".to_string(),
+                Some(minutes) => format!("{minutes} min"),
+                None => "Mai".to_string(),
+            };
+            chip(
+                SharedString::from(format!("sleep-{index}")),
+                label,
+                settings.sleep_after_minutes == minutes,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.sleep_after_minutes = minutes);
+                }),
+            )
+        });
+        let is_app = sail_webkit::system::is_app();
+        let default_control = if self.default_browser {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(style::muted())
+                .child(icon("icons/check.svg", style::accent()))
+                .child("Sail è il browser predefinito")
+                .into_any_element()
+        } else {
+            button(
+                "default-browser",
+                "Rendi predefinito",
+                is_app,
+                false,
+                cx.listener(|this, _, _, cx| this.make_default_browser(cx)),
+            )
+            .into_any_element()
+        };
+
+        vec![
+            group(
+                "Ricerca",
+                vec![row(
+                    "Motore di ricerca",
+                    Some("Dove vanno le ricerche scritte nella barra comandi."),
+                    div().flex().flex_wrap().gap(px(6.)).children(engines).into_any_element(),
+                    true,
+                )],
+            ),
+            group(
+                "Schede",
+                vec![
+                    row(
+                        "Addormenta le schede ferme dopo",
+                        Some("Una scheda che dorme libera la memoria e torna dov'era quando la riapri."),
+                        div().flex().flex_wrap().gap(px(6.)).children(waits).into_any_element(),
+                        true,
+                    ),
+                    row(
+                        "Video nella barra laterale",
+                        Some("Lasciando la scheda di un video, continua in basso nella barra laterale invece che nel picture in picture."),
+                        toggle(
+                            "pip-in-sidebar",
+                            settings.pip_in_sidebar,
+                            cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
+                                crate::menus::refresh(cx);
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                ],
+            ),
+            group(
+                "Sistema",
+                vec![row(
+                    "Browser predefinito",
+                    Some(if is_app {
+                        "I link aperti dalle altre app si aprono in Sail."
+                    } else {
+                        "Disponibile nell'app installata."
+                    }),
+                    default_control,
+                    false,
+                )],
+            ),
+        ]
+    }
+
+    fn render_privacy(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let sites: Vec<(String, sail_core::sites::Site)> = cx
+            .global::<SiteStore>()
+            .0
+            .iter()
+            .map(|(name, site)| (name.to_string(), site.clone()))
+            .collect();
+        let history_count = HistoryStore::count(cx);
+
+        let unblocked: Vec<AnyElement> = sites
+            .iter()
+            .filter(|(_, site)| site.adblock == Some(false))
+            .map(|(name, _)| {
+                let site = name.clone();
+                site_row(
+                    name,
+                    Vec::new(),
+                    button(
+                        SharedString::from(format!("reblock-{name}")),
+                        "Riattiva",
+                        true,
+                        false,
+                        cx.listener(move |_, _, _, cx| {
+                            let site = site.clone();
+                            sites::update(cx, move |sites| sites.set_blocks_ads(&site, true));
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect();
+
+        let remembered: Vec<AnyElement> = sites
+            .iter()
+            .filter(|(_, site)| {
+                site.zoom.is_some() || site.camera.is_some() || site.microphone.is_some() || site.location.is_some()
+            })
+            .map(|(name, site)| {
+                let mut tags = Vec::new();
+                let answer = |allowed: bool| if allowed { "consentita" } else { "negata" };
+                if let Some(allowed) = site.camera {
+                    tags.push(format!("Fotocamera {}", answer(allowed)));
+                }
+                if let Some(allowed) = site.microphone {
+                    tags.push(format!("Microfono {}", if allowed { "consentito" } else { "negato" }));
+                }
+                if let Some(allowed) = site.location {
+                    tags.push(format!("Posizione {}", answer(allowed)));
+                }
+                if let Some(zoom) = site.zoom {
+                    tags.push(format!("Zoom {}", zoom_label(zoom)));
+                }
+                let forget = name.clone();
+                site_row(
+                    name,
+                    tags,
+                    button(
+                        SharedString::from(format!("forget-{name}")),
+                        "Dimentica",
+                        true,
+                        false,
+                        cx.listener(move |_, _, _, cx| {
+                            let site = forget.clone();
+                            sites::update(cx, move |sites| {
+                                let blocks = sites.blocks_ads(&site);
+                                sites.forget(&site);
+                                sites.set_blocks_ads(&site, blocks);
+                            });
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect();
+
+        vec![
+            group(
+                "Pubblicità e traccianti",
+                vec![
+                    row(
+                        "Blocca pubblicità e traccianti",
+                        Some("EasyList, EasyPrivacy ed EasyList Italia, aggiornate da sole ogni 4 giorni. Il blocco avviene in WebKit, senza costo per le pagine."),
+                        toggle(
+                            "adblock",
+                            settings.adblock,
+                            cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.adblock = !settings.adblock);
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                    list_row(
+                        "Siti dove l'adblock è spento",
+                        "Si spegne per un sito dal clic destro sulla sua scheda o dalla barra comandi.",
+                        unblocked,
+                        "Nessuno",
+                    ),
+                ],
+            ),
+            group(
+                "Siti",
+                vec![list_row(
+                    "Permessi e zoom ricordati",
+                    "Fotocamera, microfono e posizione decisi una volta per tutte, e lo zoom scelto per un sito.",
+                    remembered,
+                    "Nessun sito",
+                )],
+            ),
+            group(
+                "Dati",
+                vec![
+                    row(
+                        "Cronologia",
+                        Some(&*format!(
+                            "{} nella cronologia, usate per i suggerimenti della barra comandi.",
+                            if history_count == 1 { "1 pagina".to_string() } else { format!("{history_count} pagine") }
+                        )),
+                        button(
+                            "clear-history",
+                            "Cancella la cronologia",
+                            history_count > 0,
+                            true,
+                            cx.listener(|this, _, window, cx| this.clear_history(window, cx)),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                    row(
+                        "Dati dei siti",
+                        Some("Cookie, accessi e dati che i siti salvano su questo Mac."),
+                        button(
+                            "clear-site-data",
+                            "Cancella i dati dei siti",
+                            true,
+                            true,
+                            cx.listener(|this, _, window, cx| this.clear_site_data(window, cx)),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    fn render_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let folder = paths::data_dir();
+        let shown: SharedString = folder.to_string_lossy().replace(
+            &std::env::var("HOME").unwrap_or_default(),
+            "~",
+        ).into();
+        vec![
+            div()
+                .pt(px(8.))
+                .pb(px(18.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(26.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Sail"))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(style::muted())
+                        .child(format!("Versione {}", env!("CARGO_PKG_VERSION"))),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(style::faint_text())
+                        .child("Un browser personale e leggero per macOS, in Rust, sulle pagine di WebKit."),
+                )
+                .into_any_element(),
+            group(
+                "File",
+                vec![row(
+                    "Cartella dei dati",
+                    Some(&*shown),
+                    button(
+                        "reveal-data",
+                        "Mostra nel Finder",
+                        true,
+                        false,
+                        cx.listener(move |_, _, _, _| {
+                            let _ = std::process::Command::new("/usr/bin/open").arg(paths::data_dir()).status();
+                        }),
+                    )
+                    .into_any_element(),
+                    false,
+                )],
+            ),
+        ]
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = self.section;
+        let nav = Section::ALL.map(|candidate| {
+            let current = candidate == section;
+            div()
+                .id(candidate.label())
+                .h(px(32.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .when(current, |item| item.bg(style::veil(0.10)).text_color(style::text()))
+                .when(!current, |item| item.text_color(style::muted()).hover(|item| item.bg(style::veil(0.05))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.section = candidate;
+                    this.notice = None;
+                    cx.notify();
+                }))
+                .child(icon(candidate.icon(), if current { style::text() } else { style::muted() }))
+                .child(candidate.label())
+        });
+        let content = match section {
+            Section::General => self.render_general(cx),
+            Section::Privacy => self.render_privacy(cx),
+            Section::About => self.render_about(cx),
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(style::color(style::DESK_TOP), 0.),
+                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
+            ))
+            .text_color(style::text())
+            .child(
+                div()
+                    .w(px(200.))
+                    .h_full()
+                    .flex_none()
+                    .pt(px(style::TOP_ROW + 8.))
+                    .px(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .pb(px(10.))
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(style::faint_text())
+                            .child("Impostazioni"),
+                    )
+                    .children(nav),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .py(px(style::GAP))
+                    .pr(px(style::GAP))
+                    .child(
+                        div()
+                            .id("settings-content")
+                            .size_full()
+                            .rounded(px(10.))
+                            .bg(style::color(style::PANEL))
+                            .overflow_y_scroll()
+                            .px(px(28.))
+                            .py(px(24.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(18.))
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(section.label()),
+                            )
+                            .children(self.notice.clone().map(|notice| {
+                                div()
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .rounded(px(8.))
+                                    .bg(style::veil(0.06))
+                                    .text_size(px(12.5))
+                                    .text_color(style::muted())
+                                    .child(notice)
+                            }))
+                            .children(content),
+                    ),
+            )
+    }
+}
+
+// MARK: Pieces
+
+/// A titled group of rows, on a slightly lighter card.
+fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(style::faint_text())
+                .child(title.to_uppercase()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(style::veil(0.06))
+                .bg(style::veil(0.03))
+                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                    div()
+                        .when(index > 0, |row| row.border_t_1().border_color(style::veil(0.06)))
+                        .child(row)
+                })),
+        )
+        .into_any_element()
+}
+
+/// A setting: its name, what it does, and its control, beside or below.
+fn row(label: &'static str, detail: Option<&str>, control: AnyElement, below: bool) -> AnyElement {
+    let text = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(div().text_size(px(13.)).child(label))
+        .children(detail.map(|detail| {
+            div()
+                .text_size(px(11.5))
+                .text_color(style::faint_text())
+                .child(SharedString::from(detail.to_string()))
+        }));
+    let base = div().px(px(14.)).py(px(12.)).flex().gap(px(12.));
+    if below {
+        base.flex_col().child(text).child(control).into_any_element()
+    } else {
+        base.items_center().child(text).child(div().flex_none().child(control)).into_any_element()
+    }
+}
+
+/// A setting that is a list: its rows, or a word when it is empty.
+fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, empty: &'static str) -> AnyElement {
+    let is_empty = items.is_empty();
+    div()
+        .px(px(14.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(div().text_size(px(13.)).child(label))
+                .child(div().text_size(px(11.5)).text_color(style::faint_text()).child(detail)),
+        )
+        .when(is_empty, |list| {
+            list.child(div().text_size(px(12.)).text_color(style::faint_text()).child(empty))
+        })
+        .children(items)
+        .into_any_element()
+}
+
+/// A site in a list, with what is remembered about it.
+fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
+    div()
+        .px(px(10.))
+        .py(px(7.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(8.))
+        .bg(style::veil(0.04))
+        .child(icon("icons/globe.svg", style::faint()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(12.5)).child(SharedString::from(name.to_string())))
+                .children((!tags.is_empty()).then(|| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(style::faint_text())
+                        .child(SharedString::from(tags.join(" · ")))
+                })),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+fn chip(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .text_size(px(12.5))
+        .cursor_pointer()
+        .when(selected, |chip| {
+            chip.bg(style::accent().opacity(0.22))
+                .border_1()
+                .border_color(style::accent().opacity(0.55))
+                .text_color(style::text())
+        })
+        .when(!selected, |chip| {
+            chip.bg(style::veil(0.05))
+                .border_1()
+                .border_color(style::veil(0.06))
+                .text_color(style::muted())
+                .hover(|chip| chip.bg(style::veil(0.08)))
+        })
+        .on_click(on_click)
+        .child(label.into())
+}
+
+fn toggle(
+    id: &'static str,
+    on: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(38.))
+        .h(px(22.))
+        .flex_none()
+        .p(px(2.))
+        .flex()
+        .items_center()
+        .when(on, |track| track.justify_end().bg(style::accent()))
+        .when(!on, |track| track.justify_start().bg(style::veil(0.14)))
+        .rounded_full()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(div().size(px(18.)).rounded_full().bg(gpui::white()).shadow_sm())
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    enabled: bool,
+    danger: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let color = if danger { style::danger() } else { style::text() };
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(12.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(style::veil(0.08))
+        .bg(style::veil(0.06))
+        .text_size(px(12.5))
+        .when(enabled, |button| {
+            button
+                .text_color(color)
+                .cursor_pointer()
+                .hover(|button| button.bg(style::veil(0.10)))
+                .on_click(on_click)
+        })
+        .when(!enabled, |button| button.text_color(style::faint_text()))
+        .child(label)
+}

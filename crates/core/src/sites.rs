@@ -45,6 +45,9 @@ pub struct Site {
     pub microphone: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<bool>,
+    /// `false` when ads and trackers may load on this site.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adblock: Option<bool>,
 }
 
 impl Site {
@@ -115,6 +118,17 @@ impl Sites {
                 entry.microphone = allowed;
             }
         });
+    }
+
+    /// Whether ads and trackers are blocked on a site: everywhere, unless
+    /// turned off for it.
+    pub fn blocks_ads(&self, site: &str) -> bool {
+        self.site(site).and_then(|site| site.adblock) != Some(false)
+    }
+
+    /// Blocks ads on a site again (`true`) or lets them load (`false`).
+    pub fn set_blocks_ads(&mut self, site: &str, blocks: bool) {
+        self.change(site, |entry| entry.adblock = (!blocks).then_some(false));
     }
 
     /// Forgets everything about a site.
@@ -224,6 +238,18 @@ mod tests {
         assert_eq!(sites.permission("meet.google.com", Permission::CameraAndMicrophone), None);
         sites.set_permission("meet.google.com", Permission::Camera, None);
         assert_eq!(sites.site("meet.google.com"), None);
+    }
+
+    #[test]
+    fn adblock_can_be_turned_off_for_one_site() {
+        let mut sites = Sites::default();
+        assert!(sites.blocks_ads("a.it"));
+        sites.set_blocks_ads("a.it", false);
+        assert!(!sites.blocks_ads("a.it"));
+        assert!(sites.blocks_ads("b.it"));
+        sites.set_blocks_ads("a.it", true);
+        assert!(sites.blocks_ads("a.it"));
+        assert_eq!(sites.site("a.it"), None);
     }
 
     #[test]

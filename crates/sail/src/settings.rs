@@ -1,9 +1,17 @@
-//! Sail's few preferences, in `settings.json`.
+//! Sail's preferences, in `settings.json`, changed from the settings
+//! window (⌘,).
 
-use gpui::{App, Global};
+use std::time::Duration;
+
+use gpui::{App, BorrowAppContext, Global};
+use sail_core::{SearchEngine, search_engine};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
+
+/// The waits before an idle tab sleeps the settings offer, in minutes;
+/// `None` is never.
+pub const SLEEP_CHOICES: &[Option<u32>] = &[Some(5), Some(15), Some(30), Some(60), None];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -15,6 +23,13 @@ pub struct Settings {
     /// `~/Library/WebKit/com.manuelmezzanotte.sail/WebsiteDataStore/<profile>`.
     /// Made at the first launch.
     pub profile: Option<String>,
+    /// Where searches go: an id of `sail_core::SEARCH_ENGINES`.
+    pub search_engine: String,
+    /// Ads and trackers are blocked, except on the sites turned off in
+    /// `sites.json`.
+    pub adblock: bool,
+    /// Minutes before an idle tab sleeps; `None` never.
+    pub sleep_after_minutes: Option<u32>,
 }
 
 impl Default for Settings {
@@ -22,8 +37,28 @@ impl Default for Settings {
         Self {
             pip_in_sidebar: true,
             profile: None,
+            search_engine: "google".into(),
+            adblock: true,
+            sleep_after_minutes: Some(15),
         }
     }
+}
+
+impl Settings {
+    pub fn engine(&self) -> &'static SearchEngine {
+        search_engine(&self.search_engine)
+    }
+
+    pub fn sleep_after(&self) -> Option<Duration> {
+        self.sleep_after_minutes
+            .map(|minutes| Duration::from_secs(u64::from(minutes) * 60))
+    }
+}
+
+/// What was typed, as the address to open: a search goes to the chosen
+/// engine.
+pub fn resolve(cx: &App, text: &str) -> Option<String> {
+    sail_core::resolve_with(text, cx.global::<Settings>().engine().url)
 }
 
 impl Global for Settings {}
@@ -44,10 +79,13 @@ pub fn init(cx: &mut App) {
     }
 }
 
+/// Changes the settings and writes them down; windows observing them
+/// follow.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
-    let settings = cx.global_mut::<Settings>();
-    change(settings);
-    if let Ok(bytes) = serde_json::to_vec_pretty(settings) {
-        let _ = paths::write_atomically(&path(), &bytes);
-    }
+    cx.update_global::<Settings, _>(|settings, _| {
+        change(settings);
+        if let Ok(bytes) = serde_json::to_vec_pretty(settings) {
+            let _ = paths::write_atomically(&path(), &bytes);
+        }
+    });
 }

@@ -15,10 +15,11 @@ use sail_core::TabId;
 
 use crate::browser::{
     AddressEscape, Browser, Find, NewSpace, Print, Reload, ReopenClosedTab, SuggestionDown,
-    SuggestionUp, ToggleFavorite, TogglePictureInPicture, ZoomIn, ZoomOut, ZoomReset,
+    SuggestionUp, ToggleFavorite, TogglePictureInPicture, ToggleSiteAdblock, ZoomIn, ZoomOut,
+    ZoomReset,
 };
 use crate::library::NewWindow;
-use crate::menus::ToggleSidebarPip;
+use crate::menus::{OpenSettings, ToggleSidebarPip};
 use crate::services::{Favicons, HistoryStore};
 use crate::style;
 use crate::widgets::{icon, pretty_url, site_icon};
@@ -53,6 +54,8 @@ pub enum Command {
     ZoomOut,
     ZoomReset,
     Print,
+    SiteAdblock,
+    Settings,
 }
 
 impl Command {
@@ -69,6 +72,8 @@ impl Command {
         Command::ZoomOut,
         Command::ZoomReset,
         Command::Print,
+        Command::SiteAdblock,
+        Command::Settings,
     ];
 
     fn label(self) -> &'static str {
@@ -85,6 +90,8 @@ impl Command {
             Command::ZoomOut => "Riduci",
             Command::ZoomReset => "Dimensioni reali",
             Command::Print => "Stampa",
+            Command::SiteAdblock => "Adblock su questo sito: spegni o riaccendi",
+            Command::Settings => "Impostazioni",
         }
     }
 
@@ -101,6 +108,8 @@ impl Command {
             Command::ZoomOut => "icons/zoom-out.svg",
             Command::ZoomReset => "icons/search.svg",
             Command::Print => "icons/printer.svg",
+            Command::SiteAdblock => "icons/shield.svg",
+            Command::Settings => "icons/settings.svg",
         }
     }
 
@@ -120,6 +129,8 @@ impl Command {
             Command::ZoomOut => Box::new(ZoomOut),
             Command::ZoomReset => Box::new(ZoomReset),
             Command::Print => Box::new(Print),
+            Command::SiteAdblock => Box::new(ToggleSiteAdblock),
+            Command::Settings => Box::new(OpenSettings),
         }
     }
 }
@@ -215,9 +226,10 @@ impl Palette {
         let mut choices = Vec::new();
 
         if !text.is_empty()
-            && let Some(url) = sail_core::resolve(&text)
+            && let Some(url) = crate::settings::resolve(cx, &text)
         {
-            let search = url.starts_with(sail_core::SEARCH_URL);
+            let engine = cx.global::<crate::settings::Settings>().engine();
+            let search = url.starts_with(engine.url);
             let title = if search {
                 format!("Cerca «{text}»")
             } else {
@@ -332,7 +344,7 @@ impl Palette {
                     },
                     title.clone(),
                     None,
-                    if *search { "Google" } else { "Apri" },
+                    if *search { cx.global::<crate::settings::Settings>().engine().name } else { "Apri" },
                 ),
                 Choice::Tab { title, url, .. } => (
                     site_icon(Favicons::for_page(cx, url), style::muted()),

@@ -14,7 +14,7 @@ use crate::browser::{
     ZoomOut, ZoomReset,
 };
 
-actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip]);
+actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About]);
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -25,6 +25,8 @@ pub fn init(cx: &mut App) {
         settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
         set_menus(cx);
     });
+    cx.on_action(|_: &OpenSettings, cx| crate::settings_window::open(cx));
+    cx.on_action(|_: &About, _| sail_webkit::system::show_about_panel());
     cx.on_action(|_: &Minimize, cx| {
         if let Some(window) = cx.active_window() {
             let _ = window.update(cx, |_, window, _| window.minimize_window());
@@ -33,6 +35,7 @@ pub fn init(cx: &mut App) {
 
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-h", HideSail, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", Minimize, None),
@@ -73,6 +76,11 @@ pub fn init(cx: &mut App) {
     set_menus(cx);
 }
 
+/// Sets the menu bar again, after a checked item changed elsewhere.
+pub fn refresh(cx: &mut App) {
+    set_menus(cx);
+}
+
 /// The menu bar; set again when a checked item changes.
 fn set_menus(cx: &mut App) {
     // Right click on the Dock icon.
@@ -80,6 +88,10 @@ fn set_menus(cx: &mut App) {
     let pip_in_sidebar = cx.global::<Settings>().pip_in_sidebar;
     cx.set_menus([
         Menu::new("Sail").items([
+            MenuItem::action("Informazioni su Sail", About),
+            MenuItem::separator(),
+            MenuItem::action("Impostazioni…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Servizi", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Nascondi Sail", HideSail),

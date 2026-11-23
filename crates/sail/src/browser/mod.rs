@@ -31,7 +31,7 @@ use gpui_component::native_menu::NativeMenu;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::sites::{site_of, step_zoom};
-use sail_core::{AutoPip, MediaState, TabId, may_sleep, new_tab_id};
+use sail_core::{AutoPip, MediaState, TabId, may_sleep_after, new_tab_id};
 use sail_webkit::overlays::StatusBubble;
 use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
 use serde::Deserialize;
@@ -74,7 +74,8 @@ actions!(
         ReopenClosedTab,
         Find,
         FindNext,
-        FindPrevious
+        FindPrevious,
+        ToggleSiteAdblock
     ]
 );
 
@@ -95,6 +96,10 @@ pub struct ReloadTabById(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct CopyTabAddress(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ToggleSiteAdblockById(pub TabId);
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -155,6 +160,8 @@ pub struct Tab {
     /// The tab whose page opened this one (`window.open`): closing this
     /// one, a sign-in window for instance, goes back there.
     opener: Option<TabId>,
+    /// Whether the page has the blocking rules, as last set.
+    blocking: Option<bool>,
 }
 
 impl Tab {
@@ -174,6 +181,7 @@ impl Tab {
             last_active: Instant::now(),
             recorded: String::new(),
             opener: None,
+            blocking: None,
         }
     }
 
@@ -379,7 +387,11 @@ impl Browser {
                 this.bounds = window.bounds();
                 this.dirty = true;
             }),
-            cx.observe_global_in::<SiteStore>(window, |this, _, cx| this.apply_site_zooms(cx)),
+            cx.observe_global_in::<SiteStore>(window, |this, _, cx| {
+                this.apply_site_zooms(cx);
+                this.apply_rules(cx);
+            }),
+            cx.observe_global_in::<Settings>(window, |this, _, cx| this.apply_rules(cx)),
         ];
         let weak = cx.entity().downgrade();
         library::register(weak.clone(), cx);
@@ -677,12 +689,15 @@ impl Browser {
     fn wake(&mut self, id: TabId, cx: &mut Context<Self>) {
         let host = self.host;
         let events = self.events.clone();
-        let rules = cx.global::<Adblock>().lists();
         let profile = cx.global::<Settings>().profile.clone();
-        let Some(tab) = self.tab_mut(id) else { return };
+        let Some(tab) = self.tab(id) else { return };
         if tab.web.is_some() {
             return;
         }
+        let blocking = blocks_ads(cx, &tab.url);
+        let rules = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
+        let Some(tab) = self.tab_mut(id) else { return };
+        tab.blocking = Some(blocking);
         let web = Rc::new(WebView::new(
             id,
             host,
@@ -721,15 +736,17 @@ impl Browser {
 
     fn put_idle_tabs_to_sleep(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let after = cx.global::<Settings>().sleep_after();
         let sleepy: Vec<TabId> = self
             .tabs
             .iter()
             .filter(|tab| {
                 tab.web.is_some()
-                    && may_sleep(
+                    && may_sleep_after(
                         now.duration_since(tab.last_active),
                         self.active == Some(tab.id),
                         tab.media,
+                        after,
                     )
             })
             .map(|tab| tab.id)
@@ -758,7 +775,11 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         let mut opened = false;
-        for url in addresses.iter().filter_map(|text| sail_core::resolve(text)) {
+        let urls: Vec<String> = addresses
+            .iter()
+            .filter_map(|text| crate::settings::resolve(cx, text))
+            .collect();
+        for url in urls {
             self.open_tab(Some(url), window, cx);
             opened = true;
         }
@@ -805,7 +826,9 @@ impl Browser {
         tab.url = url;
         tab.loading = true;
         tab.opener = Some(opener);
-        web.set_rule_lists(&cx.global::<Adblock>().lists());
+        let blocking = blocks_ads(cx, &tab.url);
+        web.set_rule_lists(&if blocking { cx.global::<Adblock>().lists() } else { Vec::new() });
+        tab.blocking = Some(blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         tab.web = Some(web);
         self.insert_tab(tab, window, cx);
@@ -1098,11 +1121,60 @@ impl Browser {
     }
 
     /// New blocking rules arrived: every open page uses them from now on.
+    /// New blocking rules, or a change of where ads are blocked: every open
+    /// page gets the rules its site should have, from its next request on.
     fn apply_rules(&mut self, cx: &mut Context<Self>) {
         let lists = cx.global::<Adblock>().lists();
-        for web in self.tabs.iter().filter_map(|tab| tab.web.as_ref()) {
-            web.set_rule_lists(&lists);
+        for tab in &mut self.tabs {
+            let Some(web) = &tab.web else { continue };
+            let blocking = blocks_ads(cx, &tab.url);
+            web.set_rule_lists(if blocking { &lists } else { &[] });
+            tab.blocking = Some(blocking);
         }
+    }
+
+    /// A page that moved to another site gets that site's blocking.
+    fn follow_site_rules(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let Some(web) = tab.web.clone() else { return };
+        let blocking = blocks_ads(cx, &tab.url);
+        if tab.blocking == Some(blocking) {
+            return;
+        }
+        let lists = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
+        web.set_rule_lists(&lists);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.blocking = Some(blocking);
+        }
+    }
+
+    /// Lets ads load on the site in view, or blocks them again, and reloads
+    /// the page so the change shows.
+    fn toggle_site_adblock(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let Some(site) = site_of(&tab.url) else { return };
+        let web = tab.web.clone();
+        let blocks = cx.global::<SiteStore>().0.blocks_ads(&site);
+        sites::update(cx, |sites| sites.set_blocks_ads(&site, !blocks));
+        self.apply_rules(cx);
+        if let Some(web) = web {
+            web.reload();
+        }
+    }
+
+    fn on_toggle_site_adblock(&mut self, _: &ToggleSiteAdblock, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            self.toggle_site_adblock(id, cx);
+        }
+    }
+
+    fn on_toggle_site_adblock_by_id(
+        &mut self,
+        action: &ToggleSiteAdblockById,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_site_adblock(action.0, cx);
     }
 
     // MARK: Spaces
@@ -1255,10 +1327,12 @@ impl Browser {
                 } else if title != title_before && url == tab.recorded {
                     HistoryStore::set_title(cx, &url, &title);
                 }
-                // A page that moved to another site takes that site's zoom.
+                // A page that moved to another site takes that site's zoom
+                // and blocking.
                 if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
                     web.set_site_zoom(sites::zoom_for(cx, &url));
                 }
+                self.follow_site_rules(id, cx);
                 let favorite = self.tab(id).and_then(|tab| tab.favorite);
                 if let Some(favorite) = favorite
                     && !url.is_empty()
@@ -1661,12 +1735,23 @@ impl Browser {
         let opened = tab.opened();
         // The chosen item is dispatched from what has GPUI's focus.
         window.focus(&self.focus, cx);
+        let site = site_of(&tab.url);
         let mut menu = NativeMenu::new();
         if opened {
             menu = menu
                 .menu("Ricarica", Box::new(ReloadTabById(id)))
                 .menu("Copia indirizzo", Box::new(CopyTabAddress(id)))
                 .separator();
+        }
+        if let Some(site) = site
+            && cx.global::<Settings>().adblock
+        {
+            let label = if cx.global::<SiteStore>().0.blocks_ads(&site) {
+                "Disattiva l'adblock su questo sito"
+            } else {
+                "Riattiva l'adblock su questo sito"
+            };
+            menu = menu.menu(label, Box::new(ToggleSiteAdblockById(id))).separator();
         }
         menu.menu(
             if favorite { "Togli dai preferiti" } else { "Aggiungi ai preferiti" },
@@ -1900,6 +1985,13 @@ impl Focusable for Browser {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// Whether the page at `url` gets the blocking rules: adblock is on, and
+/// not turned off for its site.
+fn blocks_ads(cx: &App, url: &str) -> bool {
+    cx.global::<Settings>().adblock
+        && site_of(url).is_none_or(|site| cx.global::<SiteStore>().0.blocks_ads(&site))
 }
 
 /// Puts a page over the panel GPUI laid out for it.

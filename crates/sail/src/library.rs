@@ -134,6 +134,11 @@ pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
     cx.activate(true);
 }
 
+/// Whether a browser window is open.
+pub fn has_windows(cx: &App) -> bool {
+    !cx.global::<Library>().alive(cx).is_empty()
+}
+
 /// A new window with one empty space and the shared favorites.
 pub fn open_new_window(cx: &mut App) {
     let count = cx.global::<Library>().alive(cx).len();

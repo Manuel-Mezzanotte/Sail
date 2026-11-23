@@ -1076,7 +1076,7 @@ impl Drop for WebView {
 }
 
 /// The WebKit profile with this identifier, a UUID.
-fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
+pub(crate) fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
     let uuid = NSUUID::from_string(&NSString::from_str(profile))?;
     Some(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) })
 }

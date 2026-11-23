@@ -115,6 +115,19 @@ impl History {
         rows.collect()
     }
 
+    /// Forgets every page.
+    pub fn clear(&self) -> rusqlite::Result<()> {
+        self.connection.execute("DELETE FROM pages", [])?;
+        Ok(())
+    }
+
+    /// How many pages are remembered.
+    pub fn count(&self) -> rusqlite::Result<u64> {
+        self.connection
+            .query_row("SELECT count(*) FROM pages", [], |row| row.get::<_, i64>(0))
+            .map(|count| count.max(0) as u64)
+    }
+
     pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<Page>> {
         let mut statement = self.connection.prepare(
             "SELECT url, title, visits, last_visit FROM pages ORDER BY last_visit DESC LIMIT ?1",
@@ -156,6 +169,17 @@ mod tests {
         assert_eq!(page.last_visit, 20);
         history.set_title("https://a.it/", "A nuovo").unwrap();
         assert_eq!(history.get("https://a.it/").unwrap().unwrap().title, "A nuovo");
+    }
+
+    #[test]
+    fn clearing_forgets_every_page() {
+        let history = history();
+        history.record("https://a.it/", "A", 1).unwrap();
+        history.record("https://b.it/", "B", 2).unwrap();
+        assert_eq!(history.count().unwrap(), 2);
+        history.clear().unwrap();
+        assert_eq!(history.count().unwrap(), 0);
+        assert!(history.recent(10).unwrap().is_empty());
     }
 
     #[test]

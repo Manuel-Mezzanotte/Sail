@@ -63,6 +63,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_delete_space))
             .on_action(cx.listener(Self::on_reveal_download))
             .on_action(cx.listener(Self::on_forget_download))
+            .on_action(cx.listener(Self::on_toggle_site_adblock))
+            .on_action(cx.listener(Self::on_toggle_site_adblock_by_id))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))

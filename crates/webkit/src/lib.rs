@@ -15,6 +15,8 @@ pub mod overlays;
 #[cfg(target_os = "macos")]
 mod rules;
 mod scripts;
+#[cfg(target_os = "macos")]
+pub mod system;
 
 #[cfg(target_os = "macos")]
 pub use downloads::{Download, downloads_dir};
