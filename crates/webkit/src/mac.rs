@@ -262,6 +262,52 @@ define_class!(
     }
 );
 
+pub struct PageFrameIvars {
+    passthrough: Cell<bool>,
+}
+
+define_class!(
+    /// The page's frame in the window: a plain view that rounds the corners
+    /// and holds the `WKWebView`. Rounding the web view's own layer makes
+    /// macOS draw it off screen, where DRM video (Netflix) turns black after
+    /// its unencrypted first seconds; a rounded parent does not.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SailPageFrame"]
+    #[ivars = PageFrameIvars]
+    struct PageFrame;
+
+    impl PageFrame {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if self.ivars().passthrough.get() {
+                return null_mut();
+            }
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+    }
+);
+
+/// How the page's corners are rounded. `SAIL_PAGE_CORNERS` can pick another
+/// way, to compare when a video turns black: `frame` (the default, as Nook
+/// does), `view` (the web view's own layer, as before) or `none`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Corners {
+    Frame,
+    View,
+    None,
+}
+
+impl Corners {
+    fn chosen() -> Self {
+        match std::env::var("SAIL_PAGE_CORNERS").as_deref() {
+            Ok("view") => Self::View,
+            Ok("none") => Self::None,
+            _ => Self::Frame,
+        }
+    }
+}
+
 fn request_url(action: &WKNavigationAction) -> Option<String> {
     let request = unsafe { action.request() };
     let url = unsafe { request.URL() }?;
@@ -273,6 +319,8 @@ fn request_url(action: &WKNavigationAction) -> Option<String> {
 pub struct WebView {
     tab: TabId,
     view: Retained<PageView>,
+    /// The rounded view the page sits in; this is what moves and hides.
+    frame_view: Retained<PageFrame>,
     delegate: Retained<Delegate>,
     content: Retained<WKUserContentController>,
     world: Retained<WKContentWorld>,
@@ -336,8 +384,17 @@ impl WebView {
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setAllowsBackForwardNavigationGestures(true);
             view.setInspectable(true);
-            view.setHidden(true);
-            round_corners(&view);
+            let frame_view = PageFrame::alloc(mtm).set_ivars(PageFrameIvars {
+                passthrough: Cell::new(false),
+            });
+            let frame_view: Retained<PageFrame> =
+                msg_send![super(frame_view), initWithFrame: NSRect::ZERO];
+            frame_view.setHidden(true);
+            match Corners::chosen() {
+                Corners::Frame => round_corners(&frame_view),
+                Corners::View => round_corners(&view),
+                Corners::None => {}
+            }
             for key in OBSERVED {
                 view.addObserver_forKeyPath_options_context(
                     &delegate,
@@ -346,11 +403,13 @@ impl WebView {
                     null_mut(),
                 );
             }
-            host.addSubview(&view);
+            frame_view.addSubview(&view);
+            host.addSubview(&frame_view);
 
             Self {
                 tab,
                 view,
+                frame_view,
                 delegate,
                 content,
                 world,
@@ -390,14 +449,17 @@ impl WebView {
             host_height - y - height
         };
         unsafe {
-            self.view
+            self.frame_view
                 .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+            self.view
+                .setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height)));
         }
     }
 
     /// Lets clicks through to the window, or gives them back to the page.
     pub fn set_passthrough(&self, passthrough: bool) {
         self.view.ivars().passthrough.set(passthrough);
+        self.frame_view.ivars().passthrough.set(passthrough);
     }
 
     /// WebKit's page zoom: below 1 the page keeps its width in CSS pixels
@@ -438,15 +500,15 @@ impl WebView {
     /// Shows or hides the page. A hidden page is one WebKit may slow down.
     pub fn set_visible(&self, visible: bool) {
         unsafe {
-            self.view.setAlphaValue(1.0);
-            self.view.setHidden(!visible);
+            self.frame_view.setAlphaValue(1.0);
+            self.frame_view.setHidden(!visible);
         }
     }
 
     /// Makes the page invisible while WebKit still counts it as shown, so a
     /// video can leave for picture-in-picture before the page is hidden.
     pub fn fade_out(&self) {
-        unsafe { self.view.setAlphaValue(0.0) };
+        unsafe { self.frame_view.setAlphaValue(0.0) };
     }
 
     pub fn title(&self) -> Option<String> {
@@ -569,6 +631,7 @@ impl Drop for WebView {
             self.view.setUIDelegate(None);
             self.view.stopLoading();
             self.view.removeFromSuperview();
+            self.frame_view.removeFromSuperview();
         }
     }
 }
@@ -623,13 +686,19 @@ fn set_private_preference(preferences: &WKPreferences, key: &str) {
     let _: () = unsafe { msg_send![preferences, setValue: &*value, forKey: &*key] };
 }
 
-fn round_corners(view: &WKWebView) {
+fn round_corners(view: &NSView) {
     unsafe {
         view.setWantsLayer(true);
         let layer: *mut AnyObject = msg_send![view, layer];
         if let Some(layer) = layer.as_ref() {
             let _: () = msg_send![layer, setCornerRadius: CORNER_RADIUS];
             let _: () = msg_send![layer, setMasksToBounds: true];
+            // The rounding Apple uses for windows and Safari's own views.
+            let continuous = NSString::from_str("continuous");
+            let can_curve: bool = msg_send![layer, respondsToSelector: sel!(setCornerCurve:)];
+            if can_curve {
+                let _: () = msg_send![layer, setCornerCurve: &*continuous];
+            }
         }
     }
 }
