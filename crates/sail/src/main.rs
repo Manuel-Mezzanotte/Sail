@@ -7,6 +7,7 @@ mod adblock;
 mod browser;
 mod menus;
 mod paths;
+mod services;
 mod style;
 
 use gpui::{App, QuitMode};
@@ -27,6 +28,7 @@ fn main() {
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         menus::init(cx);
         adblock::init(cx);
+        services::init(cx);
         browser::open_window(addresses, cx);
         cx.activate(true);
     });

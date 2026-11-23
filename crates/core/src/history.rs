@@ -1,0 +1,208 @@
+//! The pages visited, in SQLite, for the address bar's suggestions.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// A page in the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub url: String,
+    pub title: String,
+    pub visits: u32,
+    /// Seconds since 1970.
+    pub last_visit: i64,
+}
+
+pub struct History {
+    connection: Connection,
+}
+
+impl History {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        Self::with(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> rusqlite::Result<Self> {
+        Self::with(Connection::open_in_memory()?)
+    }
+
+    fn with(connection: Connection) -> rusqlite::Result<Self> {
+        connection.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS pages (
+                 url TEXT PRIMARY KEY,
+                 title TEXT NOT NULL DEFAULT '',
+                 visits INTEGER NOT NULL DEFAULT 0,
+                 last_visit INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS pages_by_last_visit ON pages (last_visit DESC);",
+        )?;
+        Ok(Self { connection })
+    }
+
+    /// Counts a visit. Only web pages are kept.
+    pub fn record(&self, url: &str, title: &str, now: i64) -> rusqlite::Result<()> {
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT INTO pages (url, title, visits, last_visit) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT (url) DO UPDATE SET
+                 visits = visits + 1,
+                 last_visit = excluded.last_visit,
+                 title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END",
+            params![url, title, now],
+        )?;
+        Ok(())
+    }
+
+    /// The page's title arrived after the visit was counted.
+    pub fn set_title(&self, url: &str, title: &str) -> rusqlite::Result<()> {
+        if title.is_empty() {
+            return Ok(());
+        }
+        self.connection.execute(
+            "UPDATE pages SET title = ?2 WHERE url = ?1",
+            params![url, title],
+        )?;
+        Ok(())
+    }
+
+    pub fn get(&self, url: &str) -> rusqlite::Result<Option<Page>> {
+        self.connection
+            .query_row(
+                "SELECT url, title, visits, last_visit FROM pages WHERE url = ?1",
+                params![url],
+                page,
+            )
+            .optional()
+    }
+
+    /// The pages matching every word typed, in the address or the title.
+    /// Addresses that start with the first word come first, then the most
+    /// visited, then the most recent.
+    pub fn suggest(&self, text: &str, limit: usize) -> rusqlite::Result<Vec<Page>> {
+        let words: Vec<String> = text
+            .split_whitespace()
+            .map(|word| word.to_lowercase())
+            .take(6)
+            .collect();
+        let Some(first) = words.first() else {
+            return Ok(Vec::new());
+        };
+        let mut sql = String::from(
+            "SELECT url, title, visits, last_visit FROM pages WHERE 1",
+        );
+        let mut values: Vec<String> = Vec::new();
+        for word in &words {
+            values.push(format!("%{}%", escape_like(word)));
+            let n = values.len();
+            sql.push_str(&format!(
+                " AND (lower(url) LIKE ?{n} ESCAPE '\\' OR lower(title) LIKE ?{n} ESCAPE '\\')"
+            ));
+        }
+        values.push(format!("{}%", escape_like(first)));
+        let prefix = values.len();
+        sql.push_str(&format!(
+            " ORDER BY (
+                 lower(substr(url, instr(url, '://') + 3)) LIKE ?{prefix} ESCAPE '\\'
+                 OR lower(substr(url, instr(url, '://') + 3)) LIKE 'www.' || ?{prefix} ESCAPE '\\'
+             ) DESC, visits DESC, last_visit DESC LIMIT {limit}"
+        ));
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(rusqlite::params_from_iter(values.iter()), page)?;
+        rows.collect()
+    }
+
+    pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<Page>> {
+        let mut statement = self.connection.prepare(
+            "SELECT url, title, visits, last_visit FROM pages ORDER BY last_visit DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], page)?;
+        rows.collect()
+    }
+}
+
+fn page(row: &rusqlite::Row<'_>) -> rusqlite::Result<Page> {
+    Ok(Page {
+        url: row.get(0)?,
+        title: row.get(1)?,
+        visits: row.get(2)?,
+        last_visit: row.get(3)?,
+    })
+}
+
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history() -> History {
+        History::in_memory().unwrap()
+    }
+
+    #[test]
+    fn counts_visits_and_keeps_the_last_title() {
+        let history = history();
+        history.record("https://a.it/", "A", 10).unwrap();
+        history.record("https://a.it/", "", 20).unwrap();
+        let page = history.get("https://a.it/").unwrap().unwrap();
+        assert_eq!(page.visits, 2);
+        assert_eq!(page.title, "A");
+        assert_eq!(page.last_visit, 20);
+        history.set_title("https://a.it/", "A nuovo").unwrap();
+        assert_eq!(history.get("https://a.it/").unwrap().unwrap().title, "A nuovo");
+    }
+
+    #[test]
+    fn keeps_only_web_pages() {
+        let history = history();
+        history.record("about:blank", "", 1).unwrap();
+        history.record("file:///tmp/x.html", "", 1).unwrap();
+        assert!(history.recent(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn suggests_by_address_start_then_visits() {
+        let history = history();
+        history.record("https://www.youtube.com/", "YouTube", 1).unwrap();
+        history.record("https://example.com/you", "Something about you", 2).unwrap();
+        for time in 3..6 {
+            history.record("https://example.com/you", "Something about you", time).unwrap();
+        }
+        let found = history.suggest("you", 5).unwrap();
+        assert_eq!(found[0].url, "https://www.youtube.com/");
+        assert_eq!(found[1].url, "https://example.com/you");
+    }
+
+    #[test]
+    fn every_word_must_match() {
+        let history = history();
+        history.record("https://news.it/meteo", "Meteo Trento", 1).unwrap();
+        history.record("https://news.it/sport", "Sport Trento", 1).unwrap();
+        let found = history.suggest("trento meteo", 5).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].url, "https://news.it/meteo");
+    }
+
+    #[test]
+    fn wildcards_are_plain_text() {
+        let history = history();
+        history.record("https://a.it/100", "cento", 1).unwrap();
+        assert!(history.suggest("%", 5).unwrap().is_empty());
+        assert!(history.suggest("_", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recent_comes_newest_first() {
+        let history = history();
+        history.record("https://a.it/", "", 1).unwrap();
+        history.record("https://b.it/", "", 2).unwrap();
+        let recent = history.recent(10).unwrap();
+        assert_eq!(recent[0].url, "https://b.it/");
+    }
+}

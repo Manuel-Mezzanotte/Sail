@@ -36,20 +36,33 @@ pub enum WebEvent {
     OpenTab(String),
     /// The user clicked inside the page, so the page has the keyboard now.
     PageFocused(TabId),
+    /// The page's best icon, to show on its tab.
+    Icon(TabId, String),
 }
 
 /// Where a view sends its events.
 pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
 
-/// Parses what the page script posts: `media <watching> <pip>` or `focus`.
+/// Parses what the page script posts: `media <watching> <pip> <audible>`,
+/// `icon <url>` or `focus`.
 pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
-    let mut words = body.split(' ');
-    match words.next()? {
+    let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
+    match kind {
         "focus" => Some(WebEvent::PageFocused(tab)),
+        "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
         "media" => {
-            let watching = words.next()? == "1";
-            let pip = words.next()? == "1";
-            Some(WebEvent::Media(tab, MediaState { watching, pip }))
+            let mut flags = rest.split(' ');
+            let watching = flags.next()? == "1";
+            let pip = flags.next()? == "1";
+            let audible = flags.next()? == "1";
+            Some(WebEvent::Media(
+                tab,
+                MediaState {
+                    watching,
+                    pip,
+                    audible,
+                },
+            ))
         }
         _ => None,
     }
@@ -79,25 +92,32 @@ mod tests {
     #[test]
     fn reads_page_messages() {
         assert_eq!(
-            parse_message(3, "media 1 0"),
+            parse_message(3, "media 1 0 1"),
             Some(WebEvent::Media(
                 3,
                 MediaState {
                     watching: true,
-                    pip: false
+                    pip: false,
+                    audible: true,
                 }
             ))
         );
         assert_eq!(
-            parse_message(3, "media 0 1"),
+            parse_message(3, "media 0 1 0"),
             Some(WebEvent::Media(
                 3,
                 MediaState {
                     watching: false,
-                    pip: true
+                    pip: true,
+                    audible: false,
                 }
             ))
         );
+        assert_eq!(
+            parse_message(3, "icon https://a.it/i.png"),
+            Some(WebEvent::Icon(3, "https://a.it/i.png".into()))
+        );
+        assert_eq!(parse_message(3, "icon"), None);
         assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
         assert_eq!(parse_message(3, "media"), None);
         assert_eq!(parse_message(3, "other"), None);

@@ -1,0 +1,1130 @@
+//! A browser window: favorites and spaces down the side, the address bar on
+//! top of them, and the page in a rounded panel.
+//!
+//! Every tab lives in one list. A tab is either a favorite (the tiles at the
+//! top, shared by every space) or belongs to a space. A tab may be asleep:
+//! its `WKWebView` is closed and only its address and WebKit's saved state
+//! are kept, so it costs no memory until it is selected again. Pages report
+//! back through a channel this view reads.
+
+mod view;
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use futures::StreamExt;
+use futures::channel::mpsc;
+use gpui::{
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, SharedString,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, point, px, size,
+};
+use gpui_component::Root;
+use gpui_component::input::{InputEvent, InputState};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use sail_core::history::Page;
+use sail_core::session::{SavedSpace, SavedTab, Session};
+use sail_core::{AutoPip, MediaState, TabId, may_sleep};
+use sail_webkit::{WebEvent, WebView, focus_host};
+
+use crate::adblock::Adblock;
+use crate::paths;
+use crate::services::{Favicons, HistoryStore};
+
+actions!(
+    sail,
+    [
+        NewTab,
+        CloseTab,
+        FocusAddress,
+        Reload,
+        GoBack,
+        GoForward,
+        NextTab,
+        PreviousTab,
+        TogglePictureInPicture,
+        ToggleFavorite,
+        NewSpace,
+        NextSpace,
+        PreviousSpace,
+        SuggestionUp,
+        SuggestionDown,
+        AddressEscape
+    ]
+);
+
+/// How long the video's move to picture-in-picture is given before its
+/// page is hidden: hiding it at once would cut WebKit's animation short.
+const PIP_SETTLE: Duration = Duration::from_millis(700);
+/// How often sleeping tabs are looked for.
+const SLEEP_CHECK: Duration = Duration::from_secs(30);
+/// How often a changed session is written down.
+const SAVE_EVERY: Duration = Duration::from_secs(3);
+/// Suggestions under the address bar.
+const SUGGESTIONS: usize = 6;
+
+pub type SpaceId = u64;
+
+/// Where a tab sits in the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Favorite,
+    Space(SpaceId),
+}
+
+pub struct Tab {
+    pub id: TabId,
+    pub place: Place,
+    /// `None` while the tab is asleep.
+    pub web: Option<Rc<WebView>>,
+    pub title: String,
+    pub url: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub media: MediaState,
+    /// WebKit's history and scroll position, kept while the tab sleeps.
+    saved_state: Option<Vec<u8>>,
+    last_active: Instant,
+    /// The address last counted in the history.
+    recorded: String,
+}
+
+impl Tab {
+    fn new(id: TabId, place: Place) -> Self {
+        Self {
+            id,
+            place,
+            web: None,
+            title: String::new(),
+            url: String::new(),
+            loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            media: MediaState::default(),
+            saved_state: None,
+            last_active: Instant::now(),
+            recorded: String::new(),
+        }
+    }
+
+    pub fn opened(&self) -> bool {
+        !self.url.is_empty()
+    }
+
+    pub fn asleep(&self) -> bool {
+        self.web.is_none()
+    }
+
+    pub fn label(&self) -> SharedString {
+        if !self.title.is_empty() {
+            return self.title.clone().into();
+        }
+        if let Ok(url) = url::Url::parse(&self.url)
+            && let Some(host) = url.host_str()
+        {
+            return host.trim_start_matches("www.").to_string().into();
+        }
+        if !self.url.is_empty() {
+            return self.url.clone().into();
+        }
+        "Nuova scheda".into()
+    }
+
+    /// Reads the page's title, address and history again.
+    fn refresh(&mut self) {
+        let Some(web) = &self.web else { return };
+        self.title = web.title().unwrap_or_default();
+        if let Some(url) = web.url() {
+            self.url = url;
+        }
+        self.loading = web.is_loading();
+        self.can_go_back = web.can_go_back();
+        self.can_go_forward = web.can_go_forward();
+    }
+
+    fn saved(&self) -> SavedTab {
+        let state = self
+            .web
+            .as_ref()
+            .and_then(|web| web.interaction_state())
+            .or_else(|| self.saved_state.clone())
+            .map(|bytes| BASE64.encode(bytes));
+        SavedTab {
+            url: self.url.clone(),
+            title: self.title.clone(),
+            state,
+        }
+    }
+}
+
+pub struct Space {
+    pub id: SpaceId,
+    pub name: String,
+    /// The tab last selected in this space.
+    selected: Option<TabId>,
+}
+
+pub struct Renaming {
+    pub space: SpaceId,
+    pub input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
+/// Opens a window with the saved session, plus a tab for each address.
+pub fn open_window(addresses: Vec<String>, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Sail".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(16.))),
+        }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(640.), px(420.))),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, |window, cx| {
+        let browser = cx.new(|cx| Browser::new(addresses, window, cx));
+        cx.new(|cx| Root::new(browser, window, cx))
+    });
+    if let Err(error) = opened {
+        eprintln!("sail: could not open the window: {error}");
+    }
+}
+
+pub struct Browser {
+    /// The window's `NSView`, the parent of every page.
+    host: NonNull<c_void>,
+    pub tabs: Vec<Tab>,
+    pub spaces: Vec<Space>,
+    /// The index of the space shown in the sidebar.
+    pub current: usize,
+    pub active: Option<TabId>,
+    next_id: u64,
+    pub address: Entity<InputState>,
+    pub suggestions: Vec<Page>,
+    pub highlighted: Option<usize>,
+    pub renaming: Option<Renaming>,
+    focus: FocusHandle,
+    auto_pip: AutoPip,
+    /// The window is shown and in front: the active page is in view.
+    in_view: bool,
+    visible: bool,
+    events: mpsc::UnboundedSender<WebEvent>,
+    /// Where the page panel was last laid out, for pages shown later.
+    content: Rc<Cell<Option<Bounds<Pixels>>>>,
+    dirty: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Browser {
+    fn new(addresses: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let handle = HasWindowHandle::window_handle(&*window).expect("the window has a handle");
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            panic!("Sail runs on macOS");
+        };
+        let host = appkit.ns_view;
+
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Cerca o scrivi un indirizzo"));
+        let (events, mut incoming) = mpsc::unbounded::<WebEvent>();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = incoming.next().await {
+                let alive =
+                    this.update_in(cx, |this, window, cx| this.on_web_event(event, window, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self::start_timers(window, cx);
+
+        let subscriptions = vec![
+            cx.subscribe_in(&address, window, Self::on_address_event),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.update_in_view(window, cx)
+            }),
+            cx.observe_global_in::<Adblock>(window, |this, _, cx| this.apply_rules(cx)),
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                this.visible = visibility.is_visible();
+                this.update_in_view(window, cx);
+            }),
+            cx.on_app_quit(|this, _| {
+                this.save_session();
+                async {}
+            }),
+        ];
+
+        let mut browser = Self {
+            host,
+            tabs: Vec::new(),
+            spaces: Vec::new(),
+            current: 0,
+            active: None,
+            next_id: 1,
+            address,
+            suggestions: Vec::new(),
+            highlighted: None,
+            renaming: None,
+            focus: cx.focus_handle(),
+            auto_pip: AutoPip::default(),
+            in_view: true,
+            visible: true,
+            events,
+            content: Rc::default(),
+            dirty: false,
+            _subscriptions: subscriptions,
+        };
+        browser.restore_session(window, cx);
+        let urls: Vec<String> = addresses
+            .iter()
+            .filter_map(|text| sail_core::resolve(text))
+            .collect();
+        for url in urls {
+            browser.open_tab(Some(url), window, cx);
+        }
+        if browser.active.is_none() {
+            browser.focus_address(window, cx);
+        }
+        browser
+    }
+
+    fn start_timers(window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SLEEP_CHECK).await;
+                if this.update(cx, |this, cx| this.put_idle_tabs_to_sleep(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SAVE_EVERY).await;
+                let saved = this.update(cx, |this, _| {
+                    if this.dirty {
+                        this.save_session();
+                    }
+                });
+                if saved.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // MARK: Looking up
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active.and_then(|id| self.tab(id))
+    }
+
+    pub fn current_space(&self) -> &Space {
+        &self.spaces[self.current]
+    }
+
+    pub fn favorites(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(|tab| tab.place == Place::Favorite)
+    }
+
+    pub fn space_tabs(&self, space: SpaceId) -> impl Iterator<Item = &Tab> {
+        self.tabs
+            .iter()
+            .filter(move |tab| tab.place == Place::Space(space))
+    }
+
+    fn space_index(&self, space: SpaceId) -> Option<usize> {
+        self.spaces.iter().position(|candidate| candidate.id == space)
+    }
+
+    // MARK: Session
+
+    fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = std::fs::read_to_string(session_path()).unwrap_or_default();
+        let session = Session::from_json(&text);
+        let mut favorites = Vec::new();
+        for saved in &session.favorites {
+            favorites.push(self.add_saved(saved, Place::Favorite));
+        }
+        let mut selected = session
+            .selected_favorite
+            .and_then(|index| favorites.get(index).copied());
+        for (index, saved_space) in session.spaces.iter().enumerate() {
+            let space = self.next_id();
+            let mut tabs = Vec::new();
+            for saved in &saved_space.tabs {
+                tabs.push(self.add_saved(saved, Place::Space(space)));
+            }
+            let space_selected = saved_space.selected.and_then(|index| tabs.get(index).copied());
+            self.spaces.push(Space {
+                id: space,
+                name: saved_space.name.clone(),
+                selected: space_selected,
+            });
+            if index == session.current_space && selected.is_none() {
+                selected = space_selected;
+            }
+        }
+        self.current = session.current_space.min(self.spaces.len() - 1);
+        if selected.is_some() {
+            self.activate(selected, window, cx);
+        }
+        self.dirty = false;
+    }
+
+    /// A tab from the saved session, asleep until it is selected.
+    fn add_saved(&mut self, saved: &SavedTab, place: Place) -> TabId {
+        let id = self.next_id();
+        let mut tab = Tab::new(id, place);
+        tab.url = saved.url.clone();
+        tab.title = saved.title.clone();
+        tab.recorded = saved.url.clone();
+        tab.saved_state = saved
+            .state
+            .as_deref()
+            .and_then(|state| BASE64.decode(state).ok());
+        self.tabs.push(tab);
+        id
+    }
+
+    fn session(&self) -> Session {
+        let favorites: Vec<&Tab> = self.favorites().collect();
+        let selected_favorite = self
+            .active
+            .and_then(|active| favorites.iter().position(|tab| tab.id == active));
+        Session {
+            favorites: favorites.iter().map(|tab| tab.saved()).collect(),
+            spaces: self
+                .spaces
+                .iter()
+                .map(|space| {
+                    let tabs: Vec<&Tab> = self.space_tabs(space.id).collect();
+                    SavedSpace {
+                        name: space.name.clone(),
+                        selected: space
+                            .selected
+                            .and_then(|selected| tabs.iter().position(|tab| tab.id == selected)),
+                        tabs: tabs.iter().map(|tab| tab.saved()).collect(),
+                    }
+                })
+                .collect(),
+            current_space: self.current,
+            selected_favorite,
+        }
+    }
+
+    fn save_session(&mut self) {
+        self.dirty = false;
+        let json = self.session().to_json();
+        if let Err(error) = paths::write_atomically(&session_path(), json.as_bytes()) {
+            eprintln!("sail: the session could not be saved: {error}");
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.dirty = true;
+        cx.notify();
+    }
+
+    // MARK: Waking and sleeping
+
+    /// Gives a sleeping tab its page back, where it was.
+    fn wake(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let host = self.host;
+        let events = self.events.clone();
+        let rules = cx.global::<Adblock>().lists();
+        let Some(tab) = self.tab_mut(id) else { return };
+        if tab.web.is_some() {
+            return;
+        }
+        let web = Rc::new(WebView::new(
+            id,
+            host,
+            Rc::new(move |event| {
+                let _ = events.unbounded_send(event);
+            }),
+        ));
+        web.set_rule_lists(&rules);
+        if let Some(state) = tab.saved_state.take() {
+            web.restore_interaction_state(&state);
+            tab.loading = true;
+        } else if tab.opened() {
+            web.load(&tab.url);
+            tab.loading = true;
+        }
+        tab.web = Some(web);
+    }
+
+    /// Closes a tab's page and keeps what is needed to reopen it.
+    fn sleep(&mut self, id: TabId) {
+        if self.active == Some(id) {
+            return;
+        }
+        self.auto_pip.forget(id);
+        let Some(tab) = self.tab_mut(id) else { return };
+        let Some(web) = tab.web.take() else { return };
+        tab.saved_state = web.interaction_state();
+        tab.loading = false;
+        tab.media = MediaState::default();
+    }
+
+    fn put_idle_tabs_to_sleep(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let sleepy: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.web.is_some()
+                    && may_sleep(
+                        now.duration_since(tab.last_active),
+                        self.active == Some(tab.id),
+                        tab.media,
+                    )
+            })
+            .map(|tab| tab.id)
+            .collect();
+        if sleepy.is_empty() {
+            return;
+        }
+        for id in sleepy {
+            self.sleep(id);
+        }
+        cx.notify();
+    }
+
+    // MARK: Tabs
+
+    /// Opens a tab at the top of the current space and selects it.
+    fn open_tab(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_id();
+        let space = self.current_space().id;
+        let mut tab = Tab::new(id, Place::Space(space));
+        if let Some(url) = url {
+            tab.url = url;
+        }
+        let first = self
+            .tabs
+            .iter()
+            .position(|tab| tab.place == Place::Space(space))
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(first, tab);
+        self.activate(Some(id), window, cx);
+    }
+
+    /// Selects a tab, or none. The tab left behind may send its video to
+    /// picture-in-picture.
+    pub fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(previous) = self.active
+            && Some(previous) != id
+        {
+            self.leave(previous, true);
+            if let Some(tab) = self.tab_mut(previous) {
+                tab.last_active = Instant::now();
+            }
+        }
+        self.active = id;
+        if let Some(id) = id {
+            self.wake(id, cx);
+            let place = self.tab(id).map(|tab| tab.place);
+            if let Some(Place::Space(space)) = place
+                && let Some(index) = self.space_index(space)
+            {
+                self.current = index;
+                self.spaces[index].selected = Some(id);
+            }
+            if let Some(tab) = self.tab_mut(id) {
+                tab.last_active = Instant::now();
+            }
+        }
+        self.show_active();
+        self.suggestions.clear();
+        self.sync_address(window, cx);
+        self.changed(cx);
+    }
+
+    fn close_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let place = self.tabs[index].place;
+        let was_active = self.active == Some(id);
+
+        // A favorite stays: closing it only puts it to sleep.
+        if place == Place::Favorite {
+            if was_active {
+                let next = self.current_space().selected;
+                self.activate(next, window, cx);
+            }
+            self.sleep(id);
+            self.changed(cx);
+            return;
+        }
+
+        let siblings: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.place == place)
+            .map(|tab| tab.id)
+            .collect();
+        let position = siblings.iter().position(|sibling| *sibling == id).unwrap_or(0);
+        let next = siblings
+            .get(position + 1)
+            .or_else(|| position.checked_sub(1).and_then(|previous| siblings.get(previous)))
+            .copied();
+
+        self.auto_pip.forget(id);
+        for space in &mut self.spaces {
+            if space.selected == Some(id) {
+                space.selected = None;
+            }
+        }
+        self.tabs.remove(index);
+        if was_active {
+            self.active = None;
+            self.activate(next, window, cx);
+            if next.is_none() {
+                self.focus_address(window, cx);
+            }
+        }
+        self.changed(cx);
+    }
+
+    /// Moves a tab to the favorites, or a favorite back to the space.
+    fn toggle_favorite(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let mut tab = self.tabs.remove(index);
+        let space = self.current_space().id;
+        if tab.place == Place::Favorite {
+            tab.place = Place::Space(space);
+            let first = self
+                .tabs
+                .iter()
+                .position(|other| other.place == Place::Space(space))
+                .unwrap_or(self.tabs.len());
+            self.tabs.insert(first, tab);
+            if self.active == Some(id) {
+                self.spaces[self.current].selected = Some(id);
+            }
+        } else {
+            for space in &mut self.spaces {
+                if space.selected == Some(id) {
+                    space.selected = None;
+                }
+            }
+            tab.place = Place::Favorite;
+            let after_favorites = self
+                .tabs
+                .iter()
+                .rposition(|other| other.place == Place::Favorite)
+                .map_or(0, |last| last + 1);
+            self.tabs.insert(after_favorites, tab);
+        }
+        self.changed(cx);
+    }
+
+    /// Puts the active page in the panel, and brings its video back if Sail
+    /// sent it to picture-in-picture.
+    fn show_active(&mut self) {
+        let Some(id) = self.active else { return };
+        let bounds = self.content.get();
+        let Some(tab) = self.tab(id) else { return };
+        let Some(web) = tab.web.clone() else { return };
+        if let Some(bounds) = bounds {
+            place(&web, bounds);
+        }
+        web.set_visible(tab.opened());
+        if self.auto_pip.on_return(id) {
+            web.set_picture_in_picture(false);
+        }
+    }
+
+    /// The tab left the user's view. Its video moves to picture-in-picture
+    /// if someone was watching it; `hide` hides its page too, once the
+    /// video has had time to move.
+    fn leave(&mut self, id: TabId, hide: bool) {
+        let other_pip = self.tabs.iter().any(|other| other.id != id && other.media.pip);
+        let Some(tab) = self.tab(id) else { return };
+        let Some(web) = tab.web.clone() else { return };
+        if self.auto_pip.on_leave(id, tab.media, other_pip) {
+            if hide {
+                web.fade_out();
+            }
+            web.set_picture_in_picture(true);
+        } else if hide {
+            web.set_visible(false);
+        }
+    }
+
+    /// New blocking rules arrived: every open page uses them from now on.
+    fn apply_rules(&mut self, cx: &mut Context<Self>) {
+        let lists = cx.global::<Adblock>().lists();
+        for web in self.tabs.iter().filter_map(|tab| tab.web.as_ref()) {
+            web.set_rule_lists(&lists);
+        }
+    }
+
+    // MARK: Spaces
+
+    fn switch_space(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.spaces.len() {
+            return;
+        }
+        self.current = index;
+        let space = &self.spaces[index];
+        let target = space
+            .selected
+            .filter(|selected| self.tab(*selected).is_some())
+            .or_else(|| self.space_tabs(space.id).next().map(|tab| tab.id));
+        self.activate(target, window, cx);
+        if target.is_none() {
+            self.focus_address(window, cx);
+        }
+    }
+
+    fn new_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_id();
+        let name = format!("Spazio {}", self.spaces.len() + 1);
+        self.spaces.push(Space {
+            id,
+            name,
+            selected: None,
+        });
+        self.switch_space(self.spaces.len() - 1, window, cx);
+        self.start_rename(id, window, cx);
+    }
+
+    fn delete_space(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.spaces.len() <= 1 {
+            return;
+        }
+        let Some(index) = self.space_index(id) else { return };
+        let closing: Vec<TabId> = self.space_tabs(id).map(|tab| tab.id).collect();
+        for tab in &closing {
+            self.auto_pip.forget(*tab);
+        }
+        let active_closing = self.active.is_some_and(|active| closing.contains(&active));
+        self.tabs.retain(|tab| tab.place != Place::Space(id));
+        self.spaces.remove(index);
+        if active_closing {
+            self.active = None;
+        }
+        let next = index.min(self.spaces.len() - 1);
+        self.switch_space(next, window, cx);
+    }
+
+    pub fn start_rename(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.spaces.iter().find(|space| space.id == id) else {
+            return;
+        };
+        let name = space.name.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let subscription = cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+            match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    let name = input.read(cx).value().trim().to_string();
+                    this.finish_rename(id, name, window, cx);
+                }
+                InputEvent::Change | InputEvent::Focus => {}
+            }
+        });
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        focus_host(self.host);
+        self.renaming = Some(Renaming {
+            space: id,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, id: SpaceId, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.as_ref().is_none_or(|renaming| renaming.space != id) {
+            return;
+        }
+        self.renaming = None;
+        if !name.is_empty()
+            && let Some(space) = self.spaces.iter_mut().find(|space| space.id == id)
+        {
+            space.name = name;
+        }
+        window.focus(&self.focus, cx);
+        self.changed(cx);
+    }
+
+    // MARK: Window
+
+    fn update_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_view = window.is_window_active() && self.visible;
+        if in_view == self.in_view {
+            return;
+        }
+        self.in_view = in_view;
+        let Some(id) = self.active else { return };
+        if in_view {
+            if self.auto_pip.on_return(id)
+                && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
+            {
+                web.set_picture_in_picture(false);
+            }
+        } else {
+            self.leave(id, false);
+        }
+        cx.notify();
+    }
+
+    // MARK: Pages
+
+    fn on_web_event(&mut self, event: WebEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if std::env::var_os("SAIL_DEBUG").is_some() {
+            eprintln!("sail: {event:?}");
+        }
+        match event {
+            WebEvent::Changed(id) => {
+                let Some(tab) = self.tab_mut(id) else { return };
+                let title_before = tab.title.clone();
+                tab.refresh();
+                let (url, title) = (tab.url.clone(), tab.title.clone());
+                if url != tab.recorded && !tab.loading {
+                    tab.recorded = url.clone();
+                    HistoryStore::record(cx, &url, &title);
+                } else if title != title_before && url == tab.recorded {
+                    HistoryStore::set_title(cx, &url, &title);
+                }
+                if self.active == Some(id) {
+                    self.sync_address(window, cx);
+                }
+                self.dirty = true;
+            }
+            WebEvent::Media(id, media) => {
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.media = media;
+                }
+                self.auto_pip.on_state(id, media);
+            }
+            WebEvent::PipResult { tab, on, done } => {
+                if on && !done {
+                    self.auto_pip.cancel(tab);
+                }
+                if on {
+                    let delay = if done { PIP_SETTLE } else { Duration::ZERO };
+                    self.hide_later(tab, delay, window, cx);
+                }
+            }
+            WebEvent::PipReturn(id) => {
+                self.activate(Some(id), window, cx);
+                cx.activate(true);
+                window.activate_window();
+            }
+            WebEvent::OpenTab(url) => self.open_tab(Some(url), window, cx),
+            WebEvent::PageFocused(_) => {
+                if !self.focus.is_focused(window) && self.renaming.is_none() {
+                    window.focus(&self.focus, cx);
+                    self.sync_address(window, cx);
+                }
+            }
+            WebEvent::Icon(id, icon) => {
+                if let Some(tab) = self.tab(id) {
+                    let page = tab.url.clone();
+                    Favicons::fetch(icon, &page, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hides a page that went to picture-in-picture, unless it was selected
+    /// again meanwhile.
+    fn hide_later(&self, id: TabId, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let _ = this.update(cx, |this, _| {
+                if this.active != Some(id)
+                    && let Some(web) = this.tab(id).and_then(|tab| tab.web.clone())
+                {
+                    web.set_visible(false);
+                }
+            });
+        })
+        .detach();
+    }
+
+    // MARK: Address bar
+
+    fn on_address_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::PressEnter { .. } => {
+                let chosen = self
+                    .highlighted
+                    .and_then(|index| self.suggestions.get(index))
+                    .map(|page| page.url.clone());
+                match chosen {
+                    Some(url) => self.load_url(url, window, cx),
+                    None => {
+                        let text = input.read(cx).value().to_string();
+                        if let Some(url) = sail_core::resolve(&text) {
+                            self.load_url(url, window, cx);
+                        }
+                    }
+                }
+            }
+            InputEvent::Focus => {
+                focus_host(self.host);
+                input.update(cx, |input, cx| input.select_all(window, cx));
+            }
+            InputEvent::Blur => {
+                self.suggestions.clear();
+                self.highlighted = None;
+                self.sync_address(window, cx);
+                cx.notify();
+            }
+            InputEvent::Change => {
+                if input.read(cx).focus_handle(cx).is_focused(window) {
+                    let text = input.read(cx).value().to_string();
+                    self.suggestions = HistoryStore::suggest(cx, &text, SUGGESTIONS);
+                    self.highlighted = None;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Opens an address in the active tab, or in a new tab if none.
+    pub fn load_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.suggestions.clear();
+        self.highlighted = None;
+        let Some(id) = self.active else {
+            self.open_tab(Some(url), window, cx);
+            self.focus_page(window, cx);
+            return;
+        };
+        self.wake(id, cx);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.url = url.clone();
+            tab.title.clear();
+            tab.loading = true;
+            if let Some(web) = &tab.web {
+                web.load(&url);
+            }
+        }
+        self.show_active();
+        self.focus_page(window, cx);
+        self.changed(cx);
+    }
+
+    /// Shows the active page's address, unless the user is typing one.
+    fn sync_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
+        self.address.update(cx, |input, cx| {
+            if input.focus_handle(cx).is_focused(window) || input.value() == text {
+                return;
+            }
+            input.set_value(text, window, cx);
+        });
+    }
+
+    fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        focus_host(self.host);
+        self.address.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+
+    /// Takes the keyboard from the address bar and gives it to the page.
+    pub fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.focus();
+        }
+        self.sync_address(window, cx);
+    }
+
+    // MARK: Actions
+
+    fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(None, window, cx);
+        self.focus_address(window, cx);
+    }
+
+    fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            self.close_tab(id, window, cx);
+        }
+    }
+
+    fn on_focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_address(window, cx);
+    }
+
+    fn on_reload(&mut self, _: &Reload, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.reload();
+        }
+    }
+
+    fn on_go_back(&mut self, _: &GoBack, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.go_back();
+        }
+    }
+
+    fn on_go_forward(&mut self, _: &GoForward, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.go_forward();
+        }
+    }
+
+    /// The tabs in sidebar order: favorites, then the current space.
+    fn visible_order(&self) -> Vec<TabId> {
+        let space = self.current_space().id;
+        self.favorites()
+            .chain(self.space_tabs(space))
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    fn step_tab(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let order = self.visible_order();
+        if order.is_empty() {
+            return;
+        }
+        let position = self
+            .active
+            .and_then(|active| order.iter().position(|id| *id == active));
+        let count = order.len() as isize;
+        let next = match position {
+            Some(position) => (position as isize + step).rem_euclid(count),
+            None if step > 0 => 0,
+            None => count - 1,
+        };
+        self.activate(Some(order[next as usize]), window, cx);
+    }
+
+    fn on_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(1, window, cx);
+    }
+
+    fn on_previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_tab(-1, window, cx);
+    }
+
+    /// The menu's picture-in-picture: a choice of the user's, so Sail never
+    /// brings it back by itself.
+    fn on_toggle_pip(&mut self, _: &TogglePictureInPicture, _: &mut Window, _: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let (id, pip) = (tab.id, tab.media.pip);
+        let Some(web) = tab.web.clone() else { return };
+        self.auto_pip.cancel(id);
+        web.set_picture_in_picture(!pip);
+    }
+
+    fn on_toggle_favorite(&mut self, _: &ToggleFavorite, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            self.toggle_favorite(id, cx);
+        }
+    }
+
+    fn on_new_space(&mut self, _: &NewSpace, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_space(window, cx);
+    }
+
+    fn on_next_space(&mut self, _: &NextSpace, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.current + 1) % self.spaces.len();
+        self.switch_space(next, window, cx);
+    }
+
+    fn on_previous_space(&mut self, _: &PreviousSpace, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.spaces.len();
+        self.switch_space((self.current + count - 1) % count, window, cx);
+    }
+
+    fn on_suggestion_up(&mut self, _: &SuggestionUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestions.is_empty() {
+            return;
+        }
+        self.highlighted = match self.highlighted {
+            None | Some(0) => None,
+            Some(index) => Some(index - 1),
+        };
+        cx.notify();
+    }
+
+    fn on_suggestion_down(&mut self, _: &SuggestionDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggestions.is_empty() {
+            return;
+        }
+        let last = self.suggestions.len() - 1;
+        self.highlighted = Some(self.highlighted.map_or(0, |index| (index + 1).min(last)));
+        cx.notify();
+    }
+
+    fn on_address_escape(&mut self, _: &AddressEscape, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape while renaming a space keeps its old name.
+        if self.renaming.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        self.suggestions.clear();
+        self.highlighted = None;
+        if self.active_tab().is_some_and(Tab::opened) {
+            self.focus_page(window, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Focusable for Browser {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn session_path() -> std::path::PathBuf {
+    paths::data_dir().join("session.json")
+}
+
+/// Puts a page over the panel GPUI laid out for it.
+fn place(web: &WebView, bounds: Bounds<Pixels>) {
+    web.set_frame(
+        f64::from(bounds.origin.x),
+        f64::from(bounds.origin.y),
+        f64::from(bounds.size.width),
+        f64::from(bounds.size.height),
+    );
+}

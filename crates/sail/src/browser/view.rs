@@ -1,0 +1,589 @@
+//! How a browser window looks: the sidebar and the page panel.
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    img, linear_color_stop, linear_gradient, prelude::*, px, svg,
+};
+use gpui_component::input::Input;
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use sail_core::TabId;
+
+use super::{Browser, GoBack, GoForward, NewSpace, NewTab, Reload, SpaceId, Tab, place};
+use crate::services::Favicons;
+use crate::style;
+
+/// Favorites per row.
+const FAVORITE_COLUMNS: usize = 3;
+
+impl Render for Browser {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("browser")
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_row()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(style::color(style::DESK_TOP), 0.),
+                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
+            ))
+            .text_color(style::text())
+            .on_action(cx.listener(Self::on_new_tab))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_focus_address))
+            .on_action(cx.listener(Self::on_reload))
+            .on_action(cx.listener(Self::on_go_back))
+            .on_action(cx.listener(Self::on_go_forward))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_previous_tab))
+            .on_action(cx.listener(Self::on_toggle_pip))
+            .on_action(cx.listener(Self::on_toggle_favorite))
+            .on_action(cx.listener(Self::on_new_space))
+            .on_action(cx.listener(Self::on_next_space))
+            .on_action(cx.listener(Self::on_previous_space))
+            .on_action(cx.listener(Self::on_suggestion_up))
+            .on_action(cx.listener(Self::on_suggestion_down))
+            .on_action(cx.listener(Self::on_address_escape))
+            .child(self.render_sidebar(cx))
+            .child(self.render_page())
+    }
+}
+
+impl Browser {
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(style::SIDEBAR_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(self.render_top_row(cx))
+            .child(self.render_address())
+            .children((!self.suggestions.is_empty()).then(|| self.render_suggestions(cx)))
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .pb(px(10.))
+                    .flex()
+                    .flex_col()
+                    .children(self.render_favorites(cx))
+                    .child(self.render_space_header(cx))
+                    .child(self.render_new_tab_row(cx))
+                    .children(self.render_tabs(cx)),
+            )
+            .child(self.render_bottom_bar(cx))
+    }
+
+    fn render_top_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab();
+        let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
+        let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
+        let opened = tab.is_some_and(Tab::opened);
+        div()
+            .id("top-row")
+            .h(px(style::TOP_ROW))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(2.))
+            .pr(px(8.))
+            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(icon_button(
+                "back",
+                "icons/arrow-left.svg",
+                can_go_back,
+                cx.listener(|this, _, window, cx| this.on_go_back(&GoBack, window, cx)),
+            ))
+            .child(icon_button(
+                "forward",
+                "icons/arrow-right.svg",
+                can_go_forward,
+                cx.listener(|this, _, window, cx| this.on_go_forward(&GoForward, window, cx)),
+            ))
+            .child(icon_button(
+                "reload",
+                "icons/rotate-cw.svg",
+                opened,
+                cx.listener(|this, _, window, cx| this.on_reload(&Reload, window, cx)),
+            ))
+    }
+
+    fn render_address(&self) -> impl IntoElement {
+        div()
+            .mx(px(10.))
+            .h(px(34.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .rounded(px(9.))
+            .bg(style::veil(0.07))
+            .text_size(px(13.))
+            .text_color(style::text())
+            .child(Input::new(&self.address).appearance(false).cleanable(false))
+    }
+
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mx(px(10.))
+            .mt(px(4.))
+            .p(px(4.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .rounded(px(10.))
+            .bg(style::veil(0.05))
+            .children(self.suggestions.iter().enumerate().map(|(index, page)| {
+                let url = page.url.clone();
+                let highlighted = self.highlighted == Some(index);
+                let title: SharedString = if page.title.is_empty() {
+                    page.url.clone().into()
+                } else {
+                    page.title.clone().into()
+                };
+                let shown_url: SharedString = page
+                    .url
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_start_matches("www.")
+                    .to_string()
+                    .into();
+                div()
+                    .id(("suggestion", index))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(highlighted, |row| row.bg(style::veil(0.10)))
+                    .hover(|row| row.bg(style::veil(0.08)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.load_url(url.clone(), window, cx);
+                        }),
+                    )
+                    .child(site_icon(Favicons::for_page(cx, &page.url), style::faint()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(style::text())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(style::muted())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(shown_url),
+                            ),
+                    )
+            }))
+    }
+
+    fn render_favorites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let favorites: Vec<&Tab> = self.favorites().collect();
+        if favorites.is_empty() {
+            return None;
+        }
+        let tile_width = (style::SIDEBAR_WIDTH - 20. - 6. * (FAVORITE_COLUMNS as f32 - 1.))
+            / FAVORITE_COLUMNS as f32;
+        let tiles = favorites.iter().map(|tab| {
+            let id = tab.id;
+            let active = self.active == Some(id);
+            let weak = cx.entity().downgrade();
+            div()
+                .id(("favorite", id as usize))
+                .w(px(tile_width))
+                .h(px(46.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(11.))
+                .cursor_pointer()
+                .bg(style::veil(if active { 0.16 } else { 0.06 }))
+                .hover(|tile| tile.bg(style::veil(if active { 0.18 } else { 0.10 })))
+                .when(tab.asleep() && !active, |tile| tile.opacity(0.75))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.activate(Some(id), window, cx);
+                        this.focus_page(window, cx);
+                    }),
+                )
+                .child(big_site_icon(Favicons::for_page(cx, &tab.url), tab.label()))
+                .context_menu(move |menu, _, _| {
+                    let unpin = weak.clone();
+                    let close = weak.clone();
+                    menu.item(PopupMenuItem::new("Togli dai preferiti").on_click(
+                        move |_, _, cx| {
+                            let _ = unpin.update(cx, |this, cx| this.toggle_favorite(id, cx));
+                        },
+                    ))
+                    .item(PopupMenuItem::new("Chiudi").on_click(move |_, window, cx| {
+                        let _ = close.update(cx, |this, cx| this.close_tab(id, window, cx));
+                    }))
+                })
+        });
+        Some(
+            div()
+                .mt(px(12.))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(tiles)
+                .into_any_element(),
+        )
+    }
+
+    fn render_space_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let space = self.current_space();
+        let id: SpaceId = space.id;
+        let can_delete = self.spaces.len() > 1;
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|renaming| renaming.space == id)
+            .map(|renaming| renaming.input.clone());
+        let weak = cx.entity().downgrade();
+
+        div()
+            .id("space-header")
+            .group("space-header")
+            .mt(px(14.))
+            .h(px(28.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(style::muted())
+            .child(match renaming {
+                Some(input) => div()
+                    .flex_1()
+                    .text_color(style::text())
+                    .child(Input::new(&input).appearance(false).cleanable(false))
+                    .into_any_element(),
+                None => div()
+                    .id("space-name")
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 2 {
+                            this.start_rename(id, window, cx);
+                        }
+                    }))
+                    .child(space.name.clone())
+                    .into_any_element(),
+            })
+            .when(can_delete, |header| {
+                header.child(
+                    div()
+                        .id("delete-space")
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .invisible()
+                        .group_hover("space-header", |button| button.visible())
+                        .hover(|button| button.bg(style::veil(0.08)))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.delete_space(id, window, cx));
+                        })
+                        .child(icon("icons/trash-2.svg", style::faint())),
+                )
+            })
+    }
+
+    fn render_new_tab_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("new-tab")
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .text_color(style::muted())
+            .hover(|row| row.bg(style::veil(0.05)))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)))
+            .child(icon("icons/plus.svg", style::muted()))
+            .child("Nuova scheda")
+    }
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let space = self.current_space().id;
+        let tabs: Vec<&Tab> = self.space_tabs(space).collect();
+        tabs.into_iter()
+            .map(|tab| self.render_tab(tab, cx).into_any_element())
+            .collect()
+    }
+
+    fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+        let id: TabId = tab.id;
+        let active = self.active == Some(id);
+        let group = SharedString::from(format!("tab-{id}"));
+        let indicator = if tab.media.pip {
+            Some("icons/picture-in-picture-2.svg")
+        } else if tab.media.audible {
+            Some("icons/volume-2.svg")
+        } else {
+            None
+        };
+        let weak = cx.entity().downgrade();
+
+        div()
+            .id(("tab", id as usize))
+            .group(group.clone())
+            .mt(px(2.))
+            .h(px(34.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .when(active, |row| row.bg(style::veil(0.10)).text_color(style::text()))
+            .when(!active, |row| {
+                row.text_color(if tab.asleep() { style::faint_text() } else { style::muted() })
+                    .hover(|row| row.bg(style::veil(0.05)))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.activate(Some(id), window, cx);
+                    if this.tab(id).is_some_and(Tab::opened) {
+                        this.focus_page(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(site_icon(
+                        Favicons::for_page(cx, &tab.url),
+                        if tab.loading { style::accent() } else { style::faint() },
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(tab.label()),
+            )
+            .children(indicator.map(|path| icon(path, style::muted())))
+            .child(
+                div()
+                    .id(("close", id as usize))
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .invisible()
+                    .group_hover(group, |close| close.visible())
+                    .when(active, |close| close.visible())
+                    .hover(|close| close.bg(style::veil(0.10)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
+                    .child(icon("icons/x.svg", style::muted())),
+            )
+            .context_menu(move |menu, _, _| {
+                let pin = weak.clone();
+                let close = weak.clone();
+                menu.item(PopupMenuItem::new("Aggiungi ai preferiti").on_click(move |_, _, cx| {
+                    let _ = pin.update(cx, |this, cx| this.toggle_favorite(id, cx));
+                }))
+                .item(PopupMenuItem::new("Chiudi scheda").on_click(move |_, window, cx| {
+                    let _ = close.update(cx, |this, cx| this.close_tab(id, window, cx));
+                }))
+            })
+    }
+
+    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dots = self.spaces.iter().enumerate().map(|(index, space)| {
+            let current = index == self.current;
+            div()
+                .id(("space", space.id as usize))
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|dot| dot.bg(style::veil(0.07)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_space(index, window, cx);
+                }))
+                .child(
+                    div()
+                        .size(px(if current { 8. } else { 6. }))
+                        .rounded_full()
+                        .bg(if current { style::text() } else { style::faint() }),
+                )
+        });
+        div()
+            .h(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(12.))
+            .gap(px(4.))
+            .child(div().flex_1())
+            .children(dots)
+            .child(div().flex_1())
+            .child(icon_button(
+                "new-space",
+                "icons/plus.svg",
+                true,
+                cx.listener(|this, _, window, cx| this.on_new_space(&NewSpace, window, cx)),
+            ))
+    }
+
+    fn render_page(&self) -> impl IntoElement {
+        let content = self.content.clone();
+        let web = self.active_tab().and_then(|tab| tab.web.clone());
+        let opened = self.active_tab().is_some_and(Tab::opened);
+
+        div()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .py(px(style::GAP))
+            .pr(px(style::GAP))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(10.))
+                    .bg(style::color(style::PANEL))
+                    .overflow_hidden()
+                    .when(!opened, |panel| {
+                        panel
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(44.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(style::veil(0.06))
+                            .child("Sail")
+                    })
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                content.set(Some(bounds));
+                                if let Some(web) = web {
+                                    place(&web, bounds);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+            )
+    }
+}
+
+fn icon(path: &'static str, color: Hsla) -> impl IntoElement {
+    svg().path(path).size(px(15.)).flex_none().text_color(color)
+}
+
+/// A site's icon, or a globe while Sail has none.
+fn site_icon(path: Option<std::path::PathBuf>, fallback: Hsla) -> AnyElement {
+    match path {
+        Some(path) => img(path).size(px(16.)).rounded(px(3.)).into_any_element(),
+        None => icon("icons/globe.svg", fallback).into_any_element(),
+    }
+}
+
+/// A favorite's icon, or its first letter.
+fn big_site_icon(path: Option<std::path::PathBuf>, label: SharedString) -> AnyElement {
+    match path {
+        Some(path) => img(path).size(px(20.)).rounded(px(4.)).into_any_element(),
+        None => div()
+            .text_size(px(15.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(style::muted())
+            .child(
+                label
+                    .chars()
+                    .next()
+                    .map(|letter| letter.to_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
+            .into_any_element(),
+    }
+}
+
+fn icon_button(
+    id: &'static str,
+    path: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .child(icon(path, if enabled { style::muted() } else { style::faint() }))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|button| button.bg(style::veil(0.07)))
+                .on_click(on_click)
+        })
+}

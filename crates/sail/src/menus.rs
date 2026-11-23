@@ -6,7 +6,8 @@ use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::browser::{
-    CloseTab, FocusAddress, GoBack, GoForward, NewTab, NextTab, PreviousTab, Reload,
+    AddressEscape, CloseTab, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
+    NextTab, PreviousSpace, PreviousTab, Reload, SuggestionDown, SuggestionUp, ToggleFavorite,
     TogglePictureInPicture,
 };
 
@@ -39,6 +40,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-]", NextTab, None),
         KeyBinding::new("cmd-shift-[", PreviousTab, None),
         KeyBinding::new("cmd-shift-p", TogglePictureInPicture, None),
+        KeyBinding::new("cmd-d", ToggleFavorite, None),
+        KeyBinding::new("cmd-shift-n", NewSpace, None),
+        KeyBinding::new("cmd-alt-right", NextSpace, None),
+        KeyBinding::new("cmd-alt-left", PreviousSpace, None),
+        // In the address bar: move through the suggestions, or give up.
+        KeyBinding::new("up", SuggestionUp, Some("Input")),
+        KeyBinding::new("down", SuggestionDown, Some("Input")),
+        KeyBinding::new("escape", AddressEscape, Some("Input")),
     ]);
 
     cx.set_menus([
@@ -56,6 +65,8 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Apri indirizzo…", FocusAddress),
             MenuItem::separator(),
             MenuItem::action("Chiudi scheda", CloseTab),
+            MenuItem::separator(),
+            MenuItem::action("Nuovo spazio", NewSpace),
         ]),
         Menu::new("Modifica").items([
             MenuItem::os_action("Annulla", Undo, OsAction::Undo),
@@ -73,12 +84,17 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Avanti", GoForward),
             MenuItem::separator(),
             MenuItem::action("Picture in picture", TogglePictureInPicture),
+            MenuItem::separator(),
+            MenuItem::action("Aggiungi o togli dai preferiti", ToggleFavorite),
         ]),
         Menu::new("Finestra").items([
             MenuItem::action("Contrai", Minimize),
             MenuItem::separator(),
             MenuItem::action("Scheda successiva", NextTab),
             MenuItem::action("Scheda precedente", PreviousTab),
+            MenuItem::separator(),
+            MenuItem::action("Spazio successivo", NextSpace),
+            MenuItem::action("Spazio precedente", PreviousSpace),
         ]),
     ]);
 }

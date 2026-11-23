@@ -1,0 +1,164 @@
+//! What every window shares: the history and the sites' icons.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui::{App, Global};
+use sail_core::history::{History, Page};
+
+use crate::paths;
+
+pub fn init(cx: &mut App) {
+    let history = History::open(&paths::data_dir().join("history.sqlite"))
+        .map_err(|error| eprintln!("sail: the history could not open: {error}"))
+        .ok();
+    cx.set_global(HistoryStore(history));
+    cx.set_global(Favicons::load(paths::data_subdir("favicons")));
+}
+
+// MARK: History
+
+pub struct HistoryStore(Option<History>);
+
+impl Global for HistoryStore {}
+
+impl HistoryStore {
+    pub fn record(cx: &App, url: &str, title: &str) {
+        if let Some(history) = &cx.global::<Self>().0 {
+            let _ = history.record(url, title, now());
+        }
+    }
+
+    pub fn set_title(cx: &App, url: &str, title: &str) {
+        if let Some(history) = &cx.global::<Self>().0 {
+            let _ = history.set_title(url, title);
+        }
+    }
+
+    pub fn suggest(cx: &App, text: &str, limit: usize) -> Vec<Page> {
+        cx.global::<Self>()
+            .0
+            .as_ref()
+            .and_then(|history| history.suggest(text, limit).ok())
+            .unwrap_or_default()
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+// MARK: Icons
+
+/// Each site's icon, downloaded once and kept as a small PNG.
+pub struct Favicons {
+    dir: PathBuf,
+    known: HashMap<String, PathBuf>,
+    /// Being downloaded, or failed during this run: not asked again.
+    tried: HashSet<String>,
+}
+
+impl Global for Favicons {}
+
+impl Favicons {
+    fn load(dir: PathBuf) -> Self {
+        let mut known = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|extension| extension == "png")
+                    && let Some(host) = path.file_stem().and_then(|stem| stem.to_str())
+                {
+                    known.insert(host.to_string(), path.clone());
+                }
+            }
+        }
+        Self {
+            dir,
+            known,
+            tried: HashSet::new(),
+        }
+    }
+
+    /// The icon for a page's site, if Sail has it.
+    pub fn for_page(cx: &App, page_url: &str) -> Option<PathBuf> {
+        let host = host_key(page_url)?;
+        cx.global::<Self>().known.get(&host).cloned()
+    }
+
+    /// Downloads a site's icon the first time it is seen.
+    pub fn fetch(icon_url: String, page_url: &str, cx: &mut App) {
+        let Some(host) = host_key(page_url) else { return };
+        let favicons = cx.global_mut::<Self>();
+        if favicons.known.contains_key(&host) || !favicons.tried.insert(host.clone()) {
+            return;
+        }
+        let path = favicons.dir.join(format!("{host}.png"));
+        cx.spawn(async move |cx| {
+            let saved = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { download_icon(&icon_url, &path) }
+                })
+                .await;
+            if saved {
+                cx.update_global::<Self, _>(|favicons, _| {
+                    favicons.known.insert(host, path);
+                });
+                cx.refresh();
+            }
+        })
+        .detach();
+    }
+}
+
+/// The site part of an address, safe as a file name: `www.` is dropped so
+/// both forms share an icon.
+fn host_key(url: &str) -> Option<String> {
+    let host = url::Url::parse(url).ok()?.host_str()?.to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        .then_some(host)
+}
+
+/// Downloads with curl and converts with sips, both part of macOS: any
+/// format WebKit's sites use (ICO, PNG, JPEG) becomes a 64-pixel PNG.
+fn download_icon(url: &str, path: &Path) -> bool {
+    let raw = path.with_extension("download");
+    let fetched = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsSL", "--max-time", "15", "--max-filesize", "2000000", "-o"])
+        .arg(&raw)
+        .arg(url)
+        .status()
+        .is_ok_and(|status| status.success());
+    let converted = fetched
+        && std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png", "-Z", "64"])
+            .arg(&raw)
+            .arg("--out")
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    let _ = std::fs::remove_file(&raw);
+    converted && path.exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_share_an_icon_with_and_without_www() {
+        assert_eq!(host_key("https://www.youtube.com/watch?v=1").as_deref(), Some("youtube.com"));
+        assert_eq!(host_key("https://youtube.com/").as_deref(), Some("youtube.com"));
+        assert_eq!(host_key("about:blank"), None);
+    }
+}

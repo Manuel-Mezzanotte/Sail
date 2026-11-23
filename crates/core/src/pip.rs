@@ -16,6 +16,8 @@ pub struct MediaState {
     pub watching: bool,
     /// One of the page's videos is in the picture-in-picture window.
     pub pip: bool,
+    /// Something on the page plays with sound: a video, or music.
+    pub audible: bool,
 }
 
 /// Remembers the one video Sail moved to picture-in-picture by itself.
@@ -78,6 +80,7 @@ mod tests {
     const WATCHING: MediaState = MediaState {
         watching: true,
         pip: false,
+        audible: true,
     };
 
     #[test]
@@ -100,8 +103,8 @@ mod tests {
     fn a_video_already_in_pip_is_left_to_the_user() {
         let mut auto = AutoPip::default();
         let pip = MediaState {
-            watching: true,
             pip: true,
+            ..WATCHING
         };
         assert!(!auto.on_leave(1, pip, false));
         assert!(!auto.on_return(1));

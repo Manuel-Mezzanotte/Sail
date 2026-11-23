@@ -20,7 +20,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel}
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSView};
 use objc2_foundation::{
-    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
+    NSData, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL,
     NSURLRequest,
 };
@@ -348,6 +348,20 @@ impl WebView {
 
     pub fn stop(&self) {
         unsafe { self.view.stopLoading() };
+    }
+
+    /// WebKit's own record of the page: its back and forward history and
+    /// where it was scrolled, to reopen it later exactly there.
+    pub fn interaction_state(&self) -> Option<Vec<u8>> {
+        let state = unsafe { self.view.interactionState() }?;
+        let data = state.downcast_ref::<NSData>()?;
+        Some(data.to_vec())
+    }
+
+    /// Reopens a page from [`Self::interaction_state`]; WebKit loads it.
+    pub fn restore_interaction_state(&self, bytes: &[u8]) {
+        let data = NSData::with_bytes(bytes);
+        unsafe { self.view.setInteractionState(Some(&data)) };
     }
 
     /// Replaces the blocking rules applied to this page. WebKit applies them

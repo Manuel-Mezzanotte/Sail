@@ -31,6 +31,11 @@ pub fn faint() -> Hsla {
     hsla(220. / 360., 0.14, 0.62, 0.35)
 }
 
+/// A sleeping tab's name: readable, but quieter than the others.
+pub fn faint_text() -> Hsla {
+    hsla(220. / 360., 0.14, 0.62, 0.6)
+}
+
 pub fn accent() -> Hsla {
     hsla(212. / 360., 0.95, 0.68, 1.)
 }
