@@ -1,0 +1,84 @@
+//! The menu bar and the keys. The keys work while a page has the keyboard
+//! too: GPUI sees them before WebKit, and Copy and Paste go to whoever has
+//! the keyboard through macOS's own editing actions.
+
+use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+
+use crate::browser::{
+    CloseTab, FocusAddress, GoBack, GoForward, NewTab, NextTab, PreviousTab, Reload,
+    TogglePictureInPicture,
+};
+
+actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize]);
+
+pub fn init(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &HideSail, cx| cx.hide());
+    cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAllApps, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", HideSail, None),
+        KeyBinding::new("cmd-alt-h", HideOtherApps, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-l", FocusAddress, None),
+        KeyBinding::new("cmd-r", Reload, None),
+        KeyBinding::new("cmd-[", GoBack, None),
+        KeyBinding::new("cmd-]", GoForward, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-shift-p", TogglePictureInPicture, None),
+    ]);
+
+    cx.set_menus([
+        Menu::new("Sail").items([
+            MenuItem::os_submenu("Servizi", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Nascondi Sail", HideSail),
+            MenuItem::action("Nascondi altre", HideOtherApps),
+            MenuItem::action("Mostra tutte", ShowAllApps),
+            MenuItem::separator(),
+            MenuItem::action("Esci da Sail", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("Nuova scheda", NewTab),
+            MenuItem::action("Apri indirizzo…", FocusAddress),
+            MenuItem::separator(),
+            MenuItem::action("Chiudi scheda", CloseTab),
+        ]),
+        Menu::new("Modifica").items([
+            MenuItem::os_action("Annulla", Undo, OsAction::Undo),
+            MenuItem::os_action("Ripeti", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Taglia", Cut, OsAction::Cut),
+            MenuItem::os_action("Copia", Copy, OsAction::Copy),
+            MenuItem::os_action("Incolla", Paste, OsAction::Paste),
+            MenuItem::os_action("Seleziona tutto", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Vista").items([
+            MenuItem::action("Ricarica", Reload),
+            MenuItem::separator(),
+            MenuItem::action("Indietro", GoBack),
+            MenuItem::action("Avanti", GoForward),
+            MenuItem::separator(),
+            MenuItem::action("Picture in picture", TogglePictureInPicture),
+        ]),
+        Menu::new("Finestra").items([
+            MenuItem::action("Contrai", Minimize),
+            MenuItem::separator(),
+            MenuItem::action("Scheda successiva", NextTab),
+            MenuItem::action("Scheda precedente", PreviousTab),
+        ]),
+    ]);
+}

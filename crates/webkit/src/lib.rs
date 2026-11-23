@@ -1,0 +1,101 @@
+//! Sail's web pages on macOS: one `WKWebView` per tab, placed inside the
+//! window that GPUI draws, and the events Sail needs back from it.
+//!
+//! WebKit draws and runs the pages; this crate only creates the views,
+//! moves them, and passes along what they report.
+
+#[cfg(target_os = "macos")]
+mod mac;
+mod scripts;
+
+#[cfg(target_os = "macos")]
+pub use mac::{WebView, focus_host};
+
+use sail_core::{MediaState, TabId};
+
+/// Something a page did that Sail shows or acts on. Events arrive on the
+/// main thread, from WebKit's callbacks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WebEvent {
+    /// The title, the address, loading or the history changed: read them
+    /// again from the view.
+    Changed(TabId),
+    /// The page's videos started, stopped or moved to picture-in-picture.
+    Media(TabId, MediaState),
+    /// A picture-in-picture request finished: `on` is what was asked, `done`
+    /// whether a video actually moved.
+    PipResult { tab: TabId, on: bool, done: bool },
+    /// The picture-in-picture window's button that brings the video back to
+    /// its page.
+    PipReturn(TabId),
+    /// A link asked for a new tab or window, or was clicked with ⌘.
+    OpenTab(String),
+    /// The user clicked inside the page, so the page has the keyboard now.
+    PageFocused(TabId),
+}
+
+/// Where a view sends its events.
+pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
+
+/// Parses what the page script posts: `media <watching> <pip>` or `focus`.
+pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
+    let mut words = body.split(' ');
+    match words.next()? {
+        "focus" => Some(WebEvent::PageFocused(tab)),
+        "media" => {
+            let watching = words.next()? == "1";
+            let pip = words.next()? == "1";
+            Some(WebEvent::Media(tab, MediaState { watching, pip }))
+        }
+        _ => None,
+    }
+}
+
+/// Safari's version from its `Info.plist`, written as XML.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn safari_version(plist: &str) -> Option<String> {
+    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")?;
+    let version = after[start..start + end].trim();
+    (!version.is_empty()).then(|| version.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_safaris_version() {
+        let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>Safari</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>27.2</string>\n</dict>";
+        assert_eq!(safari_version(plist).as_deref(), Some("27.2"));
+        assert_eq!(safari_version("binary"), None);
+    }
+
+    #[test]
+    fn reads_page_messages() {
+        assert_eq!(
+            parse_message(3, "media 1 0"),
+            Some(WebEvent::Media(
+                3,
+                MediaState {
+                    watching: true,
+                    pip: false
+                }
+            ))
+        );
+        assert_eq!(
+            parse_message(3, "media 0 1"),
+            Some(WebEvent::Media(
+                3,
+                MediaState {
+                    watching: false,
+                    pip: true
+                }
+            ))
+        );
+        assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
+        assert_eq!(parse_message(3, "media"), None);
+        assert_eq!(parse_message(3, "other"), None);
+    }
+}

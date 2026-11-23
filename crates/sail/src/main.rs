@@ -1,0 +1,30 @@
+//! Sail, a light personal web browser for macOS.
+//!
+//! GPUI draws the window (tabs, address bar); each page is the system's
+//! `WKWebView`, placed where the window leaves room for it.
+
+mod browser;
+mod menus;
+mod style;
+
+use gpui::{App, QuitMode};
+
+fn main() {
+    // `sail example.com "una ricerca"` opens each in its own tab.
+    let addresses: Vec<String> = std::env::args().skip(1).collect();
+    let app = gpui_platform::application()
+        .with_assets(gpui_kit_assets::AllAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed);
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            browser::open_window(Vec::new(), cx);
+        }
+    });
+    app.run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+        menus::init(cx);
+        browser::open_window(addresses, cx);
+        cx.activate(true);
+    });
+}

@@ -1,0 +1,13 @@
+[package]
+name = "sail-core"
+description = "Sail's browser model without any interface: tabs, address input, picture-in-picture rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+url.workspace = true
+
+[lints]
+workspace = true
