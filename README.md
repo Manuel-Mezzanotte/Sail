@@ -5,6 +5,8 @@ Browser personale e leggero per macOS, scritto in Rust.
 - **Interfaccia:** GPUI, il motore grafico di Zed, con gpui-component, come Keel.
 - **Pagine:** la `WKWebView` di sistema (WebKit), una per scheda, pilotata con `objc2`. Niente Chromium da compilare.
 
+Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, scelte, com'è fatto, cosa è stato fatto e cosa resta.
+
 ## Cosa fa
 
 - **Barra laterale:** in alto i **preferiti** (riquadri con l’icona del sito, uguali in tutti gli spazi), poi lo **spazio** corrente con le sue schede. In basso i download, i pallini degli spazi e il `+` per crearne uno nuovo. Doppio clic sul nome di uno spazio per rinominarlo.
@@ -38,7 +40,9 @@ cargo run -p sail -- netflix.com "meteo trento"
 
 Aiuti per le prove: con `SAIL_DEBUG=1` Sail scrive nel terminale gli eventi delle pagine; con `SAIL_DEBUG_SWITCH=4` passa da solo alla scheda successiva dopo 4 secondi e poi ancora dopo altri 4.
 
-I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.sqlite`, `downloads.json`, `settings.json`, le liste dell’adblock e le icone dei siti.
+I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.sqlite`, `downloads.json`, `settings.json`, le liste dell’adblock e le icone dei siti. Per le prove si usa una cartella a parte con `SAIL_DATA_DIR=/tmp/prova`, così la sessione vera resta intatta.
+
+`scripts/window-shot.sh foto.png` fotografa solo la finestra di Sail, senza il resto dello schermo.
 
 ## Scorciatoie
 
