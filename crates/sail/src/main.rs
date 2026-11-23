@@ -6,6 +6,7 @@
 mod adblock;
 mod browser;
 mod downloads;
+mod extensions;
 mod find;
 mod library;
 mod menus;
@@ -54,6 +55,7 @@ fn main() {
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         settings::init(cx);
         sites::init(cx);
+        extensions::init(cx);
         menus::init(cx);
         adblock::init(cx);
         services::init(cx);

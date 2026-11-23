@@ -8,10 +8,13 @@ use gpui::{
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, linear_color_stop,
     linear_gradient, point, prelude::*, px, size,
 };
+use gpui::Entity;
 use gpui_component::Root;
+use gpui_component::input::{Input, InputEvent, InputState};
 use sail_core::SEARCH_ENGINES;
 use sail_core::sites::zoom_label;
 
+use crate::extensions::{self, Extensions};
 use crate::overlay::ns_view;
 use crate::services::HistoryStore;
 use crate::settings::{self, SLEEP_CHOICES, Settings};
@@ -64,16 +67,18 @@ pub fn open(cx: &mut App) {
 enum Section {
     General,
     Privacy,
+    Extensions,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 3] = [Section::General, Section::Privacy, Section::About];
+    const ALL: [Section; 4] = [Section::General, Section::Privacy, Section::Extensions, Section::About];
 
     fn label(self) -> &'static str {
         match self {
             Section::General => "Generale",
             Section::Privacy => "Privacy e siti",
+            Section::Extensions => "Estensioni",
             Section::About => "Informazioni",
         }
     }
@@ -82,6 +87,7 @@ impl Section {
         match self {
             Section::General => "icons/settings.svg",
             Section::Privacy => "icons/shield.svg",
+            Section::Extensions => "icons/puzzle.svg",
             Section::About => "icons/info.svg",
         }
     }
@@ -93,14 +99,25 @@ struct SettingsView {
     default_browser: bool,
     /// What the last action did, shown under it for a moment.
     notice: Option<SharedString>,
+    /// The Chrome Web Store link to install from.
+    store_link: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsView {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store_link = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://chromewebstore.google.com/detail/…")
+        });
         let subscriptions = vec![
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_global::<SiteStore>(|_, cx| cx.notify()),
+            cx.observe_global::<Extensions>(|_, cx| cx.notify()),
+            cx.subscribe_in(&store_link, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.install_extension(window, cx);
+                }
+            }),
             // macOS may have changed the default browser while away.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
@@ -113,8 +130,26 @@ impl SettingsView {
             section: Section::General,
             default_browser: sail_webkit::system::is_default_browser(),
             notice: None,
+            store_link,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn install_extension(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let link = self.store_link.read(cx).value().to_string();
+        if link.trim().is_empty() {
+            return;
+        }
+        extensions::install_from_store(&link, cx);
+        self.store_link.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn remove_extension(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let message = format!("«{name}» verrà tolta da tutte le pagine e la sua cartella andrà nel Cestino.");
+        self.confirm("Rimuovere l'estensione?", &message, "Rimuovi", window, cx, move |this, cx| {
+            extensions::remove(&id, cx);
+            this.say("Estensione rimossa.", cx);
+        });
     }
 
     fn say(&mut self, notice: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -445,6 +480,137 @@ impl SettingsView {
         ]
     }
 
+    fn render_extensions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !sail_webkit::extensions::supported() {
+            return vec![
+                div()
+                    .text_size(px(12.5))
+                    .text_color(style::muted())
+                    .child("Le estensioni di WebKit arrivano con macOS 15.4: con questa versione non ci sono.")
+                    .into_any_element(),
+            ];
+        }
+        let state = cx.global::<Extensions>();
+        let status = state.status.clone();
+        let loaded = state.loaded.clone();
+        let failed = state.failed.clone();
+
+        let mut rows: Vec<AnyElement> = loaded
+            .into_iter()
+            .map(|extension| {
+                let mut tags = Vec::new();
+                if !extension.version.is_empty() {
+                    tags.push(format!("Versione {}", extension.version));
+                }
+                if !extension.description.is_empty() {
+                    tags.push(extension.description.clone());
+                }
+                if !extension.problems.is_empty() {
+                    tags.push(format!("{} avvisi di WebKit", extension.problems.len()));
+                }
+                let name = if extension.name.is_empty() { extension.id.clone() } else { extension.name.clone() };
+                let (id, removed) = (extension.id.clone(), name.clone());
+                site_row(
+                    &name,
+                    tags,
+                    button(
+                        SharedString::from(format!("remove-{}", extension.id)),
+                        "Rimuovi",
+                        true,
+                        true,
+                        cx.listener(move |this, _, window, cx| {
+                            this.remove_extension(id.clone(), removed.clone(), window, cx)
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect();
+        rows.extend(failed.into_iter().map(|(id, reason)| {
+            let removed = id.clone();
+            site_row(
+                &id,
+                vec![format!("Non caricata: {reason}")],
+                button(
+                    SharedString::from(format!("remove-failed-{id}")),
+                    "Rimuovi",
+                    true,
+                    true,
+                    cx.listener(move |this, _, window, cx| {
+                        this.remove_extension(removed.clone(), removed.clone(), window, cx)
+                    }),
+                )
+                .into_any_element(),
+            )
+        }));
+
+        let install = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(style::veil(0.06))
+                    .text_size(px(12.5))
+                    .child(Input::new(&self.store_link).appearance(false).cleanable(false)),
+            )
+            .child(button(
+                "install-extension",
+                "Installa",
+                true,
+                false,
+                cx.listener(|this, _, window, cx| this.install_extension(window, cx)),
+            ))
+            .into_any_element();
+
+        vec![
+            group(
+                "Installa",
+                vec![
+                    row(
+                        "Dal Chrome Web Store",
+                        Some(&*match &status {
+                            Some(status) => status.clone(),
+                            None => "Incolla il link della pagina dell'estensione e premi Installa. Riceve i permessi che chiede, come in Chrome.".to_string(),
+                        }),
+                        install,
+                        true,
+                    ),
+                    row(
+                        "Cartella delle estensioni",
+                        Some("Anche un'estensione scompattata, in una cartella con il suo manifest.json, si carica al prossimo avvio."),
+                        button(
+                            "reveal-extensions",
+                            "Mostra nel Finder",
+                            true,
+                            false,
+                            cx.listener(|_, _, _, _| {
+                                let _ = std::process::Command::new("/usr/bin/open").arg(extensions::folder()).status();
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                ],
+            ),
+            group(
+                "Installate",
+                vec![list_row(
+                    "Estensioni",
+                    "Girano in tutte le pagine. I loro pulsanti e le finestrelle non ci sono ancora: funzionano quelle che lavorano da sole nelle pagine.",
+                    rows,
+                    "Nessuna estensione",
+                )],
+            ),
+        ]
+    }
+
     fn render_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let folder = paths::data_dir();
         let shown: SharedString = folder.to_string_lossy().replace(
@@ -522,6 +688,7 @@ impl Render for SettingsView {
         let content = match section {
             Section::General => self.render_general(cx),
             Section::Privacy => self.render_privacy(cx),
+            Section::Extensions => self.render_extensions(cx),
             Section::About => self.render_about(cx),
         };
 

@@ -10,7 +10,8 @@
 // stay uniform around them.
 #![allow(unused_unsafe)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::{CString, c_void};
 use std::fmt;
 use std::ptr::{NonNull, null_mut};
@@ -41,7 +42,8 @@ use objc2_web_kit::{
 use sail_core::TabId;
 use sail_core::sites::Permission;
 
-use crate::{PermissionRequest, Sink, WebEvent, dialogs, parse_message, scripts};
+use crate::{PermissionRequest, Sink, WebEvent, dialogs, parse_media, parse_message, scripts};
+use sail_core::MediaState;
 
 /// The view's properties Sail shows; any change is reported as
 /// [`WebEvent::Changed`].
@@ -57,6 +59,12 @@ pub struct DelegateIvars {
     host: Retained<NSView>,
     /// WebKit committed a page in this view at least once.
     committed: Cell<bool>,
+    /// What each frame of the page reports of its videos, by the frame's
+    /// id, with whether it is the page itself.
+    frames: RefCell<HashMap<String, (bool, MediaState)>>,
+    /// The embedded frame whose video is being watched, for
+    /// picture-in-picture.
+    watched_frame: RefCell<Option<Retained<WKFrameInfo>>>,
 }
 
 define_class!(
@@ -139,6 +147,9 @@ define_class!(
         #[unsafe(method(webView:didCommitNavigation:))]
         fn did_commit(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
             self.ivars().committed.set(true);
+            // A new page: its frames report afresh.
+            self.ivars().frames.borrow_mut().clear();
+            self.ivars().watched_frame.replace(None);
             self.changed();
         }
 
@@ -388,9 +399,22 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
             let body = unsafe { message.body() };
-            if let Some(text) = body.downcast_ref::<NSString>()
-                && let Some(event) = parse_message(self.ivars().tab, &text.to_string())
-            {
+            let Some(text) = body.downcast_ref::<NSString>().map(|text| text.to_string()) else {
+                return;
+            };
+            if let Some((frame, media)) = parse_media(&text) {
+                let info = unsafe { message.frameInfo() };
+                let main = unsafe { info.isMainFrame() };
+                if media.watching && !main {
+                    self.ivars().watched_frame.replace(Some(info));
+                }
+                let page = {
+                    let mut frames = self.ivars().frames.borrow_mut();
+                    frames.insert(frame, (main, media));
+                    MediaState::combine(frames.values().map(|(main, media)| (*main, media)))
+                };
+                self.send(WebEvent::Media(self.ivars().tab, page));
+            } else if let Some(event) = parse_message(self.ivars().tab, &text) {
                 self.send(event);
             }
         }
@@ -456,6 +480,8 @@ impl Delegate {
             sink,
             host,
             committed: Cell::new(false),
+            frames: RefCell::default(),
+            watched_frame: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -661,6 +687,8 @@ pub struct WebView {
     dock_scale: Cell<Option<f64>>,
     /// The zoom WebKit has now: the two above, multiplied.
     applied_zoom: Cell<f64>,
+    /// Whether the ad-blocking scripts are in the page.
+    scriptlets: Cell<bool>,
 }
 
 impl WebView {
@@ -689,6 +717,7 @@ impl WebView {
             let preferences = config.preferences();
             configure(&preferences);
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
+            crate::extensions::attach(&config, mtm);
             Self::build(tab, host, sink, &config, mtm)
         }
     }
@@ -710,14 +739,7 @@ impl WebView {
             // every page gets a controller of its own.
             let content = WKUserContentController::new(mtm);
             config.setUserContentController(&content);
-            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
-                WKUserScript::alloc(mtm),
-                &NSString::from_str(scripts::PAGE),
-                WKUserScriptInjectionTime::AtDocumentStart,
-                true,
-                &world,
-            );
-            content.addUserScript(&script);
+            add_user_scripts(&content, &world, true, mtm);
             content.addScriptMessageHandler_contentWorld_name(
                 ProtocolObject::from_ref(&*delegate),
                 &world,
@@ -767,6 +789,7 @@ impl WebView {
                 site_zoom: Cell::new(1.0),
                 dock_scale: Cell::new(None),
                 applied_zoom: Cell::new(1.0),
+                scriptlets: Cell::new(true),
             }
         }
     }
@@ -1019,6 +1042,19 @@ impl WebView {
         }
     }
 
+    /// The blocking for the page's site: the rule lists, and the scripts
+    /// that block what rules cannot (YouTube's ads), on or off. The scripts
+    /// change from the next document on.
+    pub fn set_blocking(&self, lists: &[crate::RuleList], scriptlets: bool) {
+        self.set_rule_lists(lists);
+        if self.scriptlets.replace(scriptlets) != scriptlets
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            unsafe { self.content.removeAllUserScripts() };
+            add_user_scripts(&self.content, &self.world, scriptlets, mtm);
+        }
+    }
+
     /// Gives the page the keyboard.
     pub fn focus(&self) {
         unsafe {
@@ -1030,24 +1066,39 @@ impl WebView {
 
     /// Sends the watched video to picture-in-picture, or brings it back.
     /// The answer arrives as [`WebEvent::PipResult`].
+    /// The page itself is tried first, then the embedded frame playing the
+    /// watched video, if any.
     pub fn set_picture_in_picture(&self, on: bool) {
         let tab = self.tab;
         let sink = self.delegate.ivars().sink.clone();
+        let script = NSString::from_str(&scripts::picture_in_picture(on));
+        let frame = self.delegate.ivars().watched_frame.borrow().clone();
+        let (view, world, retry) = (self.view.clone(), self.world.clone(), script.clone());
+        let report = move |moved: bool| sink(WebEvent::PipResult { tab, on, done: moved });
+        let report = Rc::new(report);
+        let in_frame = report.clone();
         let done = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
-            // SAFETY: WebKit passes the script's result or null.
-            let moved = unsafe { result.as_ref() }
-                .and_then(|result| result.downcast_ref::<NSNumber>())
-                .is_some_and(|number| number.as_bool());
-            sink(WebEvent::PipResult {
-                tab,
-                on,
-                done: moved,
+            if moved_a_video(result) {
+                return report(true);
+            }
+            let Some(frame) = &frame else { return report(false) };
+            let in_frame = in_frame.clone();
+            let framed = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+                in_frame(moved_a_video(result));
             });
+            unsafe {
+                view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &retry,
+                    Some(frame),
+                    &world,
+                    Some(&framed),
+                );
+            }
         });
         unsafe {
             self.view
                 .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                    &NSString::from_str(&scripts::picture_in_picture(on)),
+                    &script,
                     None,
                     &self.world,
                     Some(&done),
@@ -1071,6 +1122,44 @@ impl Drop for WebView {
             self.view.stopLoading();
             self.view.removeFromSuperview();
             self.frame_view.removeFromSuperview();
+        }
+    }
+}
+
+/// Whether a picture-in-picture script answered that a video moved.
+fn moved_a_video(result: *mut AnyObject) -> bool {
+    // SAFETY: WebKit passes the script's result or null.
+    unsafe { result.as_ref() }
+        .and_then(|result| result.downcast_ref::<NSNumber>())
+        .is_some_and(|number| number.as_bool())
+}
+
+/// Sail's script in every frame, in its own world; with `scriptlets`, the
+/// ones that block ads in the page's world too.
+fn add_user_scripts(
+    content: &WKUserContentController,
+    world: &WKContentWorld,
+    scriptlets: bool,
+    mtm: MainThreadMarker,
+) {
+    unsafe {
+        let page = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(scripts::PAGE),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+            world,
+        );
+        content.addUserScript(&page);
+        if scriptlets {
+            let youtube = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(scripts::YOUTUBE_ADS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+                &WKContentWorld::pageWorld(mtm),
+            );
+            content.addUserScript(&youtube);
         }
     }
 }

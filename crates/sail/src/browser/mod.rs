@@ -787,7 +787,7 @@ impl Browser {
             }),
             profile.as_deref(),
         ));
-        web.set_rule_lists(&rules);
+        web.set_blocking(&rules, blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         if let Some(state) = tab.saved_state.take() {
             web.restore_interaction_state(&state);
@@ -817,7 +817,11 @@ impl Browser {
 
     fn put_idle_tabs_to_sleep(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let after = cx.global::<Settings>().sleep_after();
+        // Memory running short shortens the wait, whatever was chosen.
+        let after = sail_core::sleep_wait(
+            cx.global::<Settings>().sleep_after(),
+            sail_webkit::system::memory_pressure(),
+        );
         let sleepy: Vec<TabId> = self
             .tabs
             .iter()
@@ -908,7 +912,7 @@ impl Browser {
         tab.loading = true;
         tab.opener = Some(opener);
         let blocking = blocks_ads(cx, &tab.url);
-        web.set_rule_lists(&if blocking { cx.global::<Adblock>().lists() } else { Vec::new() });
+        web.set_blocking(&if blocking { cx.global::<Adblock>().lists() } else { Vec::new() }, blocking);
         tab.blocking = Some(blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         tab.web = Some(web);
@@ -1107,6 +1111,7 @@ impl Browser {
             && self.docked.is_none()
             && self.auto_pip.entered().is_none()
             && media.watching
+            && !media.framed
             && !media.pip
             && !other_pip
         {
@@ -1210,7 +1215,7 @@ impl Browser {
         for tab in &mut self.tabs {
             let Some(web) = &tab.web else { continue };
             let blocking = blocks_ads(cx, &tab.url);
-            web.set_rule_lists(if blocking { &lists } else { &[] });
+            web.set_blocking(if blocking { &lists } else { &[] }, blocking);
             tab.blocking = Some(blocking);
         }
     }
@@ -1224,7 +1229,7 @@ impl Browser {
             return;
         }
         let lists = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
-        web.set_rule_lists(&lists);
+        web.set_blocking(&lists, blocking);
         if let Some(tab) = self.tab_mut(id) {
             tab.blocking = Some(blocking);
         }

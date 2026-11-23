@@ -1,0 +1,145 @@
+//! The web extensions Sail loads: every folder in `extensions/` under the
+//! data folder, at launch, and those installed from the Chrome Web Store
+//! from the settings. WebKit runs them (see `sail_webkit::extensions`).
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, BorrowAppContext, Global};
+use sail_core::extensions::{chrome_store_download, chrome_store_id, crx_zip_offset};
+use sail_webkit::extensions::Extension;
+
+use crate::paths;
+
+/// What the settings show of the extensions.
+#[derive(Default)]
+pub struct Extensions {
+    pub loaded: Vec<Extension>,
+    /// Folders that would not load, with why.
+    pub failed: Vec<(String, String)>,
+    /// An install in progress, or how the last one went.
+    pub status: Option<String>,
+}
+
+impl Global for Extensions {}
+
+pub fn folder() -> PathBuf {
+    paths::data_subdir("extensions")
+}
+
+pub fn init(cx: &mut App) {
+    cx.set_global(Extensions::default());
+    if !sail_webkit::extensions::supported() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder()) else { return };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join("manifest.json").is_file())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        load(&dir, cx);
+    }
+}
+
+/// Loads one extension folder and records how it went.
+fn load(dir: &Path, cx: &mut App) {
+    let id = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let app = cx.to_async();
+    sail_webkit::extensions::load(dir, &id.clone(), move |result| {
+        app.update(|cx| {
+            cx.update_global::<Extensions, _>(|extensions, _| {
+                extensions.loaded.retain(|extension| extension.id != id);
+                extensions.failed.retain(|(failed, _)| *failed != id);
+                match result {
+                    Ok(extension) => extensions.loaded.push(extension),
+                    Err(reason) => extensions.failed.push((id, reason)),
+                }
+            });
+        });
+    });
+}
+
+/// Installs the extension a Chrome Web Store link (or id) names: the
+/// download and the unpacking happen in the background, then WebKit loads
+/// it into every page.
+pub fn install_from_store(text: &str, cx: &mut App) {
+    let Some(id) = chrome_store_id(text) else {
+        set_status("Non è un link del Chrome Web Store.", cx);
+        return;
+    };
+    set_status("Scaricamento in corso…", cx);
+    let dir = folder().join(&id);
+    cx.spawn(async move |cx| {
+        let unpacked = cx
+            .background_executor()
+            .spawn({
+                let (id, dir) = (id.clone(), dir.clone());
+                async move { download_and_unpack(&id, &dir) }
+            })
+            .await;
+        cx.update(|cx| match unpacked {
+            Ok(()) => {
+                set_status("Installata.", cx);
+                load(&dir, cx);
+            }
+            Err(reason) => set_status(&reason, cx),
+        });
+    })
+    .detach();
+}
+
+fn set_status(status: &str, cx: &mut App) {
+    cx.update_global::<Extensions, _>(|extensions, _| extensions.status = Some(status.to_string()));
+}
+
+/// Downloads the `.crx`, takes the ZIP out of it and unpacks it into `dir`,
+/// with curl and ditto, both part of macOS.
+fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
+    let work = std::env::temp_dir().join(format!("sail-extension-{id}"));
+    let _ = std::fs::create_dir_all(&work);
+    let crx = work.join("extension.crx");
+    let fetched = std::process::Command::new("/usr/bin/curl")
+        .args(["-fsL", "--max-time", "60", "--max-filesize", "100000000", "-o"])
+        .arg(&crx)
+        .arg(chrome_store_download(id))
+        .status()
+        .is_ok_and(|status| status.success());
+    if !fetched {
+        return Err("Lo scaricamento non è riuscito.".into());
+    }
+    let bytes = std::fs::read(&crx).map_err(|error| error.to_string())?;
+    let offset = crx_zip_offset(&bytes).ok_or("Il file scaricato non è un'estensione.")?;
+    let zip = work.join("extension.zip");
+    std::fs::write(&zip, &bytes[offset..]).map_err(|error| error.to_string())?;
+    let _ = std::fs::create_dir_all(dir);
+    let unpacked = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(&zip)
+        .arg(dir)
+        .status()
+        .is_ok_and(|status| status.success());
+    let _ = std::fs::remove_file(&crx);
+    let _ = std::fs::remove_file(&zip);
+    let _ = std::fs::remove_dir(&work);
+    if unpacked && dir.join("manifest.json").is_file() {
+        Ok(())
+    } else {
+        Err("L'estensione non si è aperta.".into())
+    }
+}
+
+/// Takes an extension out of the pages and moves its folder to the Trash.
+pub fn remove(id: &str, cx: &mut App) {
+    sail_webkit::extensions::unload(id);
+    // The Trash, not a deletion: the Finder can put it back.
+    sail_webkit::system::move_to_trash(&folder().join(id));
+    cx.update_global::<Extensions, _>(|extensions, _| {
+        extensions.loaded.retain(|extension| extension.id != id);
+        extensions.failed.retain(|(failed, _)| failed != id);
+    });
+}

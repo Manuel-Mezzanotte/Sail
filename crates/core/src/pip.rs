@@ -20,6 +20,28 @@ pub struct MediaState {
     pub audible: bool,
     /// Something on the page plays, with sound or not.
     pub playing: bool,
+    /// The watched video is in a frame the page embeds (a player from
+    /// another site), not in the page itself.
+    pub framed: bool,
+}
+
+impl MediaState {
+    /// The page as a whole, from what each of its frames reports with
+    /// whether it is the page itself: anything playing anywhere counts,
+    /// and the video is `framed` when only an embedded frame watches one.
+    pub fn combine<'a>(frames: impl IntoIterator<Item = (bool, &'a MediaState)>) -> MediaState {
+        let mut page = MediaState::default();
+        let mut watched_in_page = false;
+        for (main, frame) in frames {
+            page.watching |= frame.watching;
+            page.pip |= frame.pip;
+            page.audible |= frame.audible;
+            page.playing |= frame.playing;
+            watched_in_page |= main && frame.watching;
+        }
+        page.framed = page.watching && !watched_in_page;
+        page
+    }
 }
 
 /// Remembers the one video Sail moved to picture-in-picture by itself.
@@ -84,7 +106,20 @@ mod tests {
         pip: false,
         audible: true,
         playing: true,
+        framed: false,
     };
+
+    #[test]
+    fn frames_add_up_to_the_page() {
+        let quiet = MediaState::default();
+        let music = MediaState { audible: true, playing: true, ..quiet };
+        let page = MediaState::combine([(true, &music), (false, &WATCHING)]);
+        assert!(page.watching && page.audible && page.playing && page.framed);
+        let page = MediaState::combine([(true, &WATCHING), (false, &WATCHING)]);
+        assert!(page.watching && !page.framed);
+        assert_eq!(MediaState::combine([(true, &quiet)]), quiet);
+        assert_eq!(MediaState::combine(std::iter::empty()), quiet);
+    }
 
     #[test]
     fn leaving_a_watched_video_sends_it_and_returning_brings_it_back() {

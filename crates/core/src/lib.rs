@@ -6,6 +6,7 @@
 pub mod adblock;
 mod address;
 pub mod downloads;
+pub mod extensions;
 pub mod history;
 pub mod order;
 mod pip;
@@ -31,6 +32,39 @@ pub fn may_sleep(idle: Duration, selected: bool, media: MediaState) -> bool {
 /// As [`may_sleep`], idle for `after`; with `None` no tab ever sleeps.
 pub fn may_sleep_after(idle: Duration, selected: bool, media: MediaState, after: Option<Duration>) -> bool {
     after.is_some_and(|after| !selected && !media.audible && !media.pip && idle >= after)
+}
+
+/// How short of memory macOS says the Mac is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryPressure {
+    #[default]
+    Normal,
+    Warning,
+    Critical,
+}
+
+impl MemoryPressure {
+    /// From `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning,
+    /// 4 critical.
+    pub fn from_level(level: i32) -> Self {
+        match level {
+            4 => Self::Critical,
+            2 => Self::Warning,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// How long an idle background tab waits before it sleeps: the chosen wait
+/// (`None`, never) while memory is fine; at most a minute when it runs
+/// short, even with «never»; no wait at all when it is critical.
+pub fn sleep_wait(chosen: Option<Duration>, pressure: MemoryPressure) -> Option<Duration> {
+    const SHORT: Duration = Duration::from_secs(60);
+    match pressure {
+        MemoryPressure::Normal => chosen,
+        MemoryPressure::Warning => Some(chosen.map_or(SHORT, |wait| wait.min(SHORT))),
+        MemoryPressure::Critical => Some(Duration::ZERO),
+    }
 }
 
 /// Identifies a tab for as long as Sail runs.
@@ -60,6 +94,21 @@ mod tests {
         assert!(!may_sleep(idle, false, music));
         let pip = MediaState { pip: true, ..quiet };
         assert!(!may_sleep(idle, false, pip));
+    }
+
+    #[test]
+    fn memory_pressure_shortens_the_wait() {
+        let fifteen = Some(Duration::from_secs(15 * 60));
+        let minute = Some(Duration::from_secs(60));
+        assert_eq!(sleep_wait(fifteen, MemoryPressure::Normal), fifteen);
+        assert_eq!(sleep_wait(None, MemoryPressure::Normal), None);
+        assert_eq!(sleep_wait(fifteen, MemoryPressure::Warning), minute);
+        assert_eq!(sleep_wait(None, MemoryPressure::Warning), minute);
+        assert_eq!(sleep_wait(Some(Duration::from_secs(10)), MemoryPressure::Warning), Some(Duration::from_secs(10)));
+        assert_eq!(sleep_wait(None, MemoryPressure::Critical), Some(Duration::ZERO));
+        assert_eq!(MemoryPressure::from_level(4), MemoryPressure::Critical);
+        assert_eq!(MemoryPressure::from_level(2), MemoryPressure::Warning);
+        assert_eq!(MemoryPressure::from_level(1), MemoryPressure::Normal);
     }
 
     #[test]

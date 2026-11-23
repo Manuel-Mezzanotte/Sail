@@ -9,6 +9,8 @@ pub mod dialogs;
 #[cfg(target_os = "macos")]
 mod downloads;
 #[cfg(target_os = "macos")]
+pub mod extensions;
+#[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 pub mod overlays;
@@ -143,32 +145,40 @@ impl PartialEq for PermissionRequest {
 /// Where a view sends its events.
 pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
 
-/// Parses what the page script posts: `media <watching> <pip> <audible> <playing>`,
-/// `icon <url>`, `hover [<url>]` or `focus`.
+/// Parses what the page script posts: `icon <url>`, `hover [<url>]` or
+/// `focus`. `media` messages come from every frame and are added up by the
+/// view's delegate first (see [`parse_media`]).
 pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
     let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
     match kind {
         "focus" => Some(WebEvent::PageFocused(tab)),
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
         "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
-        "media" => {
-            let mut flags = rest.split(' ');
-            let watching = flags.next()? == "1";
-            let pip = flags.next()? == "1";
-            let audible = flags.next()? == "1";
-            let playing = flags.next() == Some("1");
-            Some(WebEvent::Media(
-                tab,
-                MediaState {
-                    watching,
-                    pip,
-                    audible,
-                    playing,
-                },
-            ))
-        }
         _ => None,
     }
+}
+
+/// A frame's `media <frame> <watching> <pip> <audible> <playing>`: which
+/// frame of the page it is (an id the frame's script picked), and what its
+/// videos do.
+pub fn parse_media(body: &str) -> Option<(String, MediaState)> {
+    let rest = body.strip_prefix("media ")?;
+    let mut parts = rest.split(' ');
+    let frame = parts.next()?.to_string();
+    let watching = parts.next()? == "1";
+    let pip = parts.next()? == "1";
+    let audible = parts.next()? == "1";
+    let playing = parts.next() == Some("1");
+    Some((
+        frame,
+        MediaState {
+            watching,
+            pip,
+            audible,
+            playing,
+            framed: false,
+        },
+    ))
 }
 
 /// Safari's version from its `Info.plist`, written as XML.
@@ -217,29 +227,24 @@ mod tests {
     #[test]
     fn reads_page_messages() {
         assert_eq!(
-            parse_message(3, "media 1 0 1 1"),
-            Some(WebEvent::Media(
-                3,
+            parse_media("media f1 1 0 1 1"),
+            Some((
+                "f1".into(),
                 MediaState {
                     watching: true,
                     pip: false,
                     audible: true,
                     playing: true,
+                    framed: false,
                 }
             ))
         );
         assert_eq!(
-            parse_message(3, "media 0 1 0 0"),
-            Some(WebEvent::Media(
-                3,
-                MediaState {
-                    watching: false,
-                    pip: true,
-                    audible: false,
-                    playing: false,
-                }
-            ))
+            parse_media("media f2 0 1 0 0").map(|(_, media)| media.pip),
+            Some(true)
         );
+        assert_eq!(parse_media("media"), None);
+        assert_eq!(parse_message(3, "media f1 1 0 1 1"), None);
         assert_eq!(
             parse_message(3, "icon https://a.it/i.png"),
             Some(WebEvent::Icon(3, "https://a.it/i.png".into()))
@@ -251,7 +256,6 @@ mod tests {
         );
         assert_eq!(parse_message(3, "hover"), Some(WebEvent::Hover(3, None)));
         assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
-        assert_eq!(parse_message(3, "media"), None);
         assert_eq!(parse_message(3, "other"), None);
     }
 }

@@ -20,6 +20,10 @@ pub(crate) const PAGE: &str = r#"
 (() => {
     if (window.__sail) return;
     window.__sail = true;
+    // Each frame, the page itself or one it embeds, reports its own videos
+    // under an id of its own; Sail adds them up.
+    const frame = Math.random().toString(36).slice(2, 10);
+    const top = window === window.top;
     const post = message => {
         try { window.webkit.messageHandlers.sail.postMessage(message); } catch (_) {}
     };
@@ -36,7 +40,7 @@ pub(crate) const PAGE: &str = r#"
         const media = [...document.querySelectorAll('video, audio')];
         const sound = media.some(audible);
         const any = media.some(playing);
-        const message = `media ${watching ? 1 : 0} ${pip ? 1 : 0} ${sound ? 1 : 0} ${any ? 1 : 0}`;
+        const message = `media ${frame} ${watching ? 1 : 0} ${pip ? 1 : 0} ${sound ? 1 : 0} ${any ? 1 : 0}`;
         if (message !== last) {
             last = message;
             post(message);
@@ -80,11 +84,78 @@ pub(crate) const PAGE: &str = r#"
             : (location.protocol.startsWith('http') ? `${location.origin}/favicon.ico` : '');
         if (href) post(`icon ${href}`);
     };
+    // The icon is the page's, not an embedded frame's.
+    if (!top) return;
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', sendIcon, { once: true });
     } else {
         sendIcon();
     }
+})();
+"#;
+
+/// YouTube's ads, which content blockers cannot stop: they come with the
+/// video's own data. Runs in the page's world, at the start of every
+/// youtube.com document, as uBlock's scriptlets do:
+/// - the ad entries are taken out of the JSON the player parses and fetches;
+/// - an ad that plays anyway is muted, run to its end and skipped, and the
+///   sound comes back after it;
+/// - the ad slots in the pages are hidden.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const YOUTUBE_ADS: &str = r#"
+(() => {
+    if (!/(^|\.)youtube\.com$/.test(location.hostname) || window.__sailYoutube) return;
+    window.__sailYoutube = true;
+    const AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+    const strip = data => {
+        if (data && typeof data === 'object') {
+            for (const key of AD_KEYS) {
+                if (key in data) delete data[key];
+            }
+            if (data.playerResponse && typeof data.playerResponse === 'object') strip(data.playerResponse);
+        }
+        return data;
+    };
+    const parse = JSON.parse;
+    JSON.parse = function (...args) { return strip(parse.apply(this, args)); };
+    const json = Response.prototype.json;
+    Response.prototype.json = function (...args) { return json.apply(this, args).then(strip); };
+    let initial;
+    try {
+        Object.defineProperty(window, 'ytInitialPlayerResponse', {
+            configurable: true,
+            get: () => initial,
+            set: value => { initial = strip(value); },
+        });
+    } catch (_) {}
+
+    let mutedForAd = false;
+    setInterval(() => {
+        const player = document.querySelector('.html5-video-player');
+        const video = player && player.querySelector('video');
+        if (!video) return;
+        if (player.classList.contains('ad-showing')) {
+            if (!video.muted) { video.muted = true; mutedForAd = true; }
+            if (isFinite(video.duration) && video.currentTime < video.duration - 0.1) {
+                video.currentTime = video.duration;
+            }
+            for (const button of document.querySelectorAll(
+                '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern')) {
+                button.click();
+            }
+        } else if (mutedForAd) {
+            video.muted = false;
+            mutedForAd = false;
+        }
+    }, 300);
+
+    const style = document.createElement('style');
+    style.textContent = `
+        ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer,
+        ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer,
+        #masthead-ad, #player-ads, .ytp-ad-overlay-container, ytd-merch-shelf-renderer,
+        ytd-rich-item-renderer:has(ytd-ad-slot-renderer) { display: none !important; }`;
+    (document.head || document.documentElement).appendChild(style);
 })();
 "#;
 

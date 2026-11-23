@@ -4,12 +4,41 @@
 #![allow(unused_unsafe)]
 
 use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_int, c_void};
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWorkspace};
-use objc2_foundation::{NSBundle, NSDate, NSError, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSDate, NSError, NSFileManager, NSString, NSURL};
 use objc2_web_kit::WKWebsiteDataStore;
+use sail_core::MemoryPressure;
+
+unsafe extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *mut c_void,
+        newlen: usize,
+    ) -> c_int;
+}
+
+/// How short of memory macOS says the Mac is, as it tells apps.
+pub fn memory_pressure() -> MemoryPressure {
+    const NAME: &CStr = c"kern.memorystatus_vm_pressure_level";
+    let mut level: c_int = 0;
+    let mut size = std::mem::size_of::<c_int>();
+    // SAFETY: `level` has room for the int the kernel writes, and `size`
+    // says so.
+    let read = unsafe {
+        sysctlbyname(NAME.as_ptr(), (&raw mut level).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    if read == 0 {
+        MemoryPressure::from_level(level)
+    } else {
+        MemoryPressure::Normal
+    }
+}
 
 /// Whether Sail runs as an app, rather than as a bare program from the
 /// build: only an app can be the default browser.
@@ -75,6 +104,12 @@ pub fn clear_website_data(profile: Option<&str>, done: impl FnOnce() + 'static) 
             &handler,
         );
     }
+}
+
+/// Moves a file or folder to the Trash, where the Finder can put it back.
+pub fn move_to_trash(path: &std::path::Path) -> bool {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    unsafe { NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None) }.is_ok()
 }
 
 /// The standard «Informazioni su Sail» panel, with the version from the

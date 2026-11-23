@@ -174,6 +174,27 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
 - **⌘S nasconde la barra laterale.** Al suo posto una barra sottile in alto con i pallini, le frecce, l'indirizzo e il pulsante per riaprirla. Un video agganciato va nel PiP di sistema, e con la barra nascosta i video non si agganciano.
 - **⌘Y, la cronologia:** la barra comandi in modalità cronologia (`PaletteMode::History`). A campo vuoto mostra le ultime pagine, scrivendo quelle che corrispondono, con «quanto tempo fa» (`history::ago`). Una pagina scelta si apre in una scheda nuova.
 
+### Memoria, YouTube, frame incorporati, estensioni
+
+- **Le schede dormono prima quando la memoria scarseggia:** a ogni controllo, ogni 30 secondi, Sail legge la pressione sulla memoria che macOS dà alle app (`kern.memorystatus_vm_pressure_level`, `system::memory_pressure`).
+  - Con «avviso» una scheda ferma dorme dopo al massimo un minuto, anche con «Mai».
+  - Con «critica» dorme subito, sempre che non sia in vista e non suoni (`core::sleep_wait`, con i test).
+- **Le pubblicità di YouTube:** i content blocker non le fermano, perché arrivano con i dati del video. Uno script nel mondo della pagina, solo su youtube.com e all'inizio di ogni documento (`scripts::YOUTUBE_ADS`), fa come gli scriptlet di uBlock:
+  - toglie gli annunci (`adPlacements`, `playerAds`…) dal JSON che il lettore legge e scarica;
+  - un annuncio che parte lo stesso viene silenziato, portato alla fine e saltato, e poi l'audio torna;
+  - nasconde gli spazi pubblicitari.
+
+  Segue l'adblock del sito (`WebView::set_blocking`), dal documento successivo. YouTube cambia spesso: va riguardato quando smette di funzionare.
+- **I video nei frame incorporati:** lo script di Sail ora gira in ogni frame, e ognuno riferisce i suoi video con un suo identificativo (`media <frame> …`). Il delegato li somma (`MediaState::combine`) e ricorda il frame che riproduce il video guardato.
+  - Il PiP prova prima nella pagina, poi in quel frame.
+  - Un video in un frame non si aggancia nella barra laterale (`MediaState::framed`), perché l'isolamento del video lavora sulla pagina: va nel PiP di sistema.
+  - Le icone vengono solo dalla pagina.
+- **Le estensioni** (WebKit, macOS 15.4 e successivi, `webkit/src/extensions.rs`):
+  - un solo `WKWebExtensionController` per l'app, attaccato alla configurazione di ogni pagina;
+  - ogni cartella in `extensions/`, con il suo `manifest.json`, si carica all'avvio e riceve i permessi e gli indirizzi che chiede, come in Chrome all'installazione.
+  - Dalle impostazioni, sezione «Estensioni», si installano dal Chrome Web Store incollando il link della pagina. Sail scarica il `.crx` con `curl`, ne toglie l'intestazione (`core::extensions::crx_zip_offset`, con i test) e lo scompatta con `ditto` in `extensions/<id>`. «Rimuovi» la toglie dalle pagine e manda la cartella nel Cestino.
+  - **Mancano i pulsanti delle estensioni e le loro finestrelle:** funzionano quelle che lavorano da sole nelle pagine, con script di contenuto e lavoro in sottofondo. Servirà il delegato `WKWebExtensionControllerDelegate`, per mostrare le finestrelle e dare alle estensioni le schede e le finestre di Sail.
+
 ### Le impostazioni di Sail
 
 ⌘, (o Sail → Impostazioni…, o il comando «Impostazioni» nella barra comandi) apre una **finestra a parte** (`settings_window.rs`), come nelle altre app del Mac: lì GPUI disegna liberamente, perché sotto non c'è nessuna pagina. Una sola finestra: se è già aperta torna davanti. Ogni modifica si scrive subito in `settings.json` (`settings::update`), e le finestre del browser la seguono perché osservano le impostazioni.
@@ -361,10 +382,11 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
 2. **Le sovrimpressioni:** la barra comandi al posto del campo degli indirizzi, la ricerca nella pagina, l'indirizzo del link sotto il puntatore, i menu nativi del clic destro.
 3. **Le impostazioni:** la finestra con ⌘,, il motore di ricerca, il sonno delle schede, l'adblock per sito, la cancellazione di cronologia e dati.
 4. **Schede e barra laterale:** trascinare le schede, «Sposta in», la barra laterale larga a piacere e nascondibile, la cronologia con ⌘Y.
+5. **Oltre:** il sonno con la memoria che scarseggia, le pubblicità di YouTube, i video nei frame incorporati, le estensioni.
 
 ### Come è stato verificato
 
-- **54 test** (46 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **58 test** (50 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -388,6 +410,10 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
     - la posizione chiesta e rifiutata con «Ricorda»: scritta in `sites.json`, e la volta dopo rifiutata senza chiedere;
     - lo zoom dai menu, salvato per il sito, con l'etichetta che lo azzera;
     - chiudi e riapri scheda, e il pannello di stampa con l'anteprima della pagina.
+  - la tappa 5 nell'app di prova:
+    - un video senza audio dentro un iframe è riferito come guardato e «nel frame» (`framed: true`);
+    - un'estensione di prova scritta per l'occasione, uno script di contenuto che cambia il titolo delle pagine locali, si carica dalla cartella e cambia davvero il titolo;
+    - la sezione «Estensioni» la elenca;
   - della tappa 4 solo la barra sottile al posto della barra laterale nascosta, fotografata all'avvio: l'app di prova era su un'altra scrivania mentre l'autore usava un'app a tutto schermo, e lì macOS tiene spenti i menu e GPUI non ridisegna;
   - la tappa 3 nell'app di prova: la finestra delle impostazioni e le sue tre sezioni; DuckDuckGo, «Mai» e il video nella barra laterale spento, scritti in `settings.json`; la cronologia cancellata dopo la conferma, con l'avviso e il conteggio a zero;
   - la tappa 2, con tastiera e mouse veri nell'app di prova:
@@ -424,6 +450,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - entrare in un sito con la password giusta (i campi password li compila solo l'autore);
   - una videochiamata con fotocamera e microfono consentiti;
   - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo;
+- della tappa 5: YouTube senza pubblicità (con l'audio!), il PiP di un video in un frame incorporato, un'estensione vera dal Chrome Web Store (per esempio uBlock Origin Lite);
 - della tappa 4, tutto con il mouse: trascinare una scheda su un'altra, su un preferito, sul pallino di uno spazio; «Sposta in»; allargare la barra laterale dal bordo; ⌘S avanti e indietro; ⌘Y;
 - della tappa 3: l'adblock spento su un sito dal clic destro sulla scheda, «Rendi predefinito» nell'app installata, la cancellazione dei dati dei siti (fa uscire da tutti gli accessi).
 
@@ -432,8 +459,8 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - **Dopo la ricerca resta evidenziato l'ultimo risultato:** chiudendo la striscia la selezione viene tolta, ma l'evidenziazione gialla di WebKit resta fino al clic successivo.
 - **Le prove nei campi di GPUI:** il controllo delle app sullo sfondo non sa scrivere nei campi di GPUI. Per provare barra comandi e ricerca serve il controllo dello schermo, che nasconde le altre app: alla fine vanno rimostrate (`NSRunningApplication.unhide`).
 
-- **YouTube e altre pubblicità «furbe»:** passano, perché i content blocker non eseguono scriptlet. Si potrebbe aggiungere qualche script mirato.
-- **Video in un iframe:** lo script e il PiP lavorano sul frame principale; un video in un iframe (alcuni player incorporati) non viene visto.
+- **Pubblicità «furbe» fuori da YouTube:** i content blocker non eseguono scriptlet, e uno script c'è solo per YouTube.
+- **Video in un iframe nella barra laterale:** il PiP di sistema lo prende, l'aggancio nella barra laterale no.
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
 - **I permessi di macOS si richiedono a ogni installazione:** Sail è firmata in locale («ad hoc»), e macOS lega fotocamera, microfono e posizione a quella firma, che cambia a ogni compilazione. Per non sentirsi richiedere dopo ogni `install.sh` serve una firma stabile: un certificato proprio o l'account sviluppatore.
@@ -441,9 +468,8 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
-- **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
+- i pulsanti delle estensioni e le loro finestrelle (`WKWebExtensionControllerDelegate`);
 - un'anteprima della pagina sulle schede addormentate (`takeSnapshot`);
-- sospensione anche sotto pressione di memoria del sistema;
 - passkey: chiedere il permesso ad Apple (serve l'account sviluppatore);
 - **Windows** con WebView2, dietro la stessa interfaccia del crate `webkit`.
 
