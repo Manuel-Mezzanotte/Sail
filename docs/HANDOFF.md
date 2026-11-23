@@ -294,7 +294,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Punti aperti
 
-- Il ramo `main` non ha ancora commit; si lavora su `develop`. Il push e `main` solo su richiesta dell'autore.
+- Si lavora su `develop`. Il 23 novembre l'autore ha chiesto il primo push: `develop` e `main` sono su GitHub, allineati. Il ramo predefinito su GitHub è `develop`, perché è stato pubblicato per primo. Push e merge su `main` solo su richiesta dell'autore.
 - Il README di Sail è in italiano, a differenza di Keel.
 
 ---
