@@ -11,6 +11,8 @@ mod downloads;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
+pub mod overlays;
+#[cfg(target_os = "macos")]
 mod rules;
 mod scripts;
 
@@ -49,6 +51,8 @@ pub enum WebEvent {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
+    /// The pointer moved onto a link (its address) or off every link.
+    Hover(TabId, Option<String>),
     /// A link or a response of this tab became a download.
     #[cfg(target_os = "macos")]
     DownloadStarted { tab: TabId, download: Download },
@@ -138,12 +142,13 @@ impl PartialEq for PermissionRequest {
 pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
 
 /// Parses what the page script posts: `media <watching> <pip> <audible> <playing>`,
-/// `icon <url>` or `focus`.
+/// `icon <url>`, `hover [<url>]` or `focus`.
 pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
     let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
     match kind {
         "focus" => Some(WebEvent::PageFocused(tab)),
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
+        "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
         "media" => {
             let mut flags = rest.split(' ');
             let watching = flags.next()? == "1";
@@ -238,6 +243,11 @@ mod tests {
             Some(WebEvent::Icon(3, "https://a.it/i.png".into()))
         );
         assert_eq!(parse_message(3, "icon"), None);
+        assert_eq!(
+            parse_message(3, "hover https://a.it/x"),
+            Some(WebEvent::Hover(3, Some("https://a.it/x".into())))
+        );
+        assert_eq!(parse_message(3, "hover"), Some(WebEvent::Hover(3, None)));
         assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
         assert_eq!(parse_message(3, "media"), None);
         assert_eq!(parse_message(3, "other"), None);

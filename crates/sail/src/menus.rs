@@ -8,9 +8,10 @@ use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::library::NewWindow;
 use crate::settings::{self, Settings};
 use crate::browser::{
-    AddressEscape, CloseTab, CloseWindow, FocusAddress, GoBack, GoForward, NewSpace, NewTab, NextSpace,
-    NextTab, PreviousSpace, PreviousTab, Print, Reload, ReopenClosedTab, SuggestionDown, SuggestionUp,
-    ToggleFavorite, TogglePictureInPicture, ZoomIn, ZoomOut, ZoomReset,
+    AddressEscape, CloseTab, CloseWindow, Find, FindNext, FindPrevious, FocusAddress, GoBack,
+    GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print, Reload,
+    ReopenClosedTab, SuggestionDown, SuggestionUp, ToggleFavorite, TogglePictureInPicture, ZoomIn,
+    ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip]);
@@ -53,6 +54,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-right", NextSpace, None),
         KeyBinding::new("cmd-alt-left", PreviousSpace, None),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
+        KeyBinding::new("cmd-f", Find, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
         KeyBinding::new("cmd-p", Print, None),
         // ⌘+ is its own key on an Italian keyboard, ⌘= on an American one.
         KeyBinding::new("cmd-+", ZoomIn, None),
@@ -105,6 +109,10 @@ fn set_menus(cx: &mut App) {
             MenuItem::os_action("Copia", Copy, OsAction::Copy),
             MenuItem::os_action("Incolla", Paste, OsAction::Paste),
             MenuItem::os_action("Seleziona tutto", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Cerca nella pagina…", Find),
+            MenuItem::action("Trova successivo", FindNext),
+            MenuItem::action("Trova precedente", FindPrevious),
         ]),
         Menu::new("Vista").items([
             MenuItem::action("Ricarica", Reload),

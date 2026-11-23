@@ -10,7 +10,9 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 ## Cosa fa
 
 - **Barra laterale:** in alto i **preferiti** (riquadri con l’icona del sito, uguali in tutti gli spazi), poi lo **spazio** corrente con le sue schede. In basso i download, i pallini degli spazi e il `+` per crearne uno nuovo. Doppio clic sul nome di uno spazio per rinominarlo.
-- **Barra degli indirizzi:** indirizzo o ricerca Google, con i suggerimenti dalla cronologia (frecce ↑ ↓ per sceglierli).
+- **Barra comandi:** ⌘T (per una scheda nuova), ⌘L o un clic sull'indirizzo nella barra laterale (per la scheda in vista) aprono sopra la pagina una barra in cui scrivere un indirizzo o una ricerca Google. Propone le schede aperte, le pagine della cronologia e i comandi di Sail («nuovo spazio», «stampa»…); frecce ↑ ↓ per scegliere, Invio per aprire.
+- **Cerca nella pagina:** ⌘F apre una barra in cima alla pagina con il numero dei risultati; Invio e ⇧Invio, o ⌘G e ⌘⇧G, passano da uno all'altro.
+- **L'indirizzo dei link:** passando sopra un link, il suo indirizzo compare in basso a sinistra della pagina.
 - **Sessione salvata:** preferiti, spazi e schede tornano come li hai lasciati, con la cronologia avanti/indietro di ogni scheda. All’avvio le schede restano addormentate finché non le apri.
 - **Schede addormentate:** una scheda ferma da 15 minuti, senza nulla che suona, chiude la sua pagina e libera la memoria; quando la riapri torna dov’era. Nella barra laterale si riconosce perché è più chiara.
 - **Adblock nativo:** EasyList, EasyPrivacy ed EasyList Italia convertite in regole di WebKit, che blocca dentro il suo processo di rete senza costo per le pagine. Le liste si aggiornano da sole ogni 4 giorni.
@@ -18,7 +20,7 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Picture in picture automatico:** se stai guardando un video con l’audio e cambi scheda, il video si **aggancia in basso nella barra laterale** con i suoi controlli. Trascinalo fuori dalla barra laterale e diventa il PiP di sistema, che puoi mettere dove vuoi. Se passi a un’altra app, o la finestra non si vede più, il video va nel PiP di sistema e torna quando rientri. Dal menu Vista si sceglie se usare la barra laterale o sempre il PiP di sistema. Non parte per video muti, in loop o verticali (feed e reel).
 - **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
 - **Link dalle altre app:** un indirizzo che un'altra app apre in Sail, per esempio una pagina di accesso, diventa una scheda della finestra in primo piano, e Sail passa davanti. Lo stesso vale per una pagina `.html` aperta dal Finder.
-- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda. Le finestrelle di accesso (per esempio «Accedi con Google») restano legate alla pagina che le ha aperte e, quando si chiudono, Sail torna lì. Clic destro su una scheda o un preferito per gli altri comandi.
+- I link con `target="_blank"`, `window.open` e ⌘‑clic aprono una nuova scheda. Le finestrelle di accesso (per esempio «Accedi con Google») restano legate alla pagina che le ha aperte e, quando si chiudono, Sail torna lì. Il clic destro su una scheda, un preferito, il nome di uno spazio o un download apre il menu dei suoi comandi.
 - **Le richieste delle pagine** usano le finestre di macOS: avvisi e conferme, i file da caricare, nome e password chiesti dal server. Per fotocamera, microfono e posizione Sail chiede sito per sito, e può ricordare la risposta.
 - **Zoom per sito:** ⌘+ e ⌘− cambiano lo zoom e Sail lo ricorda per quel sito. La percentuale compare in alto; un clic la riporta al 100%.
 
@@ -56,12 +58,13 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 |---|---|
 | ⌘N | Nuova finestra (anche dal Dock) |
 | ⌘⇧W | Chiudi finestra |
-| ⌘T | Nuova scheda |
+| ⌘T | Barra comandi per una nuova scheda |
 | ⌘W | Chiudi scheda (un preferito si addormenta soltanto) |
 | ⌘⇧T | Riapri l'ultima scheda chiusa |
 | ⌘+ / ⌘− / ⌘0 | Ingrandisci / riduci / dimensioni reali |
 | ⌘P | Stampa |
-| ⌘L | Barra degli indirizzi |
+| ⌘L | Barra comandi con l'indirizzo della pagina |
+| ⌘F / ⌘G / ⌘⇧G | Cerca nella pagina / successivo / precedente |
 | ⌘R | Ricarica |
 | ⌘[ / ⌘] | Indietro / avanti |
 | ⌃⇥ / ⌃⇧⇥ | Scheda successiva / precedente |

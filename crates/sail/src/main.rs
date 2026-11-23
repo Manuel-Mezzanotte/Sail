@@ -6,13 +6,17 @@
 mod adblock;
 mod browser;
 mod downloads;
+mod find;
 mod library;
 mod menus;
+mod overlay;
+mod palette;
 mod paths;
 mod services;
 mod settings;
 mod sites;
 mod style;
+mod widgets;
 
 use futures::StreamExt;
 use futures::channel::mpsc;

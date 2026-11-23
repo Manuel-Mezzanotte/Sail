@@ -30,7 +30,8 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKContentWorld, WKDownload, WKFindConfiguration, WKFindResult, WKFrameInfo,
+    WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
     WKPreferences, WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
@@ -875,6 +876,52 @@ impl WebView {
 
     pub fn toggle_playback(&self) {
         self.run(scripts::TOGGLE_PLAYBACK);
+    }
+
+    /// Finds `text` in the page after the current match, or before it:
+    /// WebKit selects it, scrolls to it and flashes it. `done` hears whether
+    /// it was found.
+    pub fn find(&self, text: &str, backwards: bool, done: impl Fn(bool) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        unsafe {
+            let configuration = WKFindConfiguration::new(mtm);
+            configuration.setBackwards(backwards);
+            configuration.setCaseSensitive(false);
+            configuration.setWraps(true);
+            let handler = RcBlock::new(move |result: NonNull<WKFindResult>| {
+                // SAFETY: WebKit passes a live result.
+                done(unsafe { result.as_ref().matchFound() });
+            });
+            self.view.findString_withConfiguration_completionHandler(
+                &NSString::from_str(text),
+                Some(&configuration),
+                &handler,
+            );
+        }
+    }
+
+    /// How many times `text` appears in the page's text.
+    pub fn count_matches(&self, text: &str, done: impl Fn(usize) + 'static) {
+        let handler = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+            // SAFETY: WebKit passes the script's result or null.
+            let count = unsafe { result.as_ref() }
+                .and_then(|result| result.downcast_ref::<NSNumber>())
+                .map_or(0, |number| number.as_usize());
+            done(count);
+        });
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&scripts::count_matches(text)),
+                None,
+                &self.world,
+                Some(&handler),
+            );
+        }
+    }
+
+    /// Takes away the selection a search left.
+    pub fn clear_find(&self) {
+        self.run(scripts::CLEAR_SELECTION);
     }
 
     /// Runs one of Sail's scripts in its own world, ignoring the result.

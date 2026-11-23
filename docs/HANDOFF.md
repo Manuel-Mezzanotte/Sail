@@ -82,14 +82,33 @@ Le versioni si aggiornano solo di proposito, e con i test.
 
 GPUI disegna tutta la finestra in un suo `NSView` (con uno strato Metal). Sail prende quel `NSView` da `raw-window-handle` (`RawWindowHandle::AppKit`, campo `ns_view`) e ci aggiunge sopra, come sottovista, **una `WKWebView` per scheda**. Conseguenze da sapere:
 
-- **La pagina sta sempre sopra a ciò che disegna GPUI.** GPUI non può disegnare nulla sopra una pagina: niente menu a tendina o finestre sovrapposte al contenuto. Per questo tutto (schede, suggerimenti, download, video agganciato) sta nella barra laterale, che è fuori dall'area della pagina.
+- **La pagina sta sempre sopra a ciò che disegna GPUI.** GPUI non può disegnare nulla sopra una pagina. Quello che deve stare sopra è una finestra a parte (vedi «Le sovrimpressioni»); il resto (schede, download, video agganciato) sta nella barra laterale, fuori dall'area della pagina.
 - **La posizione:** GPUI disegna un `canvas` dove va la pagina; nel suo `prepaint` riceve il rettangolo e chiama `WebView::set_frame`. Le coordinate di GPUI partono dall'alto, quelle di AppKit dal basso se la vista non è «flipped»: `set_frame` lo controlla con `isFlipped` e ricorda l'ultimo rettangolo per non toccare la vista se non cambia.
 - **Una sola pagina visibile:** le altre sono nascoste con `setHidden`, così WebKit le rallenta.
 - **Gli angoli arrotondati (10 punti) stanno su una vista contenitore** (`PageFrame`), che contiene la `WKWebView`; è il contenitore che si sposta e si nasconde. Arrotondare lo strato della `WKWebView` stessa costringe macOS a disegnarla fuori schermo, e lì il video protetto da DRM diventa nero. Netflix mostrava circa un minuto e mezzo (i segmenti iniziali non cifrati) e poi solo l'audio. Nook fa lo stesso, e lo scrive nel suo codice. Per confrontare c'è `SAIL_PAGE_CORNERS`: `frame` (di serie), `view` (il modo vecchio) o `none` (niente angoli), per esempio `open -a Sail --env SAIL_PAGE_CORNERS=none`. La correzione va confermata dall'autore su Netflix.
 - **I clic:** GPUI non ridefinisce `hitTest`, quindi i clic sulla pagina arrivano alla `WKWebView` da soli. La sottoclasse `PageView` (in `mac.rs`) può invece lasciarli passare a GPUI (`set_passthrough`): serve al video agganciato.
 - **Prove con la finestra nascosta:** se l'autore sta usando un'altra app o un'altra scrivania, una Sail di prova parte con la finestra non «in vista». Un video di prova va allora subito nel PiP di sistema, sullo schermo dell'autore, e le foto della finestra danno immagini vecchie o vuote. Prima di provare video o aspetto, controllare che la finestra sia davvero visibile.
-- **La tastiera:** il primo risponditore di AppKit decide chi riceve le lettere. Quando si va nella barra degli indirizzi Sail chiama `focus_host` (rende primo risponditore la vista di GPUI); quando si va sulla pagina chiama `WebView::focus`. Un clic nella pagina viene segnalato dallo script (`focus`) e Sail toglie il fuoco di GPUI dal campo degli indirizzi, altrimenti ⌘A o ⌘C finirebbero nel campo.
+- **La tastiera:** il primo risponditore di AppKit decide chi riceve le lettere. Quando si va in un campo di GPUI (la ricerca nella pagina, il nome di uno spazio) Sail chiama `focus_host` (rende primo risponditore la vista di GPUI); quando si va sulla pagina chiama `WebView::focus`. Un clic nella pagina viene segnalato dallo script (`focus`) e Sail riprende il fuoco di GPUI sul browser, altrimenti ⌘A o ⌘C finirebbero in un campo.
+- **Il fuoco di GPUI all'apertura:** scorciatoie e voci di menu agiscono su ciò che ha il fuoco di GPUI. Una finestra appena aperta lo dà subito al browser (`focus_page` in `Browser::new`): prima, con una scheda ripristinata dalla sessione, ⌘T e i menu restavano spenti fino al primo clic.
 - **Le scorciatoie:** GPUI vede i tasti con ⌘ prima di WebKit (`performKeyEquivalent`), quindi ⌘T, ⌘L e le altre funzionano anche con la pagina attiva. Copia, Incolla, Taglia e Seleziona tutto del menu Modifica sono «azioni del sistema» (`OsAction`): AppKit le manda al primo risponditore, quindi alla pagina quando è lei ad avere la tastiera.
+
+### Le sovrimpressioni
+
+Sopra la pagina viva stanno quattro cose, ognuna nel modo che ha funzionato:
+- **La barra comandi** (⌘T, ⌘L, un clic sull'indirizzo nella barra laterale): una **finestra GPUI figlia** di quella di Sail (`overlay.rs`, `webkit/src/overlays.rs`).
+  - È una finestra `PopUp` trasparente, grande quanto il pannello della pagina. `attach_overlay` la aggancia con `addChildWindow`: le toglie titolo, pallini e ombra e le dà il livello della finestra madre. Così si muove con lei, non copre le altre app e non segue l'utente sulle altre scrivanie.
+  - Il `Root` di gpui-component, attraverso il tema, dipinge lo sfondo: alla sovrimpressione va dato uno sfondo trasparente (`Root::new(…).bg(transparent_black())`), altrimenti la pagina non si vede.
+  - Per ricevere i tasti la finestra figlia deve diventare quella attiva e la sua vista GPUI il primo risponditore (`makeKeyWindow`, `makeFirstResponder`): senza, le lettere non arrivano al campo.
+  - Viene creata mentre il browser è in aggiornamento, quindi non può leggere il browser: le schede aperte le vengono passate all'apertura (`palette_tabs`).
+  - Si chiude con Esc, con un clic sul velo scuro o quando perde il primo piano, per esempio con un clic nella barra laterale, che arriva alla barra laterale. Le righe: aprire ciò che si è scritto (indirizzo o ricerca), le schede aperte, la cronologia, i comandi di Sail (`palette::Command`). Le frecce scelgono, Invio esegue.
+- **La ricerca nella pagina** (⌘F, ⌘G, ⌘⇧G): una **striscia in cima al pannello della pagina** (`find.rs`), come il banner di Safari, che abbassa la pagina di 44 punti.
+  - Prima era una piccola finestra figlia come la barra comandi, ma GPUI la disegnava solo all'apertura: i fotogrammi successivi venivano calcolati e non arrivavano sullo schermo.
+  - Il motivo più probabile: con un display link Metal attivo GPUI scarta i fotogrammi disegnati fuori dal suo battito, e la finestra si crede già aggiornata. Non è stato chiarito fino in fondo. Nella finestra di Sail la tastiera resta comunque dov'è, e ⌘G funziona sempre.
+  - WebKit trova, seleziona ed evidenzia (`findString`); il numero dei risultati lo conta uno script sul testo visibile (`count_matches`). Scrivendo, la ricerca riparte dall'inizio; Invio e ⇧Invio vanno avanti e indietro.
+- **L'indirizzo del link sotto il puntatore:** una piccola finestra **nativa** (`StatusBubble`) in basso a sinistra della pagina, che lascia passare i clic. Lo script riferisce `hover <url>` solo quando il link cambia.
+- **I menu del clic destro** (schede, preferiti, spazi, download): **menu nativi di macOS** (`NativeMenu` di gpui-component), che escono dalla finestra e stanno sopra la pagina. Ogni voce è un'azione con il suo oggetto (`CloseTabById(id)` e simili). Prima di mostrarli Sail dà il fuoco di GPUI al browser, perché l'azione scelta parte da lì.
+
+**Quando la pagina è «in vista»:** la finestra perde il primo piano quando lo prende la sua barra comandi. Sail aspetta 60 ms prima di decidere (`schedule_in_view`) e conta come in vista anche la barra comandi attiva. Senza, aprire la barra manderebbe nel PiP il video che si sta guardando.
 
 ### Cosa sente Sail dalle pagine
 
@@ -214,9 +233,9 @@ Ogni 30 secondi Sail cerca le schede che possono dormire (`may_sleep` in `core/s
 
 `history.sqlite` (`core/src/history.rs`, SQLite in modalità WAL): una riga per indirizzo con titolo, numero di visite e ultima visita. Una visita si conta quando la pagina ha finito di caricare e l'indirizzo è cambiato; il titolo si aggiorna se arriva dopo. Si salvano solo pagine `http` e `https`.
 
-Mentre si scrive nella barra degli indirizzi compaiono fino a 6 suggerimenti. Devono corrispondere **tutte** le parole scritte, nell'indirizzo o nel titolo. Vengono prima gli indirizzi che iniziano con la prima parola (anche dopo `www.`), poi i più visitati, poi i più recenti. I caratteri jolly di SQL sono trattati come testo. Le frecce scelgono (scorciatoie `up`/`down` nel contesto `Input`), Invio apre, Esc rinuncia.
+Mentre si scrive nella barra comandi compaiono fino a 6 pagine della cronologia, tolte quelle già aperte in una scheda. Devono corrispondere **tutte** le parole scritte, nell'indirizzo o nel titolo. Vengono prima gli indirizzi che iniziano con la prima parola (anche dopo `www.`), poi i più visitati, poi i più recenti. I caratteri jolly di SQL sono trattati come testo.
 
-La barra degli indirizzi (`core/src/address.rs`) apre un indirizzo così com'è se ha uno schema noto (`http`, `https`, `file`, `about`, `data`). Altrimenti aggiunge `https://` a ciò che sembra un sito (parola senza spazi con un punto) e `http://` agli indirizzi locali (`localhost`, `127.…`). Tutto il resto va in ricerca su Google.
+Quello che si scrive (`core/src/address.rs`) apre un indirizzo così com'è se ha uno schema noto (`http`, `https`, `file`, `about`, `data`). Altrimenti aggiunge `https://` a ciò che sembra un sito (parola senza spazi con un punto) e `http://` agli indirizzi locali (`localhost`, `127.…`). Tutto il resto va in ricerca su Google.
 
 ### L'adblock
 
@@ -305,10 +324,11 @@ Dopo questi: `SAIL_DATA_DIR`, `scripts/window-shot.sh` e questo documento; poi i
 
 Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
 1. **Le basi:** finestre di dialogo delle pagine, file da caricare, accesso HTTP, permessi, pagine aperte da altre pagine legate alla loro, zoom per sito, stampa, schede chiuse.
+2. **Le sovrimpressioni:** la barra comandi al posto del campo degli indirizzi, la ricerca nella pagina, l'indirizzo del link sotto il puntatore, i menu nativi del clic destro.
 
 ### Come è stato verificato
 
-- **42 test** (37 in `core`, 4 in `webkit`, 1 nell'app), clippy senza segnalazioni.
+- **45 test** (37 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -332,6 +352,13 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
     - la posizione chiesta e rifiutata con «Ricorda»: scritta in `sites.json`, e la volta dopo rifiutata senza chiedere;
     - lo zoom dai menu, salvato per il sito, con l'etichetta che lo azzera;
     - chiudi e riapri scheda, e il pannello di stampa con l'anteprima della pagina.
+  - la tappa 2, con tastiera e mouse veri nell'app di prova:
+    - la barra comandi sopra la pagina viva, scurita; ⌘L con l'indirizzo selezionato, ⌘T vuota con le altre schede;
+    - «spazio» propone la ricerca e il comando «Nuovo spazio»: freccia giù e Invio lo esegue;
+    - `example.com` più Invio apre una scheda nuova;
+    - la bolla con l'indirizzo del link;
+    - ⌘F, «vela»: 41 risultati, Invio passa al successivo, Esc chiude;
+    - il clic destro su una scheda apre il menu nativo, e «Aggiungi ai preferiti» funziona.
 - **Provato dall'autore:** il PiP automatico del primo prototipo, che «funziona perfettamente», animazioni comprese. L'installazione in Applicazioni.
 - **Memoria:**
   - prototipo in sviluppo: circa 100 MB per il processo di Sail;
@@ -362,6 +389,9 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Punti deboli noti
 
+- **Dopo la ricerca resta evidenziato l'ultimo risultato:** chiudendo la striscia la selezione viene tolta, ma l'evidenziazione gialla di WebKit resta fino al clic successivo.
+- **Le prove nei campi di GPUI:** il controllo delle app sullo sfondo non sa scrivere nei campi di GPUI. Per provare barra comandi e ricerca serve il controllo dello schermo, che nasconde le altre app: alla fine vanno rimostrate (`NSRunningApplication.unhide`).
+
 - **YouTube e altre pubblicità «furbe»:** passano, perché i content blocker non eseguono scriptlet. Si potrebbe aggiungere qualche script mirato.
 - **Video in un iframe:** lo script e il PiP lavorano sul frame principale; un video in un iframe (alcuni player incorporati) non viene visto.
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
@@ -372,7 +402,6 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
 - riordinare le schede trascinandole, e spostarle fra spazi;
-- trovare nella pagina (⌘F);
 - **estensioni** con `WKWebExtension` (macOS 15.4+), con installazione dal Chrome Web Store come in Nook e Orion;
 - una pagina della cronologia e una delle impostazioni;
 - adblock disattivabile per un sito;

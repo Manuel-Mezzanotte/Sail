@@ -21,25 +21,31 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, Pixels,
-    SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
-    point, px, size,
+    Action, AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, Pixels, Point, SharedString, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, point, px, size,
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::native_menu::NativeMenu;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use sail_core::history::Page;
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::sites::{site_of, step_zoom};
 use sail_core::{AutoPip, MediaState, TabId, may_sleep, new_tab_id};
+use sail_webkit::overlays::StatusBubble;
 use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
+use serde::Deserialize;
 
 use crate::adblock::Adblock;
 use crate::downloads;
+use crate::find::FindBar;
 use crate::library::{self, Favorite, FavoriteId, Library};
+use crate::overlay::{self, Overlay};
+use crate::palette::{Choice, Palette, TabEntry};
 use crate::services::{Favicons, HistoryStore};
 use crate::settings::Settings;
 use crate::sites::{self, SiteStore};
+use crate::widgets::pretty_url;
 
 actions!(
     sail,
@@ -65,17 +71,57 @@ actions!(
         ZoomOut,
         ZoomReset,
         Print,
-        ReopenClosedTab
+        ReopenClosedTab,
+        Find,
+        FindNext,
+        FindPrevious
     ]
 );
+
+// What the right-click menus do, each on the item it was opened on.
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct CloseTabById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ToggleFavoriteById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ReloadTabById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct CopyTabAddress(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct RenameSpace(pub SpaceId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct DeleteSpace(pub SpaceId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct RevealDownload(pub u64);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ForgetDownload(pub u64);
 
 /// How long the video's move to picture-in-picture is given before its
 /// page is hidden: hiding it at once would cut WebKit's animation short.
 const PIP_SETTLE: Duration = Duration::from_millis(700);
 /// How often sleeping tabs are looked for.
 const SLEEP_CHECK: Duration = Duration::from_secs(30);
-/// Suggestions under the address bar.
-const SUGGESTIONS: usize = 6;
+/// How long Sail waits, after a window of its own gained or lost the
+/// keyboard, before deciding whether the page is still in view: moving
+/// between the window and its overlays makes one lose it just before the
+/// other gains it.
+const IN_VIEW_SETTLE: Duration = Duration::from_millis(60);
 /// Closed tabs ⌘⇧T can bring back.
 const CLOSED_KEPT: usize = 25;
 
@@ -258,10 +304,14 @@ pub struct Browser {
     pub current: usize,
     pub active: Option<TabId>,
     next_id: u64,
-    pub address: Entity<InputState>,
-    pub suggestions: Vec<Page>,
-    pub highlighted: Option<usize>,
     pub renaming: Option<Renaming>,
+    /// The command bar, while it is open.
+    palette: Option<Overlay>,
+    /// The find bar, while it is open, and what it last looked for.
+    find: Option<Entity<FindBar>>,
+    find_query: String,
+    /// The address of the link under the pointer, at the page's corner.
+    status: Option<StatusBubble>,
     /// The downloads panel at the bottom of the sidebar is open.
     pub downloads_open: bool,
     /// The tab whose video plays docked at the bottom of the sidebar.
@@ -300,8 +350,6 @@ impl Browser {
         let host = appkit.ns_view;
         sail_webkit::opt_out_of_restoration(host);
 
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Cerca o scrivi un indirizzo"));
         let (events, mut incoming) = mpsc::unbounded::<WebEvent>();
         cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = incoming.next().await {
@@ -316,9 +364,8 @@ impl Browser {
         Self::start_timers(window, cx);
 
         let subscriptions = vec![
-            cx.subscribe_in(&address, window, Self::on_address_event),
             cx.observe_window_activation(window, |this, window, cx| {
-                this.update_in_view(window, cx)
+                this.schedule_in_view(window, cx)
             }),
             cx.observe_global_in::<Adblock>(window, |this, _, cx| this.apply_rules(cx)),
             cx.observe_window_visibility(window, |this, visibility, window, cx| {
@@ -337,6 +384,9 @@ impl Browser {
         let weak = cx.entity().downgrade();
         library::register(weak.clone(), cx);
         window.on_window_should_close(cx, move |_, cx| {
+            if let Some(browser) = weak.upgrade() {
+                browser.update(cx, |browser, cx| browser.close_overlays(cx));
+            }
             library::window_closing(&weak, cx);
             true
         });
@@ -349,10 +399,11 @@ impl Browser {
             current: 0,
             active: None,
             next_id: 1,
-            address,
-            suggestions: Vec::new(),
-            highlighted: None,
             renaming: None,
+            palette: None,
+            find: None,
+            find_query: String::new(),
+            status: StatusBubble::new(host),
             downloads_open: false,
             docked: None,
             dock_press: None,
@@ -369,9 +420,9 @@ impl Browser {
         };
         browser.restore(saved, states, window, cx);
         browser.open_addresses(&addresses, window, cx);
-        if browser.active.is_none() {
-            browser.focus_address(window, cx);
-        }
+        // The window's keys and menu items act on what has GPUI's focus:
+        // without it, ⌘T and the menus stay off until the first click.
+        browser.focus_page(window, cx);
         browser.debug_switch(window, cx);
         browser
     }
@@ -784,6 +835,12 @@ impl Browser {
         if let Some(previous) = self.active
             && Some(previous) != id
         {
+            // What was found, and the link under the pointer, belonged to
+            // the page left behind.
+            self.close_find(false, window, cx);
+            if let Some(status) = &self.status {
+                status.hide();
+            }
             self.leave(previous, true, cx);
             if let Some(tab) = self.tab_mut(previous) {
                 tab.last_active = Instant::now();
@@ -807,8 +864,6 @@ impl Browser {
             }
         }
         self.show_active();
-        self.suggestions.clear();
-        self.sync_address(window, cx);
         self.changed(cx);
     }
 
@@ -874,9 +929,6 @@ impl Browser {
         if was_active {
             self.active = None;
             self.activate(next, window, cx);
-            if next.is_none() {
-                self.focus_address(window, cx);
-            }
         }
         self.changed(cx);
     }
@@ -1066,9 +1118,6 @@ impl Browser {
             .filter(|selected| self.tab(*selected).is_some())
             .or_else(|| self.space_tabs(space.id).next().map(|tab| tab.id));
         self.activate(target, window, cx);
-        if target.is_none() {
-            self.focus_address(window, cx);
-        }
     }
 
     fn new_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1149,8 +1198,24 @@ impl Browser {
 
     // MARK: Window
 
+    /// Decides again, a moment from now, whether the page is in view: one
+    /// of Sail's windows gained or lost the keyboard.
+    pub fn schedule_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(IN_VIEW_SETTLE).await;
+            let _ = this.update_in(cx, |this, window, cx| this.update_in_view(window, cx));
+        })
+        .detach();
+    }
+
+    /// The page is in view while the window, or one of its overlays, has
+    /// the keyboard and the window shows.
     fn update_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let in_view = window.is_window_active() && self.visible;
+        let overlay_active = self.palette.is_some_and(|palette| palette.is_active(cx));
+        let in_view = (window.is_window_active() || overlay_active) && self.visible;
+        if !in_view && let Some(status) = &self.status {
+            status.hide();
+        }
         if in_view == self.in_view {
             return;
         }
@@ -1200,9 +1265,6 @@ impl Browser {
                 {
                     library::update_favorite(favorite, &url, &title, cx);
                 }
-                if self.active == Some(id) {
-                    self.sync_address(window, cx);
-                }
                 self.dirty = true;
             }
             WebEvent::Media(id, media) => {
@@ -1229,9 +1291,9 @@ impl Browser {
             WebEvent::PageFocused(_) => {
                 if !self.focus.is_focused(window) && self.renaming.is_none() {
                     window.focus(&self.focus, cx);
-                    self.sync_address(window, cx);
                 }
             }
+            WebEvent::Hover(id, url) => self.show_link(id, url),
             WebEvent::Icon(id, icon) => {
                 if let Some(tab) = self.tab(id) {
                     let page = tab.url.clone();
@@ -1376,56 +1438,318 @@ impl Browser {
         .detach();
     }
 
-    // MARK: Address bar
+    // MARK: Command bar
 
-    fn on_address_event(
+    /// Where the page panel is in the window, the overlays' frame.
+    fn page_rect(&self, window: &Window) -> Bounds<Pixels> {
+        self.content.get().unwrap_or_else(|| {
+            let size = window.viewport_size();
+            Bounds {
+                origin: point(px(crate::style::SIDEBAR_WIDTH), px(crate::style::GAP)),
+                size: gpui::size(
+                    size.width - px(crate::style::SIDEBAR_WIDTH + crate::style::GAP),
+                    size.height - px(2. * crate::style::GAP),
+                ),
+            }
+        })
+    }
+
+    /// Opens the command bar over the page: for a new tab (⌘T), or for the
+    /// tab in view with its address ready to change (⌘L).
+    pub fn open_palette(&mut self, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return;
+        }
+        let text = if new_tab {
+            String::new()
+        } else {
+            self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default()
+        };
+        let browser = cx.entity().downgrade();
+        let parent = self.window;
+        let rect = self.page_rect(window);
+        // The bar is made while this window is being updated: it gets the
+        // tabs now, rather than reading them back.
+        let tabs = self.palette_tabs();
+        self.palette = overlay::open(window, self.host, rect, true, cx, move |window, cx| {
+            cx.new(|cx| Palette::new(browser, parent, new_tab, text, tabs, window, cx))
+        });
+        cx.notify();
+    }
+
+    /// The command bar closed; `give_back` returns the keyboard to the page.
+    pub fn palette_closed(&mut self, give_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        if give_back && self.active_tab().is_some_and(Tab::opened) {
+            self.focus_page(window, cx);
+        }
+        self.schedule_in_view(window, cx);
+        cx.notify();
+    }
+
+    /// This window's open tabs for the command bar, the most recent first.
+    pub fn palette_tabs(&self) -> Vec<TabEntry> {
+        let mut tabs: Vec<&Tab> = self.tabs.iter().filter(|tab| tab.opened()).collect();
+        tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_active));
+        tabs.into_iter()
+            .map(|tab| TabEntry {
+                id: tab.id,
+                title: tab.label(),
+                url: tab.url.clone(),
+                active: self.active == Some(tab.id),
+            })
+            .collect()
+    }
+
+    /// Does what was chosen in the command bar.
+    pub fn run_palette_choice(
         &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
+        choice: Choice,
+        new_tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            InputEvent::PressEnter { .. } => {
-                let chosen = self
-                    .highlighted
-                    .and_then(|index| self.suggestions.get(index))
-                    .map(|page| page.url.clone());
-                match chosen {
-                    Some(url) => self.load_url(url, window, cx),
-                    None => {
-                        let text = input.read(cx).value().to_string();
-                        if let Some(url) = sail_core::resolve(&text) {
-                            self.load_url(url, window, cx);
-                        }
-                    }
+        match choice {
+            Choice::Go { url, .. } | Choice::Page { url, .. } => {
+                if new_tab || self.active.is_none() {
+                    self.open_tab(Some(url), window, cx);
+                    self.focus_page(window, cx);
+                } else {
+                    self.load_url(url, window, cx);
                 }
             }
-            InputEvent::Focus => {
-                focus_host(self.host);
-                input.update(cx, |input, cx| input.select_all(window, cx));
+            Choice::Tab { id, .. } => {
+                self.activate(Some(id), window, cx);
+                self.focus_page(window, cx);
             }
-            InputEvent::Blur => {
-                self.suggestions.clear();
-                self.highlighted = None;
-                self.sync_address(window, cx);
-                cx.notify();
-            }
-            InputEvent::Change => {
-                if input.read(cx).focus_handle(cx).is_focused(window) {
-                    let text = input.read(cx).value().to_string();
-                    self.suggestions = HistoryStore::suggest(cx, &text, SUGGESTIONS);
-                    self.highlighted = None;
-                    cx.notify();
-                }
+            Choice::Command(command) => {
+                self.focus_page(window, cx);
+                window.dispatch_action(command.action(), cx);
             }
         }
     }
 
+    // MARK: Find in page
+
+    /// ⌘F: the find bar at the top of the page, or back to it if open.
+    fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active_tab().is_some_and(|tab| tab.web.is_some()) {
+            return;
+        }
+        let bar = match &self.find {
+            Some(bar) => bar.clone(),
+            None => {
+                let browser = cx.entity().downgrade();
+                let query = self.find_query.clone();
+                let bar = cx.new(|cx| FindBar::new(browser, query, window, cx));
+                self.find = Some(bar.clone());
+                bar
+            }
+        };
+        // The keyboard leaves the page for GPUI's field.
+        focus_host(self.host);
+        bar.update(cx, |bar, cx| bar.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Closes the find bar and clears what it found; `give_back` returns
+    /// the keyboard to the page.
+    pub fn close_find(&mut self, give_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_none() {
+            return;
+        }
+        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+            web.clear_find();
+        }
+        if give_back {
+            self.focus_page(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Finds `text` in the page in view and tells the find bar what came of
+    /// it; `fresh` starts from the top.
+    pub fn find_in_page(&mut self, text: String, backwards: bool, fresh: bool, cx: &mut Context<Self>) {
+        self.find_query = text.clone();
+        let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) else { return };
+        if text.trim().is_empty() {
+            web.clear_find();
+            return;
+        }
+        let Some(bar) = &self.find else { return };
+        if fresh {
+            web.clear_find();
+        }
+        let app = cx.to_async();
+        let found_bar = bar.downgrade();
+        let found_app = app.clone();
+        web.find(&text, backwards, move |found| {
+            found_app.update(|cx| {
+                let _ = found_bar.update(cx, |bar, cx| bar.show_result(Some(found), None, cx));
+            });
+        });
+        let count_bar = bar.downgrade();
+        web.count_matches(&text, move |count| {
+            app.update(|cx| {
+                let _ = count_bar.update(cx, |bar, cx| bar.show_result(None, Some(count), cx));
+            });
+        });
+    }
+
+    fn on_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(window, cx);
+    }
+
+    fn on_find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_find(false, window, cx);
+    }
+
+    fn on_find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_find(true, window, cx);
+    }
+
+    /// ⌘G and ⌘⇧G: the next or previous match of the last search.
+    fn step_find(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            self.open_find(window, cx);
+        }
+        let query = self.find_query.clone();
+        if !query.trim().is_empty() {
+            self.find_in_page(query, backwards, false, cx);
+        }
+    }
+
+    /// The find bar, for the page panel to show above the page.
+    pub fn find_bar(&self) -> Option<Entity<FindBar>> {
+        self.find.clone()
+    }
+
+    /// Closes the command bar and the find bar with the window.
+    fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.take() {
+            palette.close(cx);
+        }
+        if let Some(status) = &self.status {
+            status.hide();
+        }
+    }
+
+    /// The link under the pointer in the page in view, at its corner.
+    fn show_link(&self, id: TabId, url: Option<String>) {
+        let Some(status) = &self.status else { return };
+        match (url, self.content.get()) {
+            (Some(url), Some(page)) if self.active == Some(id) && self.in_view => status.show(
+                &pretty_url(&url),
+                [
+                    f64::from(page.origin.x),
+                    f64::from(page.origin.y),
+                    f64::from(page.size.width),
+                    f64::from(page.size.height),
+                ],
+            ),
+            _ => status.hide(),
+        }
+    }
+
+    // MARK: Right-click menus
+
+    /// The menu of a tab or a favorite, as macOS draws it: it can spill
+    /// over the page, which GPUI's own menus cannot.
+    pub fn show_tab_menu(&mut self, id: TabId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(id) else { return };
+        let favorite = tab.place == Place::Favorite;
+        let opened = tab.opened();
+        // The chosen item is dispatched from what has GPUI's focus.
+        window.focus(&self.focus, cx);
+        let mut menu = NativeMenu::new();
+        if opened {
+            menu = menu
+                .menu("Ricarica", Box::new(ReloadTabById(id)))
+                .menu("Copia indirizzo", Box::new(CopyTabAddress(id)))
+                .separator();
+        }
+        menu.menu(
+            if favorite { "Togli dai preferiti" } else { "Aggiungi ai preferiti" },
+            Box::new(ToggleFavoriteById(id)),
+        )
+        .separator()
+        .menu(if favorite { "Addormenta" } else { "Chiudi scheda" }, Box::new(CloseTabById(id)))
+        .show(position, window, cx);
+    }
+
+    pub fn show_space_menu(&mut self, id: SpaceId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let menu = NativeMenu::new().menu("Rinomina spazio", Box::new(RenameSpace(id)));
+        let menu = if self.spaces.len() > 1 {
+            menu.separator().menu("Elimina spazio", Box::new(DeleteSpace(id)))
+        } else {
+            menu
+        };
+        menu.show(position, window, cx);
+    }
+
+    pub fn show_download_menu(&mut self, id: u64, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        NativeMenu::new()
+            .menu("Mostra nel Finder", Box::new(RevealDownload(id)))
+            .separator()
+            .menu("Togli dall'elenco", Box::new(ForgetDownload(id)))
+            .show(position, window, cx);
+    }
+
+    fn on_close_tab_by_id(&mut self, action: &CloseTabById, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab(action.0, window, cx);
+    }
+
+    fn on_toggle_favorite_by_id(&mut self, action: &ToggleFavoriteById, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_favorite(action.0, cx);
+    }
+
+    fn on_reload_tab_by_id(&mut self, action: &ReloadTabById, _: &mut Window, cx: &mut Context<Self>) {
+        let id = action.0;
+        match self.tab(id).and_then(|tab| tab.web.clone()) {
+            Some(web) => web.reload(),
+            None => self.wake(id, cx),
+        }
+    }
+
+    fn on_copy_tab_address(&mut self, action: &CopyTabAddress, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab(action.0) {
+            cx.write_to_clipboard(ClipboardItem::new_string(tab.url.clone()));
+        }
+    }
+
+    fn on_rename_space(&mut self, action: &RenameSpace, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.space_index(action.0) {
+            if index != self.current {
+                self.switch_space(index, window, cx);
+            }
+            self.start_rename(action.0, window, cx);
+        }
+    }
+
+    fn on_delete_space(&mut self, action: &DeleteSpace, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_space(action.0, window, cx);
+    }
+
+    fn on_reveal_download(&mut self, action: &RevealDownload, _: &mut Window, cx: &mut Context<Self>) {
+        let path = cx
+            .global::<downloads::Downloads>()
+            .items
+            .iter()
+            .find(|item| item.id == action.0)
+            .and_then(|item| item.path.clone());
+        if let Some(path) = path {
+            downloads::reveal(&path);
+        }
+    }
+
+    fn on_forget_download(&mut self, action: &ForgetDownload, _: &mut Window, cx: &mut Context<Self>) {
+        downloads::forget(action.0, cx);
+    }
+
     /// Opens an address in the active tab, or in a new tab if none.
     pub fn load_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.suggestions.clear();
-        self.highlighted = None;
         let Some(id) = self.active else {
             self.open_tab(Some(url), window, cx);
             self.focus_page(window, cx);
@@ -1445,39 +1769,19 @@ impl Browser {
         self.changed(cx);
     }
 
-    /// Shows the active page's address, unless the user is typing one.
-    fn sync_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
-        self.address.update(cx, |input, cx| {
-            if input.focus_handle(cx).is_focused(window) || input.value() == text {
-                return;
-            }
-            input.set_value(text, window, cx);
-        });
-    }
-
-    fn focus_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        focus_host(self.host);
-        self.address.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
-    }
-
-    /// Takes the keyboard from the address bar and gives it to the page.
+    /// Gives the page in view the keyboard.
     pub fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
             web.focus();
         }
-        self.sync_address(window, cx);
     }
 
     // MARK: Actions
 
-    fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate(None, window, cx);
-        self.focus_address(window, cx);
+    /// ⌘T: the command bar, for a page in a new tab.
+    pub fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(true, window, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1486,8 +1790,9 @@ impl Browser {
         }
     }
 
-    fn on_focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_address(window, cx);
+    /// ⌘L: the command bar, with the address of the page in view.
+    pub fn on_focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(false, window, cx);
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, _: &mut Context<Self>) {
@@ -1577,26 +1882,6 @@ impl Browser {
         self.switch_space((self.current + count - 1) % count, window, cx);
     }
 
-    fn on_suggestion_up(&mut self, _: &SuggestionUp, _: &mut Window, cx: &mut Context<Self>) {
-        if self.suggestions.is_empty() {
-            return;
-        }
-        self.highlighted = match self.highlighted {
-            None | Some(0) => None,
-            Some(index) => Some(index - 1),
-        };
-        cx.notify();
-    }
-
-    fn on_suggestion_down(&mut self, _: &SuggestionDown, _: &mut Window, cx: &mut Context<Self>) {
-        if self.suggestions.is_empty() {
-            return;
-        }
-        let last = self.suggestions.len() - 1;
-        self.highlighted = Some(self.highlighted.map_or(0, |index| (index + 1).min(last)));
-        cx.notify();
-    }
-
     fn on_address_escape(&mut self, _: &AddressEscape, window: &mut Window, cx: &mut Context<Self>) {
         // Escape while renaming a space keeps its old name.
         if self.renaming.take().is_some() {
@@ -1604,8 +1889,6 @@ impl Browser {
             cx.notify();
             return;
         }
-        self.suggestions.clear();
-        self.highlighted = None;
         if self.active_tab().is_some_and(Tab::opened) {
             self.focus_page(window, cx);
         }

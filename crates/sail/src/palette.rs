@@ -1,0 +1,512 @@
+//! The command bar: ⌘T and ⌘L open it over the page, to type an address
+//! or a search, jump to an open tab, go back to a page from the history or
+//! run one of Sail's commands. It is an overlay window (see `overlay`), so
+//! it floats above the live page.
+
+use std::collections::HashSet;
+
+use gpui::{
+    Action, AnyWindowHandle, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, SharedString, Styled, Subscription,
+    WeakEntity, Window, div, hsla, prelude::*, px,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use sail_core::TabId;
+
+use crate::browser::{
+    AddressEscape, Browser, Find, NewSpace, Print, Reload, ReopenClosedTab, SuggestionDown,
+    SuggestionUp, ToggleFavorite, TogglePictureInPicture, ZoomIn, ZoomOut, ZoomReset,
+};
+use crate::library::NewWindow;
+use crate::menus::ToggleSidebarPip;
+use crate::services::{Favicons, HistoryStore};
+use crate::style;
+use crate::widgets::{icon, pretty_url, site_icon};
+
+/// Rows the bar shows at most.
+const MOST: usize = 9;
+
+/// What a row of the bar does.
+#[derive(Clone)]
+pub enum Choice {
+    /// Opens what was typed: an address, or a search.
+    Go { url: String, title: SharedString, search: bool },
+    /// Shows a tab that is already open.
+    Tab { id: TabId, title: SharedString, url: String },
+    /// Reopens a page from the history.
+    Page { url: String, title: SharedString },
+    Command(Command),
+}
+
+/// Sail's commands the bar can run, found by their name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    NewWindow,
+    NewSpace,
+    ReopenClosedTab,
+    Find,
+    Reload,
+    ToggleFavorite,
+    PictureInPicture,
+    SidebarPip,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+}
+
+impl Command {
+    const ALL: &[Command] = &[
+        Command::NewWindow,
+        Command::NewSpace,
+        Command::ReopenClosedTab,
+        Command::Find,
+        Command::Reload,
+        Command::ToggleFavorite,
+        Command::PictureInPicture,
+        Command::SidebarPip,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+        Command::Print,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Command::NewWindow => "Nuova finestra",
+            Command::NewSpace => "Nuovo spazio",
+            Command::ReopenClosedTab => "Riapri scheda chiusa",
+            Command::Find => "Cerca nella pagina",
+            Command::Reload => "Ricarica la pagina",
+            Command::ToggleFavorite => "Aggiungi o togli dai preferiti",
+            Command::PictureInPicture => "Picture in picture",
+            Command::SidebarPip => "Picture in picture nella barra laterale",
+            Command::ZoomIn => "Ingrandisci",
+            Command::ZoomOut => "Riduci",
+            Command::ZoomReset => "Dimensioni reali",
+            Command::Print => "Stampa",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Command::NewWindow => "icons/app-window.svg",
+            Command::NewSpace => "icons/layers.svg",
+            Command::ReopenClosedTab => "icons/rotate-ccw.svg",
+            Command::Find => "icons/scan-search.svg",
+            Command::Reload => "icons/rotate-cw.svg",
+            Command::ToggleFavorite => "icons/star.svg",
+            Command::PictureInPicture | Command::SidebarPip => "icons/picture-in-picture-2.svg",
+            Command::ZoomIn => "icons/zoom-in.svg",
+            Command::ZoomOut => "icons/zoom-out.svg",
+            Command::ZoomReset => "icons/search.svg",
+            Command::Print => "icons/printer.svg",
+        }
+    }
+
+    /// The action the command is; it runs where the browser window has
+    /// its keys.
+    pub fn action(self) -> Box<dyn Action> {
+        match self {
+            Command::NewWindow => Box::new(NewWindow),
+            Command::NewSpace => Box::new(NewSpace),
+            Command::ReopenClosedTab => Box::new(ReopenClosedTab),
+            Command::Find => Box::new(Find),
+            Command::Reload => Box::new(Reload),
+            Command::ToggleFavorite => Box::new(ToggleFavorite),
+            Command::PictureInPicture => Box::new(TogglePictureInPicture),
+            Command::SidebarPip => Box::new(ToggleSidebarPip),
+            Command::ZoomIn => Box::new(ZoomIn),
+            Command::ZoomOut => Box::new(ZoomOut),
+            Command::ZoomReset => Box::new(ZoomReset),
+            Command::Print => Box::new(Print),
+        }
+    }
+}
+
+/// An open tab, as the bar lists it.
+pub struct TabEntry {
+    pub id: TabId,
+    pub title: SharedString,
+    pub url: String,
+    pub active: bool,
+}
+
+pub struct Palette {
+    browser: WeakEntity<Browser>,
+    parent: AnyWindowHandle,
+    /// What is opened goes in a new tab (⌘T) or in the tab in view (⌘L).
+    new_tab: bool,
+    input: Entity<InputState>,
+    /// The window's open tabs, read when the bar opened.
+    tabs: Vec<TabEntry>,
+    choices: Vec<Choice>,
+    highlighted: usize,
+    /// The window was the active one at least once: losing that closes it.
+    was_active: bool,
+    closed: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Palette {
+    pub fn new(
+        browser: WeakEntity<Browser>,
+        parent: AnyWindowHandle,
+        new_tab: bool,
+        text: String,
+        tabs: Vec<TabEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Cerca, scrivi un indirizzo o un comando")
+                .default_value(text)
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&input, window, Self::on_input),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.was_active = true;
+                } else if this.was_active {
+                    this.close(false, window, cx);
+                }
+            }),
+        ];
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let mut palette = Self {
+            browser,
+            parent,
+            new_tab,
+            input,
+            tabs,
+            choices: Vec::new(),
+            highlighted: 0,
+            was_active: false,
+            closed: false,
+            _subscriptions: subscriptions,
+        };
+        palette.refresh(cx);
+        palette
+    }
+
+    fn on_input(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => self.refresh(cx),
+            InputEvent::PressEnter { .. } => self.choose(self.highlighted, window, cx),
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    /// The rows for what is typed: open it, open tabs, the history, commands.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().trim().to_string();
+        let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let tabs = &self.tabs;
+        let mut choices = Vec::new();
+
+        if !text.is_empty()
+            && let Some(url) = sail_core::resolve(&text)
+        {
+            let search = url.starts_with(sail_core::SEARCH_URL);
+            let title = if search {
+                format!("Cerca «{text}»")
+            } else {
+                format!("Apri {}", pretty_url(&url))
+            };
+            choices.push(Choice::Go {
+                url,
+                title: title.into(),
+                search,
+            });
+        }
+
+        let matching_tabs = tabs
+            .iter()
+            .filter(|tab| !tab.active)
+            .filter(|tab| matches(&words, &tab.title, &tab.url))
+            .take(if text.is_empty() { 6 } else { 4 });
+        for tab in matching_tabs {
+            choices.push(Choice::Tab {
+                id: tab.id,
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+            });
+        }
+
+        if !text.is_empty() {
+            let open: HashSet<&str> = tabs.iter().map(|tab| tab.url.as_str()).collect();
+            for page in HistoryStore::suggest(cx, &text, 6) {
+                if open.contains(page.url.as_str()) {
+                    continue;
+                }
+                let title = if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() };
+                choices.push(Choice::Page {
+                    url: page.url,
+                    title: title.into(),
+                });
+            }
+            let commands = Command::ALL
+                .iter()
+                .filter(|command| matches(&words, command.label(), ""))
+                .take(3);
+            for command in commands {
+                choices.push(Choice::Command(*command));
+            }
+        }
+
+        choices.truncate(MOST);
+        self.choices = choices;
+        self.highlighted = 0;
+        cx.notify();
+    }
+
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self.choices.get(index).cloned() else {
+            self.close(true, window, cx);
+            return;
+        };
+        let (browser, new_tab) = (self.browser.clone(), self.new_tab);
+        self.close(false, window, cx);
+        let _ = self.parent.update(cx, |_, window, cx| {
+            window.activate_window();
+            if let Some(browser) = browser.upgrade() {
+                browser.update(cx, |browser, cx| {
+                    browser.run_palette_choice(choice, new_tab, window, cx);
+                });
+            }
+        });
+    }
+
+    /// Closes the bar. `give_back` returns the keyboard to the page: the
+    /// user dismissed the bar rather than going elsewhere.
+    fn close(&mut self, give_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.closed, true) {
+            return;
+        }
+        window.remove_window();
+        let browser = self.browser.clone();
+        let _ = self.parent.update(cx, |_, window, cx| {
+            if give_back {
+                window.activate_window();
+            }
+            if let Some(browser) = browser.upgrade() {
+                browser.update(cx, |browser, cx| browser.palette_closed(give_back, window, cx));
+            }
+        });
+    }
+
+    fn on_up(&mut self, _: &SuggestionUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.highlighted = self.highlighted.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn on_down(&mut self, _: &SuggestionDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.choices.is_empty() {
+            self.highlighted = (self.highlighted + 1).min(self.choices.len() - 1);
+        }
+        cx.notify();
+    }
+
+    fn on_escape(&mut self, _: &AddressEscape, window: &mut Window, cx: &mut Context<Self>) {
+        self.close(true, window, cx);
+    }
+
+    fn render_choice(&self, index: usize, choice: &Choice, cx: &mut Context<Self>) -> impl IntoElement {
+        let (leading, title, detail, hint): (gpui::AnyElement, SharedString, Option<SharedString>, &str) =
+            match choice {
+                Choice::Go { url, title, search } => (
+                    if *search {
+                        icon("icons/search.svg", style::muted()).into_any_element()
+                    } else {
+                        site_icon(Favicons::for_page(cx, url), style::muted())
+                    },
+                    title.clone(),
+                    None,
+                    if *search { "Google" } else { "Apri" },
+                ),
+                Choice::Tab { title, url, .. } => (
+                    site_icon(Favicons::for_page(cx, url), style::muted()),
+                    title.clone(),
+                    Some(pretty_url(url).into()),
+                    "Scheda aperta",
+                ),
+                Choice::Page { url, title } => (
+                    site_icon(Favicons::for_page(cx, url), style::muted()),
+                    title.clone(),
+                    Some(pretty_url(url).into()),
+                    "Cronologia",
+                ),
+                Choice::Command(command) => (
+                    icon(command.icon(), style::muted()).into_any_element(),
+                    command.label().into(),
+                    None,
+                    "Comando",
+                ),
+            };
+        let highlighted = index == self.highlighted;
+        div()
+            .id(("choice", index))
+            .h(px(40.))
+            .flex_none()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(highlighted, |row| row.bg(style::veil(0.09)))
+            .when(!highlighted, |row| row.hover(|row| row.bg(style::veil(0.05))))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.choose(index, window, cx)),
+            )
+            .child(div().size(px(18.)).flex_none().flex().items_center().justify_center().child(leading))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .max_w(px(320.))
+                            .text_size(px(13.5))
+                            .text_color(style::text())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .children(detail.map(|detail| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .text_color(style::faint_text())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(detail)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(if highlighted { style::muted() } else { style::faint_text() })
+                    .child(hint),
+            )
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) - 64.).clamp(300., 640.);
+        let top = (f32::from(size.height) * 0.12).clamp(16., 110.);
+        let rows: Vec<_> = self
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| self.render_choice(index, choice, cx).into_any_element())
+            .collect();
+
+        div()
+            .id("palette")
+            .size_full()
+            .relative()
+            .text_color(style::text())
+            .on_action(cx.listener(Self::on_up))
+            .on_action(cx.listener(Self::on_down))
+            .on_action(cx.listener(Self::on_escape))
+            // The page shows through, dimmed; a click on it gives up.
+            .child(
+                div()
+                    .id("scrim")
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(10.))
+                    .bg(hsla(222. / 360., 0.55, 0.03, 0.45))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.close(true, window, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("palette-card")
+                            .w(px(width))
+                            .flex()
+                            .flex_col()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(style::veil(0.10))
+                            .bg(style::color(style::POPOVER))
+                            .shadow_2xl()
+                            .overflow_hidden()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .h(px(52.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .text_size(px(16.))
+                                    .child(icon("icons/search.svg", style::muted()))
+                                    .child(
+                                        div().flex_1().child(
+                                            Input::new(&self.input).appearance(false).cleanable(false),
+                                        ),
+                                    ),
+                            )
+                            .when(!rows.is_empty(), |card| {
+                                card.child(div().h(px(1.)).bg(style::veil(0.07)))
+                                    .child(div().p(px(6.)).flex().flex_col().children(rows))
+                            }),
+                    ),
+            )
+    }
+}
+
+/// Whether every typed word is in the title or the address.
+fn matches(words: &[String], title: &str, url: &str) -> bool {
+    let title = title.to_lowercase();
+    let url = url.to_lowercase();
+    words.iter().all(|word| title.contains(word.as_str()) || url.contains(word.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches;
+
+    #[test]
+    fn every_word_must_match_the_title_or_the_address() {
+        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert!(matches(&words("tube"), "YouTube", "https://youtube.com/"));
+        assert!(matches(&words("mail google"), "Posta", "https://mail.google.com/"));
+        assert!(!matches(&words("mail github"), "Posta", "https://mail.google.com/"));
+        assert!(matches(&[], "qualsiasi", ""));
+    }
+}

@@ -52,6 +52,22 @@ pub(crate) const PAGE: &str = r#"
     document.addEventListener('mousedown', () => post('focus'), true);
     report();
 
+    // The link under the pointer, for the bubble with its address; only
+    // when it changes.
+    let hovered = '';
+    const hover = href => {
+        if (href === hovered) return;
+        hovered = href;
+        post(href ? `hover ${href}` : 'hover');
+    };
+    document.addEventListener('mouseover', event => {
+        const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+        hover(link && link.href && !link.href.startsWith('javascript:') ? link.href : '');
+    }, true);
+    document.addEventListener('mouseout', event => {
+        if (!event.relatedTarget) hover('');
+    }, true);
+
     // The page's icon: the largest declared one, else /favicon.ico.
     const sendIcon = () => {
         const size = link => Math.max(0, ...(link.getAttribute('sizes') || '')
@@ -167,9 +183,64 @@ pub(crate) fn isolate_video(on: bool) -> String {
     )
 }
 
+/// How many times `text` appears in the page's visible text, ignoring case,
+/// for the find bar's count.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn count_matches(text: &str) -> String {
+    format!(
+        r#"
+(() => {{
+    const needle = {needle}.toLocaleLowerCase();
+    if (!needle) return 0;
+    const text = (document.body ? document.body.innerText : '').toLocaleLowerCase();
+    let count = 0;
+    for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) {{
+        count += 1;
+    }}
+    return count;
+}})()
+"#,
+        needle = js_string(text)
+    )
+}
+
+/// Clears the selection a search leaves on the page.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const CLEAR_SELECTION: &str = "window.getSelection().removeAllRanges(); true";
+
+/// `text` as a JavaScript string literal.
+fn js_string(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len() + 2);
+    literal.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => literal.push_str("\\\""),
+            '\\' => literal.push_str("\\\\"),
+            '\n' => literal.push_str("\\n"),
+            '\r' => literal.push_str("\\r"),
+            '\u{2028}' => literal.push_str("\\u2028"),
+            '\u{2029}' => literal.push_str("\\u2029"),
+            character if (character as u32) < 0x20 => {
+                literal.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => literal.push(character),
+        }
+    }
+    literal.push('"');
+    literal
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_text_becomes_a_safe_literal() {
+        assert_eq!(js_string("ciao"), "\"ciao\"");
+        assert_eq!(js_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(js_string("x\u{2028}y\u{1}"), "\"x\\u2028y\\u0001\"");
+        assert!(count_matches("\"); alert(1); (\"").contains(r#""\"); alert(1); (\"""#));
+    }
 
     #[test]
     fn the_command_carries_the_direction() {

@@ -1,0 +1,85 @@
+//! Windows over a browser window's page, such as the command bar.
+//! GPUI cannot draw above a page, so each is a transparent GPUI window of
+//! its own, attached to the browser window as a child (see
+//! `sail_webkit::overlays`): it moves with it and never covers other apps.
+
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Pixels, Render, Styled, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+};
+use gpui_component::Root;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+/// A window's `NSView`.
+pub fn ns_view(window: &Window) -> Option<NonNull<c_void>> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view),
+        _ => None,
+    }
+}
+
+/// An open overlay's window.
+#[derive(Clone, Copy)]
+pub struct Overlay {
+    pub handle: AnyWindowHandle,
+}
+
+impl Overlay {
+    pub fn close(self, cx: &mut App) {
+        let _ = self.handle.update(cx, |_, window, _| window.remove_window());
+    }
+
+    pub fn is_active(self, cx: &mut App) -> bool {
+        self.handle
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    }
+}
+
+/// Opens `view` in a window over `parent` at `rect`, given from the parent
+/// window's top left corner. With `focus` it takes the keyboard.
+pub fn open<V: Render + 'static>(
+    parent: &Window,
+    parent_host: NonNull<c_void>,
+    rect: Bounds<Pixels>,
+    focus: bool,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Option<Overlay> {
+    let bounds = Bounds {
+        origin: parent.bounds().origin + rect.origin,
+        size: rect.size,
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let handle = cx
+        .open_window(options, |window, cx| {
+            let view = build(window, cx);
+            // The theme paints the window's background; an overlay has
+            // none, so the page shows through.
+            cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
+        })
+        .ok()?;
+    let host = handle
+        .update(cx, |_, window, _| ns_view(window))
+        .ok()
+        .flatten()?;
+    sail_webkit::overlays::attach_overlay(parent_host, host, focus);
+    Some(Overlay {
+        handle: handle.into(),
+    })
+}
