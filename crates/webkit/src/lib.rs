@@ -56,6 +56,11 @@ pub enum WebEvent {
     Peek(String),
     /// «Installa in Sail» on the Chrome Web Store, with the extension's id.
     InstallExtension(String),
+    /// A login form of `host` was sent with this name and password.
+    LoginSent { tab: TabId, host: String, user: String, password: Secret },
+    /// A login field of `host` took the keyboard, at this rectangle of the
+    /// page (x, y, width, height in points).
+    LoginField { tab: TabId, host: String, rect: [f64; 4] },
     /// A link asked for a new tab or window, or was clicked with ⌘.
     OpenTab { url: String, background: bool },
     /// The user clicked inside the page, so the page has the keyboard now.
@@ -173,6 +178,37 @@ pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
     }
 }
 
+/// A password, which never shows in logs.
+#[derive(Clone, PartialEq)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("«nascosta»")
+    }
+}
+
+/// The page's `login <user>\t<password>` and `login-field x y w h`, for
+/// `host`.
+pub fn parse_login(tab: TabId, host: &str, body: &str) -> Option<WebEvent> {
+    if host.is_empty() {
+        return None;
+    }
+    if let Some(rest) = body.strip_prefix("login ") {
+        let (user, password) = rest.split_once('\t')?;
+        return (!password.is_empty()).then(|| WebEvent::LoginSent {
+            tab,
+            host: host.to_string(),
+            user: user.to_string(),
+            password: Secret(password.to_string()),
+        });
+    }
+    let rest = body.strip_prefix("login-field ")?;
+    let numbers: Vec<f64> = rest.split(' ').filter_map(|number| number.parse().ok()).collect();
+    let rect: [f64; 4] = numbers.try_into().ok()?;
+    Some(WebEvent::LoginField { tab, host: host.to_string(), rect })
+}
+
 /// A frame's `media <frame> <watching> <pip> <audible> <playing>`: which
 /// frame of the page it is (an id the frame's script picked), and what its
 /// videos do.
@@ -237,6 +273,20 @@ mod tests {
         assert_eq!(*answers.borrow(), vec![true], "a copy still holds the question");
         drop(copy);
         assert_eq!(*answers.borrow(), vec![true, false]);
+    }
+
+    #[test]
+    fn logins_carry_the_site_webkit_gives() {
+        match parse_login(3, "accounts.example.com", "login anna@example.com\tsegreta") {
+            Some(WebEvent::LoginSent { tab, host, user, password }) => {
+                assert_eq!((tab, host.as_str(), user.as_str(), password.0.as_str()), (3, "accounts.example.com", "anna@example.com", "segreta"));
+                assert_eq!(format!("{:?}", Secret("x".into())), "«nascosta»");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(parse_login(3, "a.it", "login anna\t").is_none());
+        assert!(parse_login(3, "", "login a\tb").is_none());
+        assert!(matches!(parse_login(1, "a.it", "login-field 10 20 200 30"), Some(WebEvent::LoginField { rect: [10., 20., 200., 30.], .. })));
     }
 
     #[test]

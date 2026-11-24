@@ -56,6 +56,8 @@ pub struct Settings {
     pub hidden_extension_buttons: Vec<String>,
     /// Sail offers to keep the passwords typed in pages, in the keychain.
     pub save_passwords: bool,
+    /// Sites where Sail never offers to keep a password.
+    pub never_save_passwords: Vec<String>,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             archive_after_hours: None,
             hidden_extension_buttons: Vec::new(),
             save_passwords: true,
+            never_save_passwords: Vec::new(),
         }
     }
 }

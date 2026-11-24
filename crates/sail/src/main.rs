@@ -15,6 +15,7 @@ mod menus;
 mod motion;
 mod overlay;
 mod palette;
+mod passwords;
 mod paths;
 mod peek;
 mod services;

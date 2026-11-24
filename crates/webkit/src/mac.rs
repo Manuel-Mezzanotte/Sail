@@ -42,7 +42,7 @@ use objc2_web_kit::{
 use sail_core::TabId;
 use sail_core::sites::Permission;
 
-use crate::{PermissionRequest, Sink, WebEvent, dialogs, parse_media, parse_message, scripts};
+use crate::{PermissionRequest, Sink, WebEvent, dialogs, parse_login, parse_media, parse_message, scripts};
 use sail_core::MediaState;
 
 /// The view's properties Sail shows; any change is reported as
@@ -483,6 +483,13 @@ define_class!(
                     MediaState::combine(frames.values().map(|(main, media)| (*main, media)))
                 };
                 self.send(WebEvent::Media(self.ivars().tab, page));
+            } else if text.starts_with("login") {
+                // The site, as WebKit knows it, never as the page says.
+                let info = unsafe { message.frameInfo() };
+                let host = unsafe { info.securityOrigin().host() }.to_string();
+                if let Some(event) = parse_login(self.ivars().tab, &host, &text) {
+                    self.send(event);
+                }
             } else if let Some(event) = parse_message(self.ivars().tab, &text) {
                 self.send(event);
             }
@@ -1350,6 +1357,20 @@ impl WebView {
         unsafe { self.view.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
     }
 
+    /// Fills the page's login form with a name and password Sail kept.
+    pub fn fill_login(&self, user: &str, password: &str) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let _ = mtm;
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&scripts::fill_login(user, password)),
+                None,
+                &self.world,
+                None,
+            )
+        };
+    }
+
     /// WebKit's inspector for the page.
     pub fn show_inspector(&self) {
         let inspector: *mut AnyObject = unsafe { msg_send![&*self.view, _inspector] };
@@ -1548,6 +1569,14 @@ fn add_user_scripts(
             world,
         );
         content.addUserScript(&store);
+        let logins = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(scripts::LOGINS),
+            WKUserScriptInjectionTime::AtDocumentEnd,
+            true,
+            world,
+        );
+        content.addUserScript(&logins);
         if scriptlets {
             let youtube = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                 WKUserScript::alloc(mtm),

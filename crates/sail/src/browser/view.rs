@@ -97,6 +97,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_set_space_icon))
             .on_action(cx.listener(Self::on_toggle_space_profile))
             .on_action(cx.listener(Self::on_split_with_tab))
+            .on_action(cx.listener(Self::on_fill_login))
             .on_action(cx.listener(Self::on_end_split))
             .on_action(cx.listener(Self::on_show_archive))
             .on_action(cx.listener(Self::on_reopen_closed_window))

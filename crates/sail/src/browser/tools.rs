@@ -199,6 +199,71 @@ impl Browser {
 }
 
 impl Browser {
+    /// A login form was sent: Sail offers to keep the password, unless it
+    /// already has it, the window is private, or the user said never.
+    pub(super) fn offer_to_keep(&mut self, host: String, user: String, password: String, cx: &mut Context<Self>) {
+        let settings = cx.global::<crate::settings::Settings>();
+        if !settings.save_passwords || self.is_private() || settings.never_save_passwords.contains(&host) {
+            return;
+        }
+        if crate::passwords::password(&host, &user).as_deref() == Some(password.as_str()) {
+            return;
+        }
+        let Some(window) = sail_webkit::dialogs::host_window(self.host) else { return };
+        let title = format!("Salvare la password per {host}?");
+        let message = if user.is_empty() {
+            "Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.".to_string()
+        } else {
+            format!("Per «{user}». Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.")
+        };
+        let app = cx.to_async();
+        sail_webkit::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
+            match chosen {
+                Some(0) => {
+                    crate::passwords::save(&host, &user, &password);
+                }
+                Some(2) => app.update(|cx| {
+                    crate::settings::update(cx, |settings| settings.never_save_passwords.push(host));
+                }),
+                _ => {}
+            }
+        });
+    }
+
+    /// A login field took the keyboard: the names kept for the site, in a
+    /// menu below it.
+    pub(super) fn offer_logins(&mut self, tab: TabId, host: String, rect: [f64; 4], window: &mut Window, cx: &mut Context<Self>) {
+        if self.active != Some(tab) {
+            return;
+        }
+        let accounts = crate::passwords::accounts(&host);
+        if accounts.is_empty() {
+            return;
+        }
+        let Some(page) = self.content.get() else { return };
+        let position = gpui::point(
+            page.origin.x + gpui::px(rect[0] as f32),
+            page.origin.y + gpui::px((rect[1] + rect[3]) as f32 + 4.),
+        );
+        let mut menu = gpui_component::native_menu::NativeMenu::new();
+        for user in accounts {
+            let label = if user.is_empty() { "Riempi la password".to_string() } else { format!("Riempi con {user}") };
+            menu = menu.menu(label, Box::new(super::FillLogin(tab, host.clone(), user)));
+        }
+        window.focus(&self.focus, cx);
+        menu.show(position, window, cx);
+    }
+
+    pub(super) fn on_fill_login(&mut self, action: &super::FillLogin, window: &mut Window, cx: &mut Context<Self>) {
+        let super::FillLogin(tab, host, user) = action;
+        let Some(password) = crate::passwords::password(host, user) else { return };
+        if let Some(web) = self.tab(*tab).and_then(|tab| tab.web.clone()) {
+            web.fill_login(user, &password);
+            web.focus();
+        }
+        let _ = (window, cx);
+    }
+
     /// The window's title is the page's, for Mission Control and the
     /// Window menu; the page is offered to the other devices (Handoff).
     pub(super) fn follow_page_in_view(&mut self, window: &mut Window) {

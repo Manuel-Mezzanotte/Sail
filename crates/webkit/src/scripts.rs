@@ -170,6 +170,71 @@ pub(crate) const TWITCH_ADS: &str = concat!(
     "\n}\n"
 );
 
+/// Logins, in Sail's world of the page itself: when a form with a
+/// password is sent, `login <user>\t<password>` goes to Sail, which offers
+/// to keep it; when a login field takes the keyboard, `login-field <x> <y>
+/// <width> <height>` (in the page's points) lets Sail offer what it kept.
+/// `__sailFill(user, password)` fills the form.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const LOGINS: &str = r#"
+(() => {
+    if (window.__sailLogins || window.top !== window) return;
+    window.__sailLogins = true;
+    const post = text => window.webkit.messageHandlers.sail.postMessage(text);
+    const passwordOf = form => form && form.querySelector('input[type=password]');
+    const userOf = form => {
+        if (!form) return null;
+        const fields = [...form.querySelectorAll('input')].filter(input =>
+            ['text', 'email', 'tel', ''].includes(input.type) && input.offsetParent !== null);
+        return fields.find(input => /user|mail|login|account|name/i.test(input.name + input.id + input.autocomplete)) || fields[0] || null;
+    };
+    let lastSent = '';
+    const sent = form => {
+        const password = passwordOf(form);
+        if (!password || !password.value) return;
+        const user = userOf(form);
+        const text = (user ? user.value : '') + '\t' + password.value;
+        if (text === lastSent) return;
+        lastSent = text;
+        post('login ' + text);
+    };
+    document.addEventListener('submit', event => sent(event.target), true);
+    document.addEventListener('click', event => {
+        const button = event.target.closest && event.target.closest('button, input[type=submit]');
+        if (button && button.form) sent(button.form);
+    }, true);
+    document.addEventListener('focusin', event => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || !passwordOf(input.form || document)) return;
+        if (input.type !== 'password' && input !== userOf(input.form)) return;
+        const rect = input.getBoundingClientRect();
+        post('login-field ' + [rect.left, rect.top, rect.width, rect.height].map(Math.round).join(' '));
+    }, true);
+    window.__sailFill = (user, password) => {
+        const field = document.activeElement;
+        const form = (field && field.form) || document.querySelector('form input[type=password]')?.form;
+        const passwordField = passwordOf(form || document);
+        const userField = userOf(form);
+        const set = (input, value) => {
+            if (!input) return;
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        set(userField, user);
+        set(passwordField, password);
+        lastSent = user + '\t' + password;
+    };
+})();
+"#;
+
+/// Fills the login form with what Sail kept.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn fill_login(user: &str, password: &str) -> String {
+    format!("window.__sailFill && window.__sailFill({}, {}); true", js_string(user), js_string(password))
+}
+
 /// On the Chrome Web Store, a button to install the extension shown in
 /// Sail; it posts `install <id>` to Sail. The store is a single page that
 /// changes address by itself, so the button follows the address.

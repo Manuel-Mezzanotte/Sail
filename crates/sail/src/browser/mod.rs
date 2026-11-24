@@ -161,6 +161,11 @@ pub struct SetSpaceIcon(pub SpaceId, pub Option<String>);
 #[action(namespace = sail, no_json)]
 pub struct ToggleSpaceProfile(pub SpaceId);
 
+/// Fills a login form with a name and password from the keychain.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct FillLogin(pub TabId, pub String, pub String);
+
 /// Shows this tab beside the one in view.
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -1740,6 +1745,8 @@ impl Browser {
             }
             WebEvent::Peek(url) => self.open_peek(url, window, cx),
             WebEvent::InstallExtension(id) => crate::extensions::install_from_store(&id, cx),
+            WebEvent::LoginSent { host, user, password, .. } => self.offer_to_keep(host, user, password.0, cx),
+            WebEvent::LoginField { tab, host, rect } => self.offer_logins(tab, host, rect, window, cx),
             WebEvent::OpenTab { url, background } => {
                 if background {
                     self.open_tab_behind(url, cx);
