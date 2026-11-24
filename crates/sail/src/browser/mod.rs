@@ -541,8 +541,9 @@ pub struct Browser {
     pub split: Option<TabId>,
     /// A link opened over the page, to glance at (⌥-click).
     pub peek: Option<Overlay>,
-    /// Whether adblock was on when the rules were last applied.
-    adblock_on: bool,
+    /// Whether adblock, and the annoyances' lists, were on when the rules
+    /// were last applied.
+    adblock_on: (bool, bool),
     /// The downloads panel at the bottom of the sidebar is open.
     pub downloads_open: bool,
     /// The tab whose video plays docked at the bottom of the sidebar.
@@ -617,9 +618,10 @@ impl Browser {
             }),
             cx.observe_global_in::<Settings>(window, |this, _, cx| {
                 // Only a change of adblock touches the pages' rules.
-                let adblock = cx.global::<Settings>().adblock;
-                if adblock != this.adblock_on {
-                    this.adblock_on = adblock;
+                let settings = cx.global::<Settings>();
+                let blocking = (settings.adblock, settings.block_annoyances);
+                if blocking != this.adblock_on {
+                    this.adblock_on = blocking;
                     this.apply_rules(cx);
                 }
                 cx.notify();
@@ -668,7 +670,7 @@ impl Browser {
                 .then(|| format!("private:{}", sail_webkit::new_profile_id())),
             split: None,
             peek: None,
-            adblock_on: cx.global::<Settings>().adblock,
+            adblock_on: (cx.global::<Settings>().adblock, cx.global::<Settings>().block_annoyances),
             downloads_open: false,
             docked: None,
             dock_press: None,
@@ -1008,7 +1010,7 @@ impl Browser {
         }
         let profile = self.profile_for(tab, cx);
         let blocking = blocks_ads(cx, &tab.url);
-        let rules = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
+        let rules = if blocking { adblock_lists(cx) } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
         let sink: sail_webkit::Sink = Rc::new(move |event| {
@@ -1170,7 +1172,7 @@ impl Browser {
         tab.loading = true;
         tab.opener = Some(opener);
         let blocking = blocks_ads(cx, &tab.url);
-        web.set_blocking(&if blocking { cx.global::<Adblock>().lists() } else { Vec::new() }, blocking);
+        web.set_blocking(&if blocking { adblock_lists(cx) } else { Vec::new() }, blocking);
         tab.blocking = Some(blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         tab.web = Some(web);
@@ -1486,7 +1488,7 @@ impl Browser {
     /// New blocking rules, or a change of where ads are blocked: every open
     /// page gets the rules its site should have, from its next request on.
     fn apply_rules(&mut self, cx: &mut Context<Self>) {
-        let lists = cx.global::<Adblock>().lists();
+        let lists = adblock_lists(cx);
         for tab in &mut self.tabs {
             let Some(web) = &tab.web else { continue };
             let blocking = blocks_ads(cx, &tab.url);
@@ -1503,7 +1505,7 @@ impl Browser {
         if tab.blocking == Some(blocking) {
             return;
         }
-        let lists = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
+        let lists = if blocking { adblock_lists(cx) } else { Vec::new() };
         web.set_blocking(&lists, blocking);
         if let Some(tab) = self.tab_mut(id) {
             tab.blocking = Some(blocking);
@@ -2787,6 +2789,11 @@ fn blocks_ads(cx: &App, url: &str) -> bool {
 /// An icon for an item of a macOS menu, from Sail's icons.
 fn menu_icon(path: &'static str) -> gpui_component::Icon {
     gpui_component::Icon::empty().path(path)
+}
+
+/// The blocking rules every page gets, with the annoyances' when chosen.
+fn adblock_lists(cx: &App) -> Vec<sail_webkit::RuleList> {
+    cx.global::<Adblock>().lists_for(cx.global::<Settings>().block_annoyances)
 }
 
 /// A page of an extension, which needs the extension's own view.

@@ -13,6 +13,9 @@ pub struct FilterSource {
     /// A short name, used for the cached file and WebKit's identifiers.
     pub name: &'static str,
     pub url: &'static str,
+    /// Cookie banners and other annoyances, not ads: blocked only when
+    /// the user wants it.
+    pub annoyance: bool,
 }
 
 /// Ads, trackers, and the Italian sites EasyList does not cover.
@@ -20,14 +23,27 @@ pub const FILTER_SOURCES: &[FilterSource] = &[
     FilterSource {
         name: "easylist",
         url: "https://easylist.to/easylist/easylist.txt",
+        annoyance: false,
     },
     FilterSource {
         name: "easyprivacy",
         url: "https://easylist.to/easylist/easyprivacy.txt",
+        annoyance: false,
     },
     FilterSource {
         name: "easylist-italy",
         url: "https://easylist-downloads.adblockplus.org/easylistitaly.txt",
+        annoyance: false,
+    },
+    FilterSource {
+        name: "easylist-cookie",
+        url: "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+        annoyance: true,
+    },
+    FilterSource {
+        name: "fanboy-annoyance",
+        url: "https://easylist.to/easylist/fanboy-annoyance.txt",
+        annoyance: true,
     },
 ];
 

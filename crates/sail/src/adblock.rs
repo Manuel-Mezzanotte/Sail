@@ -29,9 +29,11 @@ pub struct Adblock {
 impl Global for Adblock {}
 
 impl Adblock {
-    pub fn lists(&self) -> Vec<RuleList> {
+    /// The rules for a page; the annoyances' only when they are wanted.
+    pub fn lists_for(&self, annoyances: bool) -> Vec<RuleList> {
         FILTER_SOURCES
             .iter()
+            .filter(|source| annoyances || !source.annoyance)
             .filter_map(|source| self.by_source.get(source.name))
             .flatten()
             .cloned()
