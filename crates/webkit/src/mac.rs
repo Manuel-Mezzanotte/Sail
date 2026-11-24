@@ -1357,6 +1357,64 @@ impl WebView {
         unsafe { self.view.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
     }
 
+    /// The page's article for the simplified reading: its title, author
+    /// and HTML, or `None` when the page has no article.
+    pub fn reader(&self, done: impl FnOnce(Option<(String, String, String)>) + 'static) {
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+            let Some(done) = done.borrow_mut().take() else { return };
+            // SAFETY: WebKit passes the result alive, or null.
+            let json = unsafe { result.as_ref() }
+                .and_then(|result| result.downcast_ref::<NSString>())
+                .map(|text| text.to_string());
+            let article = json.and_then(|json| {
+                let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+                let field = |name: &str| value.get(name).and_then(|field| field.as_str()).unwrap_or_default().to_string();
+                Some((field("title"), field("byline"), field("content")))
+            });
+            done(article);
+        });
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&scripts::reader()),
+                None,
+                &self.world,
+                Some(&handler),
+            )
+        };
+    }
+
+    /// Shows an article to read, in Sail's reading style; `base` is the
+    /// page it came from, for its pictures.
+    pub fn show_article(&self, title: &str, byline: &str, content: &str, base: &str) {
+        let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let html = format!(
+            "<!doctype html><html lang=it><meta charset=utf-8><meta name=viewport content='width=device-width'>\
+             <meta name=color-scheme content='light dark'><title>{title}</title><style>\
+             body{{margin:0;background:#f7f3ea;color:#222;font:20px/1.65 'New York',Georgia,serif}}\
+             @media(prefers-color-scheme:dark){{body{{background:#14161c;color:#dcdfe6}}a{{color:#8fb4ff}}}}\
+             main{{max-width:680px;margin:0 auto;padding:56px 28px 96px}}h1{{font:700 34px/1.2 -apple-system,sans-serif;margin:0 0 10px}}\
+             .byline{{font:14px -apple-system,sans-serif;opacity:.6;margin-bottom:36px}}img,video,figure{{max-width:100%;height:auto}}\
+             pre{{overflow:auto;font-size:14px}}</style><main><h1>{title}</h1><div class=byline>{byline}</div>{content}</main></html>",
+            title = escape(title),
+            byline = escape(byline),
+        );
+        let base = unsafe { NSURL::URLWithString(&NSString::from_str(base)) };
+        unsafe { self.view.loadHTMLString_baseURL(&NSString::from_str(&html), base.as_deref()) };
+    }
+
+    /// Gives the page its site's Boost: style and script of the user's.
+    pub fn apply_boost(&self, css: &str, script: &str) {
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&scripts::boost(css, script)),
+                None,
+                &WKContentWorld::pageWorld(MainThreadMarker::from(&*self.view)),
+                None,
+            )
+        };
+    }
+
     /// Fills the page's login form with a name and password Sail kept.
     pub fn fill_login(&self, user: &str, password: &str) {
         let Some(mtm) = MainThreadMarker::new() else { return };

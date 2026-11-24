@@ -170,6 +170,31 @@ pub(crate) const TWITCH_ADS: &str = concat!(
     "\n}\n"
 );
 
+/// The article of the page, through Mozilla's Readability (Apache 2.0,
+/// see `third_party/README.md`): JSON with its title, author and HTML, or
+/// `null` when the page has none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn reader() -> String {
+    format!(
+        "(() => {{ {} \n const article = new Readability(document.cloneNode(true)).parse(); \
+         return article ? JSON.stringify({{ title: article.title || document.title, byline: article.byline || '', content: article.content }}) : null; }})()",
+        include_str!("third_party/readability.js")
+    )
+}
+
+/// A site's Boost: its own style, and its own script, once per page.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn boost(css: &str, script: &str) -> String {
+    format!(
+        "(() => {{ if (window.__sailBoost) return true; window.__sailBoost = true; \
+         const style = document.createElement('style'); style.id = 'sail-boost'; style.textContent = {}; \
+         (document.head || document.documentElement).appendChild(style); \
+         try {{ (new Function({}))(); }} catch (error) {{ console.error('Boost', error); }} return true; }})()",
+        js_string(css),
+        js_string(script)
+    )
+}
+
 /// Logins, in Sail's world of the page itself: when a form with a
 /// password is sent, `login <user>\t<password>` goes to Sail, which offers
 /// to keep it; when a login field takes the keyboard, `login-field <x> <y>

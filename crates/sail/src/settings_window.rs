@@ -299,7 +299,47 @@ impl SettingsView {
             .into_any_element()
         };
 
+        let themes = [("dark", "Scuro"), ("light", "Chiaro"), ("system", "Come il sistema")].map(|(id, label)| {
+            chip(
+                SharedString::from(format!("theme-{id}")),
+                label,
+                settings.theme == id,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.theme = id.to_string());
+                    settings::apply_theme(cx);
+                }),
+            )
+        });
         vec![
+            group(
+                "Aspetto",
+                vec![row(
+                    "Tema",
+                    Some("I colori di Sail; le pagine seguono i loro."),
+                    div().flex().flex_wrap().gap(px(6.)).children(themes).into_any_element(),
+                    false,
+                )],
+            ),
+            group(
+                "Importa",
+                vec![row(
+                    "Da un altro browser",
+                    Some("Da Chrome la cronologia e i link della barra dei preferiti; da Arc le schede salvate, nella cronologia."),
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(button("import-chrome", "Da Chrome", true, false, cx.listener(|this, _, _, cx| {
+                            let said = crate::import::from_chrome(cx);
+                            this.say(said, cx);
+                        })))
+                        .child(button("import-arc", "Da Arc", true, false, cx.listener(|this, _, _, cx| {
+                            let said = crate::import::from_arc(cx);
+                            this.say(said, cx);
+                        })))
+                        .into_any_element(),
+                    false,
+                )],
+            ),
             group(
                 "Ricerca",
                 vec![row(

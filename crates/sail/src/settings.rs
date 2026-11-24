@@ -58,6 +58,8 @@ pub struct Settings {
     pub save_passwords: bool,
     /// Sites where Sail never offers to keep a password.
     pub never_save_passwords: Vec<String>,
+    /// `dark`, `light`, or `system` to follow macOS.
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             hidden_extension_buttons: Vec::new(),
             save_passwords: true,
             never_save_passwords: Vec::new(),
+            theme: "dark".into(),
         }
     }
 }
@@ -107,8 +110,21 @@ pub fn resolve(cx: &App, text: &str) -> Option<String> {
 
 impl Global for Settings {}
 
+/// gpui-component's own theme (fields, menus) follows Sail's.
+pub fn apply_theme(cx: &mut App) {
+    let mode = if crate::style::is_light() { gpui_component::ThemeMode::Light } else { gpui_component::ThemeMode::Dark };
+    gpui_component::Theme::change(mode, None, cx);
+    cx.refresh_windows();
+}
+
 /// What WebKit's side needs to know of the settings.
 fn apply(settings: &Settings) {
+    let light = match settings.theme.as_str() {
+        "light" => true,
+        "system" => !sail_webkit::system::prefers_dark(),
+        _ => false,
+    };
+    crate::style::set_light(light);
     sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
     sail_webkit::set_ask_where(settings.ask_download_location);
 }

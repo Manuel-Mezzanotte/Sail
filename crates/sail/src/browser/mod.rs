@@ -8,6 +8,7 @@
 //! back through a channel this view reads.
 
 mod arc;
+mod interface;
 mod tools;
 mod view;
 
@@ -90,7 +91,11 @@ actions!(
         ViewSource,
         ReopenClosedWindow,
         EndSplit,
-        ShowArchive
+        ShowArchive,
+        ReaderMode,
+        TranslatePage,
+        EditBoost,
+        AddToDock
     ]
 );
 
@@ -311,6 +316,8 @@ pub struct Tab {
     pub muted: bool,
     /// The color the site gives itself, as red, green, blue, alpha.
     pub theme: Option<[f32; 4]>,
+    /// The address the site's Boost was last given to.
+    boosted: String,
     /// WebKit's history and scroll position, kept while the tab sleeps.
     saved_state: Option<Vec<u8>>,
     last_active: Instant,
@@ -341,6 +348,7 @@ impl Tab {
             microphone: false,
             muted: false,
             theme: None,
+            boosted: String::new(),
             saved_state: None,
             last_active: Instant::now(),
             recorded: String::new(),
@@ -1705,6 +1713,7 @@ impl Browser {
                     web.set_site_zoom(sites::zoom_for(cx, &url));
                 }
                 self.follow_site_rules(id, cx);
+                self.apply_boost(id);
                 let favorite = self.tab(id).and_then(|tab| tab.favorite);
                 if let Some(favorite) = favorite
                     && !url.is_empty()
@@ -2260,6 +2269,11 @@ impl Browser {
             menu = menu.menu_with_check("Picture in picture", media.pip, Box::new(TogglePictureInPicture));
         }
         menu.separator()
+            .menu_with_icon("Lettura semplificata", menu_icon("icons/book-open.svg"), Box::new(ReaderMode))
+            .menu_with_icon("Traduci in italiano", menu_icon("icons/languages.svg"), Box::new(TranslatePage))
+            .menu_with_icon("Boost per questo sito…", menu_icon("icons/paintbrush.svg"), Box::new(EditBoost))
+            .menu_with_icon("Aggiungi al Dock come app", menu_icon("icons/app-window.svg"), Box::new(AddToDock))
+            .separator()
             .menu_with_icon("Copia indirizzo", menu_icon("icons/copy.svg"), Box::new(CopyTabAddress(id)))
             .menu_with_icon("Cancella cookie e dati del sito", menu_icon("icons/cookie.svg"), Box::new(ClearSiteData(site)))
             .separator()

@@ -66,6 +66,29 @@ pub(crate) fn icon_button(
                 .active(|button| button.bg(style::veil(0.13)))
                 .on_click(on_click)
         })
+        .when_some(tip_for(id), |button, text| button.tooltip(tip(text)))
+}
+
+/// What a button of Sail does, and its keys, by its id.
+fn tip_for(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "back" => "Indietro   ⌘[",
+        "forward" => "Avanti   ⌘]",
+        "reload" => "Ricarica   ⌘R",
+        "stop" => "Interrompi   ⌘.",
+        "new-space" => "Nuovo spazio   ⇧⌘N",
+        "dock-play" => "Riproduci o metti in pausa",
+        "dock-pop-out" => "Picture in picture",
+        "dock-return" => "Torna alla scheda",
+        "dock-close" => "Chiudi il video",
+        _ => return None,
+    })
+}
+
+/// A tooltip with `text`, as gpui-component draws them.
+pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text: SharedString = text.into();
+    move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
 /// An address as Sail shows it: without `https://` and `www.`, and

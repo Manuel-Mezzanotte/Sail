@@ -11,7 +11,7 @@ use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, DuplicateTab, Find, FindNext, FindPrevious, FocusAddress,
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
     Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
-    EndSplit, ShowArchive, ShowInspector, StopLoading, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
+    AddToDock, EditBoost, EndSplit, ReaderMode, ShowArchive, ShowInspector, StopLoading, TranslatePage, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
     TogglePictureInPicture, ToggleSidebar, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -72,6 +72,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-shift-r", ReloadFromOrigin, None),
+        KeyBinding::new("cmd-alt-r", ReaderMode, None),
         KeyBinding::new("cmd-alt-shift-t", ReopenClosedWindow, None),
         KeyBinding::new("cmd-.", StopLoading, None),
         KeyBinding::new("cmd-shift-m", ToggleMute, None),
@@ -160,6 +161,11 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Cronologia", ShowHistory),
             MenuItem::action("Schede archiviate", ShowArchive),
             MenuItem::action("Esci dalla vista affiancata", EndSplit),
+            MenuItem::separator(),
+            MenuItem::action("Lettura semplificata", ReaderMode),
+            MenuItem::action("Traduci in italiano", TranslatePage),
+            MenuItem::action("Boost per questo sito…", EditBoost),
+            MenuItem::action("Aggiungi al Dock come app", AddToDock),
             MenuItem::separator(),
             MenuItem::action("Dimensioni reali", ZoomReset),
             MenuItem::action("Ingrandisci", ZoomIn),

@@ -10,6 +10,7 @@ mod debug;
 mod downloads;
 mod extensions;
 mod find;
+mod import;
 mod library;
 mod menus;
 mod motion;
@@ -57,8 +58,8 @@ fn main() {
     });
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         settings::init(cx);
+        settings::apply_theme(cx);
         sites::init(cx);
         extensions::init(cx);
         menus::init(cx);

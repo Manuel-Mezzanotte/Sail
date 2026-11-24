@@ -23,3 +23,12 @@ scripts/update-twitch.sh
 ```
 
 Poi rileggi la differenza con `git diff` prima di fare il commit.
+
+## readability.js
+
+[Readability](https://github.com/mozilla/readability) di Mozilla, la libreria della
+lettura semplificata di Firefox, con licenza Apache 2.0 (`readability-LICENSE.md`). Sail la
+usa per «Lettura semplificata» (vedi `reader` in `scripts.rs`): prende l'articolo della
+pagina e lo mostra con lo stile di lettura di Sail.
+
+- Commit: `ab4027a8b37669745016869a37a504727992b2ba` del ramo `main`, 24 novembre 2026

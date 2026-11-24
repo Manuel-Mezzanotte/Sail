@@ -24,7 +24,7 @@ use crate::services::Favicons;
 use crate::settings::{self, SIDEBAR_MAX, SIDEBAR_MIN, Settings};
 use crate::style;
 use crate::motion;
-use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon, sized_icon};
+use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon, sized_icon, tip};
 
 /// Favorites per row.
 const FAVORITE_COLUMNS: usize = 3;
@@ -98,6 +98,10 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_toggle_space_profile))
             .on_action(cx.listener(Self::on_split_with_tab))
             .on_action(cx.listener(Self::on_fill_login))
+            .on_action(cx.listener(Self::on_reader_mode))
+            .on_action(cx.listener(Self::on_translate_page))
+            .on_action(cx.listener(Self::on_edit_boost))
+            .on_action(cx.listener(Self::on_add_to_dock))
             .on_action(cx.listener(Self::on_end_split))
             .on_action(cx.listener(Self::on_show_archive))
             .on_action(cx.listener(Self::on_reopen_closed_window))
@@ -342,6 +346,7 @@ impl Browser {
             .active(|button| button.bg(style::veil(0.14)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)))
+            .tooltip(tip(if hidden { "Mostra la barra laterale   ⌘S" } else { "Nascondi la barra laterale   ⌘S" }))
             .child(sized_icon(
                 if hidden { "icons/panel-left-open.svg" } else { "icons/panel-left-close.svg" },
                 style::muted(),
@@ -516,6 +521,8 @@ impl Browser {
         let video = media.playing || media.watching || media.pip;
         let site = tab.is_some_and(|tab| sail_core::sites::site_of(&tab.url).is_some());
         let loading = tab.filter(|tab| tab.loading).map(|tab| (tab.id, tab.progress.max(0.08) as f32));
+        // The color the site gives itself tints the field, as in Safari.
+        let site_color = tab.and_then(|tab| tab.theme).map(|[r, g, b, _]| gpui::Rgba { r, g, b, a: 0.28 });
         let bounds = self.address_bounds.clone();
         div()
             .id("address")
@@ -529,6 +536,7 @@ impl Browser {
             .px(px(10.))
             .rounded(px(9.))
             .bg(style::veil(0.07))
+            .when_some(site_color, |bar, color| bar.bg(color))
             .hover(|bar| bar.bg(style::veil(0.10)))
             .cursor_pointer()
             .text_size(px(13.))
@@ -596,6 +604,7 @@ impl Browser {
             .when(video, |bar| {
                 bar.child(
                     address_button("address-pip", "icons/picture-in-picture-2.svg", media.pip)
+                        .tooltip(tip("Picture in picture   ⇧⌘P"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.on_toggle_pip(&TogglePictureInPicture, window, cx);
@@ -607,6 +616,7 @@ impl Browser {
             .when(site, |bar| {
                 bar.child(
                     address_button("site-settings", "icons/sliders-horizontal.svg", false)
+                        .tooltip(tip("Impostazioni del sito"))
                         .mr(px(-5.))
                         .on_mouse_down(
                             MouseButton::Left,

@@ -41,6 +41,29 @@ impl History {
         Ok(Self { connection })
     }
 
+    /// Pages brought from another browser: their visits and last visit,
+    /// added to what Sail knows of them.
+    pub fn import(&self, pages: &[(String, String, i64, i64)]) -> rusqlite::Result<usize> {
+        let mut added = 0;
+        let transaction = self.connection.unchecked_transaction()?;
+        for (url, title, visits, last_visit) in pages {
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                continue;
+            }
+            transaction.execute(
+                "INSERT INTO pages (url, title, visits, last_visit) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (url) DO UPDATE SET
+                     visits = visits + excluded.visits,
+                     last_visit = max(last_visit, excluded.last_visit),
+                     title = CASE WHEN title = '' THEN excluded.title ELSE title END",
+                params![url, title, visits.max(&1), last_visit],
+            )?;
+            added += 1;
+        }
+        transaction.commit()?;
+        Ok(added)
+    }
+
     /// Counts a visit. Only web pages are kept.
     pub fn record(&self, url: &str, title: &str, now: i64) -> rusqlite::Result<()> {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -287,6 +310,21 @@ mod tests {
         history.record("https://mail.google.com/", "Gmail", 13).unwrap();
         let top: Vec<String> = history.most_visited(5).unwrap().into_iter().map(|page| page.url).collect();
         assert_eq!(top, ["https://www.youtube.com/watch?v=1", "https://mail.google.com/"]);
+    }
+
+    #[test]
+    fn pages_from_another_browser_join_the_history() {
+        let history = History::in_memory().unwrap();
+        history.record("https://a.it/", "A", 5).unwrap();
+        let pages = vec![
+            ("https://a.it/".to_string(), "A di Chrome".to_string(), 4, 9),
+            ("https://b.it/".to_string(), "B".to_string(), 2, 7),
+            ("chrome://settings/".to_string(), "".to_string(), 1, 1),
+        ];
+        assert_eq!(history.import(&pages).unwrap(), 2);
+        let a = history.get("https://a.it/").unwrap().unwrap();
+        assert_eq!((a.title.as_str(), a.visits, a.last_visit), ("A", 5, 9));
+        assert_eq!(history.count().unwrap(), 2);
     }
 
     #[test]

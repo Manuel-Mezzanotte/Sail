@@ -45,25 +45,49 @@ pub fn tinted(base: u32, tint: Rgba, share: f32) -> Rgba {
 /// The row with the traffic lights.
 pub const TOP_ROW: f32 = 44.;
 
+thread_local! {
+    /// The light theme is on.
+    static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Switches Sail's colors between the dark theme and the light one.
+pub fn set_light(light: bool) {
+    LIGHT.with(|cell| cell.set(light));
+}
+
+pub fn is_light() -> bool {
+    LIGHT.with(std::cell::Cell::get)
+}
+
 pub fn color(hex: u32) -> Rgba {
+    if is_light() {
+        // The light theme's own shades for the window's surfaces.
+        let light = match hex {
+            DESK_TOP => 0xEEF1F6,
+            DESK_BOTTOM => 0xE2E6EE,
+            PANEL | POPOVER => 0xFFFFFF,
+            other => other,
+        };
+        return rgb(light);
+    }
     rgb(hex)
 }
 
 pub fn text() -> Hsla {
-    hsla(220. / 360., 0.30, 0.93, 1.)
+    if is_light() { hsla(220. / 360., 0.30, 0.13, 1.) } else { hsla(220. / 360., 0.30, 0.93, 1.) }
 }
 
 pub fn muted() -> Hsla {
-    hsla(220. / 360., 0.14, 0.62, 1.)
+    if is_light() { hsla(220. / 360., 0.12, 0.38, 1.) } else { hsla(220. / 360., 0.14, 0.62, 1.) }
 }
 
 pub fn faint() -> Hsla {
-    hsla(220. / 360., 0.14, 0.62, 0.35)
+    if is_light() { hsla(220. / 360., 0.12, 0.38, 0.4) } else { hsla(220. / 360., 0.14, 0.62, 0.35) }
 }
 
 /// A sleeping tab's name: readable, but quieter than the others.
 pub fn faint_text() -> Hsla {
-    hsla(220. / 360., 0.14, 0.62, 0.6)
+    if is_light() { hsla(220. / 360., 0.12, 0.38, 0.65) } else { hsla(220. / 360., 0.14, 0.62, 0.6) }
 }
 
 pub fn danger() -> Hsla {
@@ -74,7 +98,8 @@ pub fn accent() -> Hsla {
     hsla(212. / 360., 0.95, 0.68, 1.)
 }
 
-/// A light veil over the background: `strength` from 0 to 1.
+/// A veil over the background, light on the dark theme and dark on the
+/// light one: `strength` from 0 to 1.
 pub fn veil(strength: f32) -> Hsla {
-    hsla(0., 0., 1., strength)
+    if is_light() { hsla(220. / 360., 0.3, 0.2, strength * 0.75) } else { hsla(0., 0., 1., strength) }
 }

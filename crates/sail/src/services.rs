@@ -45,6 +45,15 @@ impl HistoryStore {
     }
 
     /// The pages visited last, the latest first.
+    /// Pages from another browser; how many joined.
+    pub fn import(cx: &App, pages: &[(String, String, i64, i64)]) -> usize {
+        cx.global::<Self>()
+            .0
+            .as_ref()
+            .and_then(|history| history.import(pages).ok())
+            .unwrap_or(0)
+    }
+
     pub fn most_visited(cx: &App, limit: usize) -> Vec<Page> {
         cx.global::<Self>()
             .0

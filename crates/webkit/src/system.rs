@@ -210,6 +210,14 @@ pub fn set_handoff(address: Option<&str>) {
     });
 }
 
+/// Whether macOS is in dark mode.
+pub fn prefers_dark() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return true };
+    let app = NSApplication::sharedApplication(mtm);
+    let name = app.effectiveAppearance().name().to_string();
+    name.contains("Dark")
+}
+
 /// Moves a file or folder to the Trash, where the Finder can put it back.
 pub fn move_to_trash(path: &std::path::Path) -> bool {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
