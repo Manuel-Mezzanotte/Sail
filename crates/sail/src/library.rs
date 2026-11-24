@@ -98,6 +98,12 @@ pub fn open_session(addresses: Vec<String>, cx: &mut App) {
 /// app opens: they become tabs of the window in front, which comes forward
 /// with the app. With no window open, a new one holds them.
 pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
+    // Sail's own links ask for something else than a page.
+    let (commands, addresses): (Vec<String>, Vec<String>) =
+        addresses.into_iter().partition(|address| address.starts_with("sail:"));
+    for link in commands.iter().filter_map(|link| sail_core::links::parse(link)) {
+        follow_link(link, cx);
+    }
     if addresses.is_empty() {
         return;
     }
@@ -140,6 +146,33 @@ pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
 /// Whether a browser window is open.
 pub fn has_windows(cx: &App) -> bool {
     !cx.global::<Library>().alive(cx).is_empty()
+}
+
+/// A `sail://` link from Raycast, Alfred or Shortcuts.
+fn follow_link(link: sail_core::links::SailLink, cx: &mut App) {
+    use sail_core::links::SailLink;
+    match link {
+        SailLink::Open(url) => open_addresses(vec![url], cx),
+        SailLink::Search(words) => open_addresses(vec![words], cx),
+        SailLink::Space(_) | SailLink::NewTab if !has_windows(cx) => open_new_window(cx),
+        SailLink::Space(name) => {
+            let Some(browser) = front_browser(cx) else { return };
+            let handle = browser.read(cx).window_handle();
+            let _ = handle.update(cx, |_, window, cx| {
+                browser.update(cx, |browser, cx| browser.show_space_named(&name, window, cx));
+                window.activate_window();
+            });
+        }
+        SailLink::NewTab => {
+            let Some(browser) = front_browser(cx) else { return };
+            let handle = browser.read(cx).window_handle();
+            let _ = handle.update(cx, |_, window, cx| {
+                browser.update(cx, |browser, cx| browser.on_new_tab(&crate::browser::NewTab, window, cx));
+                window.activate_window();
+            });
+        }
+    }
+    cx.activate(true);
 }
 
 /// The browser of the window in front, or of the last one opened.

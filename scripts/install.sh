@@ -30,8 +30,14 @@ replace assets/brand/Sail.icns "$APP/Contents/Resources/Sail.icns"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" assets/Info.plist > "$APP/Contents/Info.plist.new"
 mv -f "$APP/Contents/Info.plist.new" "$APP/Contents/Info.plist"
 
-# A local signature, enough for macOS to run an app built on this Mac.
-codesign --force --sign - "$APP"
+# With «Sail Local» (scripts/make-signing-identity.sh) the signature stays
+# the same from one install to the next, and macOS keeps the permissions
+# given to Sail; without it, a local signature, enough for this Mac.
+if security find-identity -v -p codesigning 2>/dev/null | grep -q '"Sail Local"'; then
+    codesign --force --sign "Sail Local" "$APP"
+else
+    codesign --force --sign - "$APP"
+fi
 
 # Tells Launchpad, Spotlight and the Dock about the app and its icon.
 touch "$APP"

@@ -548,6 +548,8 @@ pub struct Browser {
     pub peek_motion: crate::motion::Motion,
     /// The tab closing goes elsewhere: not among the closed tabs.
     quiet_close: bool,
+    /// What the extensions were last told of this window, as a hash.
+    extensions_print: Cell<u64>,
     /// A private window's own WebKit store, which leaves nothing behind.
     pub private: Option<String>,
     /// The tab shown beside the one in view, split in two.
@@ -678,6 +680,7 @@ impl Browser {
             peeking: false,
             peek_motion: crate::motion::Motion::at(0.),
             quiet_close: false,
+            extensions_print: Cell::new(0),
             private: NEXT_PRIVATE
                 .with(|next| next.replace(false))
                 .then(|| format!("private:{}", sail_webkit::new_profile_id())),
@@ -2571,6 +2574,17 @@ impl Browser {
         let mut tabs: Vec<_> = self.favorites().map(|tab| info(tab, true)).collect();
         for space in &self.spaces {
             tabs.extend(self.space_tabs(space.id).map(|tab| info(tab, false)));
+        }
+        // Drawn often, it changes rarely: the same picture is not sent again.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for tab in &tabs {
+            std::hash::Hash::hash(&(tab.id, tab.url, tab.title, tab.loading, tab.pinned, tab.audible), &mut hasher);
+            std::hash::Hash::hash(&tab.web.map(|web| web as *const WebView as usize), &mut hasher);
+        }
+        std::hash::Hash::hash(&(self.active, window.is_window_active()), &mut hasher);
+        let print = std::hash::Hasher::finish(&hasher);
+        if self.extensions_print.replace(print) == print {
+            return;
         }
         let events = self.events.clone();
         sail_webkit::extensions::sync_window(sail_webkit::extensions::WindowInfo {

@@ -135,6 +135,14 @@ impl Browser {
 impl Browser {
     // MARK: Spaces
 
+    /// `sail://space?name=…`: the space with that name, if there is one.
+    pub fn show_space_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = name.to_lowercase();
+        if let Some(index) = self.spaces.iter().position(|space| space.name.to_lowercase() == wanted) {
+            self.switch_space(index, window, cx);
+        }
+    }
+
     pub(super) fn on_set_space_color(&mut self, action: &SetSpaceColor, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(space) = self.spaces.iter_mut().find(|space| space.id == action.0) {
             space.color = action.1.clone();

@@ -9,6 +9,7 @@ pub mod downloads;
 pub mod extensions;
 pub mod history;
 pub mod import;
+pub mod links;
 pub mod navigation;
 pub mod order;
 pub mod rects;
