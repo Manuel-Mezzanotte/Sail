@@ -98,6 +98,10 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_toggle_space_profile))
             .on_action(cx.listener(Self::on_split_with_tab))
             .on_action(cx.listener(Self::on_fill_login))
+            .on_action(cx.listener(Self::on_move_tab_to_folder))
+            .on_action(cx.listener(Self::on_new_folder_with_tab))
+            .on_action(cx.listener(Self::on_rename_folder))
+            .on_action(cx.listener(Self::on_delete_folder))
             .on_action(cx.listener(Self::on_reader_mode))
             .on_action(cx.listener(Self::on_translate_page))
             .on_action(cx.listener(Self::on_edit_boost))
@@ -381,7 +385,7 @@ impl Browser {
                     .children(self.render_favorites(cx))
                     .child(self.render_space_header(cx))
                     .child(self.render_new_tab_row(cx))
-                    .children(self.render_tabs(cx))
+                    .children(self.render_space_tabs(cx))
                     // A space shown, or the tabs back from the downloads,
                     // come in from the left.
                     .with_animation(
@@ -812,15 +816,7 @@ impl Browser {
             .child("Nuova scheda")
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let space = self.current_space().id;
-        let tabs: Vec<&Tab> = self.space_tabs(space).collect();
-        tabs.into_iter()
-            .map(|tab| self.render_tab(tab, cx).into_any_element())
-            .collect()
-    }
-
-    fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
         let id: TabId = tab.id;
         let active = self.active == Some(id);
         let group = SharedString::from(format!("tab-{id}"));
@@ -843,6 +839,7 @@ impl Browser {
         div()
             .id(("tab", id as usize))
             .group(group.clone())
+            .when(tab.folder.is_some(), |row| row.ml(px(16.)))
             .mt(px(2.))
             .h(px(34.))
             .flex_none()

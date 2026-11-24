@@ -339,6 +339,7 @@ pub fn save_all(cx: &mut App) {
         .favorites
         .iter()
         .map(|favorite| SavedTab {
+            folder: None,
             url: favorite.url.clone(),
             title: favorite.title.clone(),
             state: browsers

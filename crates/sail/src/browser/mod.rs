@@ -8,6 +8,7 @@
 //! back through a channel this view reads.
 
 mod arc;
+mod folders;
 mod interface;
 mod tools;
 mod view;
@@ -166,6 +167,25 @@ pub struct SetSpaceIcon(pub SpaceId, pub Option<String>);
 #[action(namespace = sail, no_json)]
 pub struct ToggleSpaceProfile(pub SpaceId);
 
+/// Puts a tab in a folder of its space, or out of the folders with `None`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct MoveTabToFolder(pub TabId, pub Option<u64>);
+
+/// A new folder in the tab's space, with the tab in it.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct NewFolderWithTab(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct RenameFolder(pub u64);
+
+/// Takes a folder away; its tabs stay in the space.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct DeleteFolder(pub u64);
+
 /// Fills a login form with a name and password from the keychain.
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -241,6 +261,8 @@ pub enum DropTarget {
     Space(SpaceId),
     /// Among the favorites, at the end.
     Favorites,
+    /// Into a folder of the space.
+    Folder(u64),
 }
 
 /// What the command bar is opened for.
@@ -318,6 +340,8 @@ pub struct Tab {
     pub theme: Option<[f32; 4]>,
     /// The address the site's Boost was last given to.
     boosted: String,
+    /// The folder of its space it is in.
+    pub folder: Option<u64>,
     /// WebKit's history and scroll position, kept while the tab sleeps.
     saved_state: Option<Vec<u8>>,
     last_active: Instant,
@@ -349,6 +373,7 @@ impl Tab {
             muted: false,
             theme: None,
             boosted: String::new(),
+            folder: None,
             saved_state: None,
             last_active: Instant::now(),
             recorded: String::new(),
@@ -409,6 +434,7 @@ impl Tab {
             url: self.url.clone(),
             title: self.title.clone(),
             state,
+            folder: None,
         }
     }
 }
@@ -424,11 +450,21 @@ pub struct Space {
     pub icon: Option<String>,
     /// A WebKit profile of its own: cookies and logins apart.
     pub profile: Option<String>,
+    /// Its folders of tabs, in order.
+    pub folders: Vec<Folder>,
+}
+
+/// A folder of tabs in a space, open or closed in the sidebar.
+#[derive(Clone)]
+pub struct Folder {
+    pub id: u64,
+    pub name: String,
+    pub open: bool,
 }
 
 impl Space {
     fn named(id: SpaceId, name: String) -> Self {
-        Self { id, name, selected: None, color: None, icon: None, profile: None }
+        Self { id, name, selected: None, color: None, icon: None, profile: None, folders: Vec::new() }
     }
 }
 
@@ -755,6 +791,11 @@ impl Browser {
                 }
             }
             "peek" => self.open_peek(argument.clone(), window, cx),
+            "folder" => {
+                if let Some(id) = self.active {
+                    self.on_new_folder_with_tab(&NewFolderWithTab(id), window, cx);
+                }
+            }
             "private" => open_private_window(cx),
             "color" => {
                 let space = self.current_space().id;
@@ -860,9 +901,19 @@ impl Browser {
             .and_then(|index| favorite_tabs.get(index).copied());
         for (index, saved_space) in saved.spaces.iter().enumerate() {
             let space = self.next_id();
+            let folders: Vec<Folder> = saved_space
+                .folders
+                .iter()
+                .map(|folder| Folder { id: self.next_id(), name: folder.name.clone(), open: folder.open })
+                .collect();
             let mut tabs = Vec::new();
             for saved in &saved_space.tabs {
-                tabs.push(self.add_saved(saved, Place::Space(space)));
+                let id = self.add_saved(saved, Place::Space(space));
+                let folder = saved.folder.and_then(|index| folders.get(index)).map(|folder| folder.id);
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.folder = folder;
+                }
+                tabs.push(id);
             }
             let space_selected = saved_space.selected.and_then(|index| tabs.get(index).copied());
             self.spaces.push(Space {
@@ -870,6 +921,7 @@ impl Browser {
                 color: saved_space.color.clone(),
                 icon: saved_space.icon.clone(),
                 profile: saved_space.profile.clone(),
+                folders,
                 ..Space::named(space, saved_space.name.clone())
             });
             if index == saved.current_space && selected.is_none() {
@@ -979,7 +1031,18 @@ impl Browser {
                         selected: space
                             .selected
                             .and_then(|selected| tabs.iter().position(|tab| tab.id == selected)),
-                        tabs: tabs.iter().map(|tab| tab.saved()).collect(),
+                        tabs: tabs
+                            .iter()
+                            .map(|tab| SavedTab {
+                                folder: tab.folder.and_then(|id| space.folders.iter().position(|folder| folder.id == id)),
+                                ..tab.saved()
+                            })
+                            .collect(),
+                        folders: space
+                            .folders
+                            .iter()
+                            .map(|folder| sail_core::session::SavedFolder { name: folder.name.clone(), open: folder.open })
+                            .collect(),
                         color: space.color.clone(),
                         icon: space.icon.clone(),
                         profile: space.profile.clone(),
@@ -1603,10 +1666,19 @@ impl Browser {
     }
 
     pub fn start_rename(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(space) = self.spaces.iter().find(|space| space.id == id) else {
-            return;
-        };
-        let name = space.name.clone();
+        let name = self
+            .spaces
+            .iter()
+            .find(|space| space.id == id)
+            .map(|space| space.name.clone())
+            .or_else(|| {
+                self.spaces
+                    .iter()
+                    .flat_map(|space| space.folders.iter())
+                    .find(|folder| folder.id == id)
+                    .map(|folder| folder.name.clone())
+            });
+        let Some(name) = name else { return };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
         let subscription = cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
             match event {
@@ -1635,10 +1707,12 @@ impl Browser {
             return;
         }
         self.renaming = None;
-        if !name.is_empty()
-            && let Some(space) = self.spaces.iter_mut().find(|space| space.id == id)
-        {
-            space.name = name;
+        if !name.is_empty() {
+            if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
+                space.name = name;
+            } else if let Some(folder) = self.spaces.iter_mut().flat_map(|space| space.folders.iter_mut()).find(|folder| folder.id == id) {
+                folder.name = name;
+            }
         }
         window.focus(&self.focus, cx);
         self.changed(cx);
@@ -2164,6 +2238,13 @@ impl Browser {
                 None => return,
             },
             DropTarget::Space(space) => self.move_into_space(id, space, None, cx),
+            DropTarget::Folder(folder) => {
+                let space = self.spaces.iter().find(|space| space.folders.iter().any(|other| other.id == folder)).map(|space| space.id);
+                if let Some(space) = space {
+                    self.move_into_space(id, space, None, cx);
+                    self.put_in_folder(id, Some(folder), cx);
+                }
+            }
         }
         self.follow_active(window, cx);
         self.changed(cx);
@@ -2179,6 +2260,9 @@ impl Browser {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else { return };
         let mut tab = self.tabs.remove(index);
         let favorite = if tab.place == Place::Favorite { tab.favorite.take() } else { None };
+        if tab.place != Place::Space(space) {
+            tab.folder = None;
+        }
         tab.place = Place::Space(space);
         for other in &mut self.spaces {
             if other.id != space && other.selected == Some(id) {
@@ -2383,6 +2467,20 @@ impl Browser {
                 spaces = spaces.menu(name, Box::new(MoveTabToSpace(id, space)));
             }
             menu = menu.submenu("Sposta in", spaces);
+        }
+        if let Some(Place::Space(space)) = self.tab(id).map(|tab| tab.place)
+            && let Some(space) = self.spaces.iter().find(|other| other.id == space)
+        {
+            let current = self.tab(id).and_then(|tab| tab.folder);
+            let mut folders = NativeMenu::new().menu("Nuova cartella con questa scheda", Box::new(NewFolderWithTab(id)));
+            if !space.folders.is_empty() {
+                folders = folders.separator();
+                for folder in &space.folders {
+                    folders = folders.menu_with_check(folder.name.clone(), current == Some(folder.id), Box::new(MoveTabToFolder(id, Some(folder.id))));
+                }
+                folders = folders.separator().menu_with_disabled("Fuori dalle cartelle", current.is_none(), Box::new(MoveTabToFolder(id, None)));
+            }
+            menu = menu.submenu("Cartella", folders);
         }
         menu.menu(
             if favorite { "Togli dai preferiti" } else { "Aggiungi ai preferiti" },

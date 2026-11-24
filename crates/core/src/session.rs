@@ -56,6 +56,18 @@ pub struct SavedSpace {
     /// A WebKit profile of its own (cookies, logins), a UUID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The folders of the space, in order; tabs say which they are in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<SavedFolder>,
+}
+
+/// A folder of tabs, in a space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedFolder {
+    pub name: String,
+    /// Its tabs show in the sidebar.
+    #[serde(default)]
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +78,9 @@ pub struct SavedTab {
     /// WebKit's back and forward history and scroll position, encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// The folder of its space it is in, by position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<usize>,
 }
 
 impl SavedWindow {
@@ -158,6 +173,7 @@ mod tests {
 
     fn tab(url: &str) -> SavedTab {
         SavedTab {
+            folder: None,
             url: url.into(),
             title: String::new(),
             state: None,
