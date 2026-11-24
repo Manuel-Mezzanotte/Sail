@@ -1,13 +1,16 @@
 //! How a browser window looks: the sidebar and the page panel.
 
+use std::sync::Arc;
+
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px,
 };
 use gpui_component::input::Input;
 use sail_core::TabId;
+use sail_webkit::extensions::Action;
 
 use super::{
     Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward, NewSpace,
@@ -24,8 +27,12 @@ use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon};
 /// Favorites per row.
 const FAVORITE_COLUMNS: usize = 3;
 
+/// Where the traffic lights end, from the window's left edge.
+const TRAFFIC_LIGHTS: f32 = 76.;
+
 impl Render for Browser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_extensions(window);
         let hidden = cx.global::<Settings>().sidebar_hidden;
         let width = self.sidebar_width_now(cx);
         let root = div()
@@ -79,6 +86,7 @@ impl Render for Browser {
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                this.refresh_cursor(cx);
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 if this.resizing.is_some() && pressed {
                     let x = f32::from(event.position.x).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
@@ -119,8 +127,8 @@ impl Render for Browser {
 }
 
 impl Browser {
-    /// With the sidebar hidden: the traffic lights, the page's buttons, its
-    /// address and the button that brings the sidebar back.
+    /// With the sidebar hidden: the traffic lights, the button that brings
+    /// the sidebar back, the page's buttons and its address.
     fn render_compact_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("compact-bar")
@@ -128,9 +136,9 @@ impl Browser {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(84.))
+            .pl(px(TRAFFIC_LIGHTS))
             .pr(px(style::GAP + 2.))
-            .gap(px(4.))
+            .gap(px(2.))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
                 if event.click_count == 2 {
                     window.zoom_window();
@@ -138,24 +146,116 @@ impl Browser {
                     window.start_window_move();
                 }
             })
-            .child(self.render_top_row(cx))
+            .child(self.render_sidebar_toggle(true, cx))
+            .children(self.render_page_buttons(cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .pl(px(8.))
                     .flex()
                     .justify_center()
                     .child(div().w_full().max_w(px(560.)).child(self.render_address(cx))),
             )
-            .child(icon_button(
-                "show-sidebar",
-                "icons/panel-left.svg",
-                true,
-                cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
-            ))
+            .children(self.render_extensions(false, cx))
+    }
+
+    /// The extensions' buttons, for the page in view: under the address in
+    /// the sidebar (wrapping onto more rows), in a row in the slim bar.
+    fn render_extensions(&self, in_sidebar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let actions = sail_webkit::extensions::actions(self.active);
+        if actions.is_empty() {
+            return None;
+        }
+        let buttons = actions
+            .into_iter()
+            .map(|action| self.render_extension_button(action, in_sidebar, cx));
+        let row = div().id("extensions").flex().items_center().gap(px(2.));
+        Some(
+            if in_sidebar {
+                row.flex_wrap().mx(px(8.)).mt(px(6.)).children(buttons)
+            } else {
+                row.flex_none().pl(px(6.)).children(buttons)
+            }
+            .into_any_element(),
+        )
+    }
+
+    fn render_extension_button(&self, action: Action, in_sidebar: bool, cx: &mut Context<Self>) -> AnyElement {
+        let extension = action.extension.clone();
+        let buttons = self.extension_buttons.clone();
+        let drawn = extension.clone();
+        let icon_element = match &action.icon {
+            Some(png) => img(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
+                .size(px(16.))
+                .into_any_element(),
+            None => icon("icons/puzzle.svg", style::muted()).into_any_element(),
+        };
+        let badge = action.badge.chars().take(4).collect::<String>();
+        div()
+            .id(SharedString::from(format!("extension-{extension}")))
+            .relative()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(action.enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.bg(style::veil(0.07)))
+                    .on_click(cx.listener(move |this, _, _, _| this.click_extension(&extension, in_sidebar)))
+            })
+            .when(!action.enabled, |button| button.opacity(0.45))
+            .child(icon_element)
+            .when(!badge.is_empty(), |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .right(px(0.))
+                        .h(px(12.))
+                        .min_w(px(12.))
+                        .px(px(3.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(style::accent())
+                        .text_size(px(8.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(gpui::white())
+                        .child(badge),
+                )
+            })
+            // Where the button is, for its popup to open under it.
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        buttons.borrow_mut().insert(drawn.clone(), bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    /// Hides the sidebar, or brings it back: the same place in both, right
+    /// after the traffic lights.
+    fn render_sidebar_toggle(&self, hidden: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        icon_button(
+            "toggle-sidebar",
+            if hidden { "icons/panel-left-open.svg" } else { "icons/panel-left-close.svg" },
+            true,
+            cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
+        )
     }
 
     fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let resizing = self.resizing.is_some();
         div()
             .relative()
             .w(px(width))
@@ -165,6 +265,7 @@ impl Browser {
             .flex_none()
             .child(self.render_top_row(cx))
             .child(self.render_address(cx))
+            .children(self.render_extensions(true, cx))
             .child(
                 div()
                     .id("sidebar-scroll")
@@ -186,39 +287,61 @@ impl Browser {
             .child(
                 div()
                     .id("sidebar-edge")
+                    .group("sidebar-edge")
                     .absolute()
                     .top(px(style::TOP_ROW))
                     .bottom_0()
                     .right_0()
-                    .w(px(5.))
+                    .w(px(8.))
+                    .flex()
+                    .justify_end()
                     .cursor_col_resize()
-                    .hover(|edge| edge.bg(style::veil(0.06)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
+                            if event.click_count == 2 {
+                                this.reset_sidebar_width(cx);
+                                return;
+                            }
                             this.resizing = Some(width);
                             cx.notify();
                         }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .my(px(6.))
+                            .rounded_full()
+                            .when(resizing, |line| line.bg(style::accent().opacity(0.7)))
+                            .when(!resizing, |line| {
+                                line.group_hover("sidebar-edge", |line| line.bg(style::veil(0.22)))
+                            }),
                     ),
             )
+            // While the edge is dragged the cursor stays the resizing one,
+            // over the page too.
+            .when(resizing, |sidebar| {
+                sidebar.child(
+                    canvas(
+                        |_, _, _| {},
+                        |_, _, window, _| window.set_window_cursor_style(CursorStyle::ResizeColumn),
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
     }
 
     fn render_top_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = self.active_tab();
-        let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
-        let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
-        let opened = tab.is_some_and(Tab::opened);
-        let zoom = self.active_zoom();
-        let zoomed = opened && (zoom - 1.0).abs() > 0.001;
         div()
             .id("top-row")
             .h(px(style::TOP_ROW))
             .flex_none()
             .flex()
             .items_center()
-            .justify_end()
             .gap(px(2.))
+            .pl(px(TRAFFIC_LIGHTS))
             .pr(px(8.))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
                 if event.click_count == 2 {
@@ -227,47 +350,40 @@ impl Browser {
                     window.start_window_move();
                 }
             })
-            // The page's zoom, when it is not 100%: a click resets it.
-            .when(zoomed, |row| {
-                row.child(
-                    div()
-                        .id("zoom")
-                        .h(px(22.))
-                        .px(px(7.))
-                        .mr(px(2.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .bg(style::veil(0.07))
-                        .text_size(px(11.))
-                        .text_color(style::muted())
-                        .cursor_pointer()
-                        .hover(|pill| pill.bg(style::veil(0.11)).text_color(style::text()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_zoom_reset(&ZoomReset, window, cx);
-                        }))
-                        .child(sail_core::sites::zoom_label(zoom)),
-                )
-            })
-            .child(icon_button(
+            .child(self.render_sidebar_toggle(false, cx))
+            .child(div().flex_1())
+            .children(self.render_page_buttons(cx))
+    }
+
+    /// Back, forward and reload, for the page shown.
+    fn render_page_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+        let tab = self.active_tab();
+        let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
+        let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
+        let opened = tab.is_some_and(Tab::opened);
+        [
+            icon_button(
                 "back",
                 "icons/arrow-left.svg",
                 can_go_back,
                 cx.listener(|this, _, window, cx| this.on_go_back(&GoBack, window, cx)),
-            ))
-            .child(icon_button(
+            )
+            .into_any_element(),
+            icon_button(
                 "forward",
                 "icons/arrow-right.svg",
                 can_go_forward,
                 cx.listener(|this, _, window, cx| this.on_go_forward(&GoForward, window, cx)),
-            ))
-            .child(icon_button(
+            )
+            .into_any_element(),
+            icon_button(
                 "reload",
                 "icons/rotate-cw.svg",
                 opened,
                 cx.listener(|this, _, window, cx| this.on_reload(&Reload, window, cx)),
-            ))
+            )
+            .into_any_element(),
+        ]
     }
 
     /// The page's address; a click opens the command bar to change it.
@@ -279,6 +395,8 @@ impl Browser {
             None => "Cerca o scrivi un indirizzo".into(),
         };
         let secure = url.as_deref().is_some_and(|url| url.starts_with("https://"));
+        let zoom = self.active_zoom();
+        let zoomed = tab.is_some() && (zoom - 1.0).abs() > 0.001;
         div()
             .id("address")
             .mx(px(10.))
@@ -305,6 +423,31 @@ impl Browser {
                     .text_ellipsis()
                     .child(shown),
             )
+            // The page's zoom, when it is not 100%: a click resets it.
+            .when(zoomed, |bar| {
+                bar.child(
+                    div()
+                        .id("zoom")
+                        .flex_none()
+                        .h(px(20.))
+                        .px(px(6.))
+                        .mr(px(-4.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(5.))
+                        .bg(style::veil(0.08))
+                        .text_size(px(11.))
+                        .text_color(style::muted())
+                        .cursor_pointer()
+                        .hover(|pill| pill.bg(style::veil(0.14)).text_color(style::text()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.on_zoom_reset(&ZoomReset, window, cx);
+                        }))
+                        .child(sail_core::sites::zoom_label(zoom)),
+                )
+            })
     }
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -585,6 +728,7 @@ impl Browser {
                     .invisible()
                     .group_hover(group, |close| close.visible())
                     .when(active, |close| close.visible())
+                    .cursor_pointer()
                     .hover(|close| close.bg(style::veil(0.10)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
@@ -762,6 +906,7 @@ impl Browser {
                         .rounded(px(6.))
                         .invisible()
                         .group_hover(group, |button| button.visible())
+                        .cursor_pointer()
                         .hover(|button| button.bg(style::veil(0.10)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {

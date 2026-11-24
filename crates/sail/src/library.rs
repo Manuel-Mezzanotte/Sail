@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use gpui::{App, BorrowAppContext, Entity, Global, WeakEntity, actions};
+use gpui::{App, BorrowAppContext, Context, Entity, Global, WeakEntity, actions};
 use sail_core::session::{SavedTab, SavedWindow, Session};
 
 use crate::browser::{self, Browser};
@@ -137,6 +137,18 @@ pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
 /// Whether a browser window is open.
 pub fn has_windows(cx: &App) -> bool {
     !cx.global::<Library>().alive(cx).is_empty()
+}
+
+/// How many browser windows are open.
+pub fn window_count(cx: &App) -> usize {
+    cx.global::<Library>().alive(cx).len()
+}
+
+/// Runs `act` on the browser of every open window.
+pub fn for_each_browser(cx: &mut App, act: impl Fn(&mut Browser, &mut Context<Browser>)) {
+    for browser in cx.global::<Library>().alive(cx) {
+        browser.update(cx, |browser, cx| act(browser, cx));
+    }
 }
 
 /// A new window with one empty space and the shared favorites.

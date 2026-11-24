@@ -73,10 +73,10 @@ Le versioni si aggiornano solo di proposito, e con i test.
 | Percorso | Contenuto |
 |---|---|
 | `crates/core` | il modello senza interfaccia e senza WebKit, tutto con test: `address.rs` (indirizzo o ricerca), `pip.rs` (quando un video va in PiP da solo), `lib.rs` (quando una scheda dorme), `session.rs`, `history.rs` (SQLite), `adblock.rs` (conversione delle liste), `downloads.rs` (nomi liberi e misure in italiano); `examples/convert.rs` misura la conversione di una lista vera |
-| `crates/webkit` | tutto ciò che tocca WebKit: `mac.rs` (la `WKWebView` di ogni scheda e il suo delegato), `scripts.rs` (il JavaScript che Sail mette nelle pagine), `rules.rs` (regole di blocco), `downloads.rs` (`WKDownload`), `lib.rs` (gli eventi `WebEvent` e la lettura dei messaggi delle pagine) |
+| `crates/webkit` | tutto ciò che tocca WebKit: `mac.rs` (la `WKWebView` di ogni scheda e il suo delegato), `scripts.rs` (il JavaScript che Sail mette nelle pagine), `rules.rs` (regole di blocco), `downloads.rs` (`WKDownload`), `extensions/` (le estensioni: `mod.rs` controller, pulsanti, finestrelle e permessi; `tabs.rs` le schede e le finestre come le vedono le estensioni), `third_party/` (lo script di Twitch, con la sua licenza), `lib.rs` (gli eventi `WebEvent` e la lettura dei messaggi delle pagine) |
 | `crates/sail` | l'app: `main.rs`, `library.rs` (preferiti in comune e sessione di tutte le finestre), `browser/mod.rs` (stato e logica di una finestra), `browser/view.rs` (disegno della barra laterale e del pannello), `adblock.rs`, `services.rs` (cronologia e icone condivise), `downloads.rs`, `settings.rs`, `menus.rs` (menu e scorciatoie), `paths.rs`, `style.rs` (colori e misure) |
 | `assets/` | `Info.plist` dell'app, `brand/sail-icon.svg` (l'icona) e `brand/Sail.icns` |
-| `scripts/` | `install.sh` (crea `/Applications/Sail.app`), `render-icon.swift` (disegna l'icona dall'SVG), `window-shot.sh` (foto della sola finestra di Sail) |
+| `scripts/` | `install.sh` (crea `/Applications/Sail.app`), `render-icon.swift` (disegna l'icona dall'SVG), `window-shot.sh` (foto della sola finestra di Sail), `update-twitch.sh` (prende l'ultima versione dello script di Twitch) |
 
 ### Come sta una pagina dentro la finestra
 
@@ -170,8 +170,14 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
 
   Dove atterra lo decide `core::order::landing`, che ha i test. Se si sposta la scheda in vista, la barra laterale la segue nel suo spazio.
 - **«Sposta in»** nel menu del clic destro della scheda, con gli altri spazi.
-- **La larghezza della barra laterale** si trascina dal bordo destro, fra 200 e 420 punti. Durante il trascinamento vive solo nel browser (`resizing`) e si scrive in `settings.json` al rilascio: le finestre osservano le impostazioni, e riscriverle a ogni movimento sarebbe inutile.
-- **⌘S nasconde la barra laterale.** Al suo posto una barra sottile in alto con i pallini, le frecce, l'indirizzo e il pulsante per riaprirla. Un video agganciato va nel PiP di sistema, e con la barra nascosta i video non si agganciano.
+- **La larghezza della barra laterale** si trascina dal bordo destro, fra 220 e 420 punti.
+  - Il bordo da prendere è largo 8 punti, dentro la barra laterale: passandoci sopra compare una linea sottile, durante il trascinamento la linea diventa del colore d'accento e il cursore resta quello del ridimensionamento anche sopra la pagina (`set_window_cursor_style` in un `canvas`).
+  - Un doppio clic sul bordo torna alla larghezza di partenza, 248 punti (`reset_sidebar_width`).
+  - Durante il trascinamento la larghezza vive solo nel browser (`resizing`) e si scrive in `settings.json` al rilascio: le finestre osservano le impostazioni, e riscriverle a ogni movimento sarebbe inutile.
+- **Il pulsante della barra laterale** sta subito dopo i pallini della finestra, nello stesso punto con la barra aperta e con la barra nascosta (`render_sidebar_toggle`): chiude la barra (icona `panel-left-close`) o la riapre (`panel-left-open`). Le frecce e «Ricarica» stanno a destra nella riga in alto.
+- **⌘S, o quel pulsante, nasconde la barra laterale.** Al suo posto una barra sottile in alto: i pallini, il pulsante per riaprirla, le frecce, l'indirizzo al centro e i pulsanti delle estensioni a destra. Un video agganciato va nel PiP di sistema, e con la barra nascosta i video non si agganciano.
+- **Lo zoom della pagina**, quando non è al 100%, sta dentro il campo dell'indirizzo, a destra, come in Safari: un clic lo azzera.
+- **Il cursore a manina** su tutto ciò che si clicca. GPUI rimette il cursore solo quando cambia quello che ha scelto lui, mentre le pagine di WebKit lo cambiano da sole, a volte in ritardo: tornando dalla pagina su un pulsante restava la freccia della pagina. Ora a ogni movimento del mouse fuori dalle pagine Sail ricostruisce i rettangoli del cursore della finestra (`webkit::refresh_cursor`, `invalidateCursorRectsForView`), e lo rifà 150 ms dopo l'ultimo movimento, quando l'ultimo cambio della pagina è arrivato. I pulsanti spenti (indietro senza pagina precedente, per esempio) tengono apposta la freccia.
 - **⌘Y, la cronologia:** la barra comandi in modalità cronologia (`PaletteMode::History`). A campo vuoto mostra le ultime pagine, scrivendo quelle che corrispondono, con «quanto tempo fa» (`history::ago`). Una pagina scelta si apre in una scheda nuova.
 
 ### Memoria, YouTube, frame incorporati, estensioni
@@ -185,15 +191,21 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
   - nasconde gli spazi pubblicitari.
 
   Segue l'adblock del sito (`WebView::set_blocking`), dal documento successivo. YouTube cambia spesso: va riguardato quando smette di funzionare.
+- **Le pubblicità di Twitch:** sono cucite dentro il flusso video, quindi le liste non le fermano. Sail mette nelle pagine di twitch.tv, nel mondo della pagina e in ogni frame (anche il lettore incorporato in altri siti), lo script «vaft» di TwitchAdSolutions, con licenza MIT (`webkit/src/third_party/`, `scripts::TWITCH_ADS`). Mentre passa una pubblicità, prende il video da un flusso di riserva senza pubblicità, per qualche secondo a qualità più bassa. Segue l'adblock del sito come quello di YouTube. Twitch cambia spesso: `scripts/update-twitch.sh` prende l'ultima versione, poi si rilegge la differenza e si aggiorna il `README.md` di `third_party`.
 - **I video nei frame incorporati:** lo script di Sail ora gira in ogni frame, e ognuno riferisce i suoi video con un suo identificativo (`media <frame> …`). Il delegato li somma (`MediaState::combine`) e ricorda il frame che riproduce il video guardato.
   - Il PiP prova prima nella pagina, poi in quel frame.
   - Un video in un frame non si aggancia nella barra laterale (`MediaState::framed`), perché l'isolamento del video lavora sulla pagina: va nel PiP di sistema.
   - Le icone vengono solo dalla pagina.
-- **Le estensioni** (WebKit, macOS 15.4 e successivi, `webkit/src/extensions.rs`):
-  - un solo `WKWebExtensionController` per l'app, attaccato alla configurazione di ogni pagina;
-  - ogni cartella in `extensions/`, con il suo `manifest.json`, si carica all'avvio e riceve i permessi e gli indirizzi che chiede, come in Chrome all'installazione.
-  - Dalle impostazioni, sezione «Estensioni», si installano dal Chrome Web Store incollando il link della pagina. Sail scarica il `.crx` con `curl`, ne toglie l'intestazione (`core::extensions::crx_zip_offset`, con i test) e lo scompatta con `ditto` in `extensions/<id>`. «Rimuovi» la toglie dalle pagine e manda la cartella nel Cestino.
-  - **Mancano i pulsanti delle estensioni e le loro finestrelle:** funzionano quelle che lavorano da sole nelle pagine, con script di contenuto e lavoro in sottofondo. Servirà il delegato `WKWebExtensionControllerDelegate`, per mostrare le finestrelle e dare alle estensioni le schede e le finestre di Sail.
+- **Le estensioni** (WebKit, macOS 15.4 e successivi, `webkit/src/extensions/`):
+  - un solo `WKWebExtensionController` per l'app, attaccato alla configurazione di ogni pagina, con il suo delegato (`ControllerDelegate`);
+  - ogni cartella in `extensions/`, con il suo `manifest.json`, si carica all'avvio e riceve i permessi e gli indirizzi che chiede, come in Chrome all'installazione;
+  - le pagine di un'estensione hanno un indirizzo fisso, `webkit-extension://<nome della cartella>/` (`core::extensions::page_host`, con i test): WebKit ne sceglierebbe uno nuovo a ogni avvio, e una scheda rimasta sulle opzioni non si riaprirebbe.
+  - Dalle impostazioni, sezione «Estensioni», si installano dal Chrome Web Store incollando il link della pagina. Sail scarica il `.crx` con `curl`, ne toglie l'intestazione (`core::extensions::crx_zip_offset`, con i test) e lo scompatta con `ditto` in `extensions/<id>`. «Opzioni» apre la pagina delle impostazioni dell'estensione in una scheda; «Rimuovi» la toglie dalle pagine e manda la cartella nel Cestino.
+  - **I pulsanti:** sotto l'indirizzo nella barra laterale (su più righe se servono), a destra nella barra sottile. Icona e numerino vengono da WebKit (`WKWebExtensionAction`, icona convertita in PNG e tenuta finché l'estensione non la cambia); un pulsante spento è più chiaro. Quando un'estensione cambia il pulsante, WebKit lo dice al delegato e le finestre si ridisegnano, una volta per una raffica di cambi.
+  - **Le finestrelle:** un clic sul pulsante chiama `performActionForTab`; se l'estensione ha una finestrella, WebKit la prepara e la passa al delegato, che la mostra come `NSPopover` scuro: a destra del pulsante nella barra laterale, sotto nella barra sottile. Si chiude cliccando fuori; un clic sul pulsante con la finestrella aperta la chiude, e non la riapre (300 ms).
+  - **Schede e finestre:** le estensioni vedono quelle di Sail (`extensions/tabs.rs`). Ogni finestra, quando si ridisegna e quando passa davanti o dietro, dice cosa contiene (`sync_window`): le differenze diventano le notifiche di WebKit (`tabs.onCreated`, `onActivated`, `onUpdated`, `onMoved`, `onRemoved`, `windows.onFocusChanged`). Quello che un'estensione chiede (mostrare, chiudere o caricare una scheda, aprirne una, aprire o chiudere una finestra) torna alla finestra come `WebEvent::Extension` e la finestra lo fa dopo, fuori dalla chiamata di WebKit. Le schede aperte da un'estensione «dietro» si caricano subito, come in Chrome. Una scheda su una pagina dell'estensione ha una vista fatta con la configurazione dell'estensione (`WebView::extension_page`): passare da una pagina web a una dell'estensione rifà la vista.
+  - **I permessi chiesti dopo** (`permissions.request`, e l'accesso agli indirizzi delle schede): Sail li chiede all'utente con un foglio sulla finestra davanti, uno alla volta, e prima di chiedere guarda cosa è già stato concesso o rifiutato, così lo stesso sito non viene chiesto due volte. Per i siti ci sono tre risposte: «Consenti» (tutto il sito, non solo quelle pagine), «Consenti su tutti i siti» e «Non consentire» (vale fino alla chiusura di Sail). Quello che si concede resta nella cartella dell'estensione, in `.sail-granted`, e torna agli avvii successivi.
+  - **Da sapere:** come in Safari, un'estensione con il solo permesso `tabs` vede indirizzo e titolo delle schede solo sui siti a cui ha accesso.
 
 ### Le impostazioni di Sail
 
@@ -384,9 +396,11 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
 4. **Schede e barra laterale:** trascinare le schede, «Sposta in», la barra laterale larga a piacere e nascondibile, la cronologia con ⌘Y.
 5. **Oltre:** il sonno con la memoria che scarseggia, le pubblicità di YouTube, i video nei frame incorporati, le estensioni.
 
+Il 24 novembre, su richiesta dell'autore: il pulsante della barra laterale, il bordo per allargarla più facile da prendere, il cursore a manina sempre, le pubblicità di Twitch e le estensioni complete (pulsanti, finestrelle, schede e finestre, permessi chiesti dopo, pagine delle opzioni).
+
 ### Come è stato verificato
 
-- **58 test** (50 in `core`, 5 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **62 test** (52 in `core`, 7 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -415,6 +429,14 @@ Poi, su richiesta dell'autore, il lavoro per farne un browser completo, a tappe:
     - un'estensione di prova scritta per l'occasione, uno script di contenuto che cambia il titolo delle pagine locali, si carica dalla cartella e cambia davvero il titolo;
     - la sezione «Estensioni» la elenca;
   - della tappa 4 solo la barra sottile al posto della barra laterale nascosta, fotografata all'avvio: l'app di prova era su un'altra scrivania mentre l'autore usava un'app a tutto schermo, e lì macOS tiene spenti i menu e GPUI non ridisegna;
+  - il 24 novembre, nell'app di prova, con un'estensione scritta per l'occasione (pulsante con finestrella, numerino con il numero di schede, pagina delle opzioni):
+    - il pulsante compare sotto l'indirizzo appena l'estensione è caricata, con l'icona e il numerino giusti (2 schede);
+    - la finestrella si apre a destra del pulsante, con il contenuto dell'estensione: `windows.getAll` vede 1 finestra e 2 schede;
+    - dalla finestrella, `tabs.create` apre una scheda in Sail, e il numerino passa da 1 a 2;
+    - il foglio dei permessi dell'estensione, con la risposta scritta in `.sail-granted` (nella prima versione, a due risposte: la coda e le tre risposte sono venute dopo e non sono state provate dal vivo);
+    - la pagina delle opzioni in una scheda, anche dopo un riavvio, quando la scheda si sveglia prima che l'estensione sia caricata;
+    - il pulsante della barra laterale e la barra sottile con il pulsante al posto giusto;
+    - lo script di Twitch controllato con `node --check` (non provato su una diretta, che avrebbe l'audio);
   - la tappa 3 nell'app di prova: la finestra delle impostazioni e le sue tre sezioni; DuckDuckGo, «Mai» e il video nella barra laterale spento, scritti in `settings.json`; la cronologia cancellata dopo la conferma, con l'avviso e il conteggio a zero;
   - la tappa 2, con tastiera e mouse veri nell'app di prova:
     - la barra comandi sopra la pagina viva, scurita; ⌘L con l'indirizzo selezionato, ⌘T vuota con le altre schede;
@@ -452,7 +474,13 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - un accesso in finestrella vero, come «Accedi con Google» su un sito terzo;
 - della tappa 5: YouTube senza pubblicità (con l'audio!), il PiP di un video in un frame incorporato, un'estensione vera dal Chrome Web Store (per esempio uBlock Origin Lite);
 - della tappa 4, tutto con il mouse: trascinare una scheda su un'altra, su un preferito, sul pallino di uno spazio; «Sposta in»; allargare la barra laterale dal bordo; ⌘S avanti e indietro; ⌘Y;
-- della tappa 3: l'adblock spento su un sito dal clic destro sulla scheda, «Rendi predefinito» nell'app installata, la cancellazione dei dati dei siti (fa uscire da tutti gli accessi).
+- della tappa 3: l'adblock spento su un sito dal clic destro sulla scheda, «Rendi predefinito» nell'app installata, la cancellazione dei dati dei siti (fa uscire da tutti gli accessi);
+- del 24 novembre:
+  - il cursore: dalla pagina a un pulsante della barra laterale deve diventare subito la manina, anche muovendosi in fretta e fermandosi sopra;
+  - il bordo della barra laterale: la linea passandoci sopra, il trascinamento, il doppio clic che torna a 248 punti;
+  - una diretta di Twitch con le pubblicità (con l'audio!);
+  - estensioni vere dal Chrome Web Store con una finestrella: uBlock Origin Lite, Bitwarden, Dark Reader; il foglio dei permessi con le tre risposte;
+  - le finestrelle nella barra sottile, sotto il pulsante.
 
 ### Punti deboli noti
 
@@ -464,14 +492,74 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 - **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
 - **I permessi di macOS si richiedono a ogni installazione:** Sail è firmata in locale («ad hoc»), e macOS lega fotocamera, microfono e posizione a quella firma, che cambia a ogni compilazione. Per non sentirsi richiedere dopo ogni `install.sh` serve una firma stabile: un certificato proprio o l'account sviluppatore.
+- **Finestre coperte:** macOS non fa disegnare una finestra coperta dalle altre. In una prova sullo sfondo GPUI non ridisegna (i pulsanti nuovi non compaiono) e la pagina resta vuota nella foto: non è un difetto di Sail.
+- **Effetti nel `render`:** a ogni disegno la finestra dice alle estensioni cosa contiene (`sync_extensions`). È economico e sempre giusto, ma una finestra coperta, che non si ridisegna, aggiorna le estensioni solo quando torna visibile o cambia primo piano.
 - **`scripts/window-shot.sh` può sbagliare finestra:** il 23 novembre, con la versione di prova, ha preso una finestrella fuori schermo di 64×64 punti invece di quella di Sail. In quel caso si cerca il numero della finestra con `CGWindowListCopyWindowInfo` e la si fotografa con `screencapture -l <numero>`.
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
-- i pulsanti delle estensioni e le loro finestrelle (`WKWebExtensionControllerDelegate`);
-- un'anteprima della pagina sulle schede addormentate (`takeSnapshot`);
-- passkey: chiedere il permesso ad Apple (serve l'account sviluppatore);
+La lista completa, ordinata per quanto conta, dopo il confronto con Arc, Zen, Safari 26, Orion e Nook (24 novembre). Le fonti sono nella risposta all'autore di quel giorno.
+
+**Da aggiungere, quello che manca e si nota subito:**
+- i link `mailto:`, `tel:` e delle app (`zoommtg:`, `slack:`…), che oggi non fanno niente: vanno passati a macOS (`NSWorkspace.open`);
+- le pagine di errore: senza rete, indirizzo sbagliato, certificato non valido (con «Continua lo stesso»), oggi pagina bianca;
+- l'avanzamento del caricamento (`estimatedProgress`) e «Ricarica» che diventa «Ferma» mentre carica (anche con Esc);
+- il clic con ⌘ o con la rotella su un link: scheda nuova dietro, senza lasciare la pagina;
+- ⌘1…⌘9 per le schede, ⌘⇧R per ricaricare senza cache, «Duplica», «Chiudi le altre schede»;
+- il titolo della finestra uguale a quello della pagina (Mission Control, menu Finestra);
+- il menu del clic destro dentro la pagina rifatto per Sail (`willOpenMenu`): «Apri in una scheda nuova», «Cerca "…" con Google», «Copia indirizzo del link»;
+- silenziare una scheda dal suo altoparlante; il segno di fotocamera e microfono in uso (`cameraCaptureState`, `microphoneCaptureState`), con il pulsante per spegnerli;
+- i download: chiedere dove salvare, mettere in pausa e riprendere (i dati di ripresa di `WKDownload`);
+- «Salva come PDF» (`createPDF`), «Condividi» (`NSSharingServicePicker`), Handoff con l'iPhone (`NSUserActivity`);
+- il menu Sviluppo: ispettore web e sorgente della pagina.
+
+**Barra laterale e schede, nello stile di Arc e Zen:**
+- l'anteprima della scheda al passaggio del mouse (`takeSnapshot`);
+- la barra laterale nascosta che compare avvicinando il mouse al bordo sinistro;
+- le cartelle di schede dentro uno spazio, e l'archivio automatico delle schede ferme da giorni;
+- un colore e un'icona per ogni spazio, e un profilo per spazio (cookie e accessi separati, `WKWebsiteDataStore`);
+- la finestra privata (`WKWebsiteDataStore.nonPersistent`);
+- «Peek»: un link aperto in una finestrella sopra la pagina, da tenere o chiudere;
+- due pagine affiancate (split view);
+- trascinare un link nella barra laterale, una scheda fuori per farne una finestra, o in un'altra finestra;
+- la pagina della scheda nuova con i siti più visitati; «Riapri finestra chiusa».
+
+**Estensioni, il seguito:**
+- le voci delle estensioni nel clic destro (`menuItemsForTab`) e le loro scorciatoie da tastiera (`commands`);
+- un pulsante «Installa in Sail» sulle pagine del Chrome Web Store, e l'aggiornamento automatico delle estensioni installate da lì;
+- nelle impostazioni, per ogni estensione: l'accesso ai siti (tutti, chiedi, mai), i permessi concessi da togliere, i pulsanti da tenere nascosti in un menu;
+- da sapere: niente «native messaging», quindi 1Password non si sblocca con l'app; Bitwarden funziona da solo.
+
+**Privacy e sicurezza:**
+- nell'adblock le liste dei banner dei cookie e dei fastidi (EasyList Cookie, Fanboy Annoyances), e un'opzione per i siti che le rompono;
+- togliere i parametri di tracciamento dagli indirizzi (`utm_*`, `fbclid`, `gclid`);
+- passare da `http` a `https` da solo quando il sito lo regge;
+- uno script come quello di YouTube per altri siti che aggirano i content blocker.
+
+**Password e accessi:**
+- il riempimento automatico delle password di Safari non esiste nelle `WKWebView` delle altre app: le strade sono un'estensione (Bitwarden) o un salvataggio di Sail nel portachiavi;
+- le passkey vogliono il permesso di Apple per i browser (serve l'account sviluppatore);
+- le notifiche dei siti (Web Push) non arrivano alle `WKWebView` delle altre app: per ora non si fanno.
+
+**Interfaccia e rifiniture:**
+- i suggerimenti al passaggio del mouse sui pulsanti, con il nome e la scorciatoia;
+- piccole animazioni: barra laterale che si apre, barra comandi, finestrelle;
+- il colore del sito nella barra (`themeColor`), un tema chiaro;
+- la lettura semplificata (reader), la traduzione delle pagine (il framework Translation di macOS), un riassunto della pagina sul Mac (Foundation Models di macOS 26);
+- «Boost» come in Arc: CSS e script propri per un sito;
+- le web app: un sito nel Dock come app a parte;
+- il primo avvio: importare preferiti, cronologia e password da Chrome, Safari o Arc, e scegliere Sail come predefinito;
+- l'accessibilità con VoiceOver dei controlli disegnati da GPUI.
+
+**Sistema e distribuzione:**
+- una firma stabile (un certificato proprio), così macOS non richiede fotocamera, microfono e posizione a ogni installazione; poi notarizzazione e aggiornamenti automatici;
+- i link `sail://` per Raycast, Alfred e i comandi rapidi, come fa Nook; le azioni di Comandi Rapidi (App Intents);
 - **Windows** con WebView2, dietro la stessa interfaccia del crate `webkit`.
+
+**Da rifare o cambiare:**
+- il cursore: oggi Sail ricostruisce i rettangoli del cursore a ogni movimento. La correzione giusta è in GPUI, che dovrebbe rimettere il cursore anche quando la sua scelta non cambia: da proporre a monte, poi togliere il giro di Sail;
+- `sync_extensions` nel `render`: meglio una notifica quando le schede cambiano davvero;
+- le prove: un canale di comandi per le prove (attivo solo con `SAIL_DEBUG`), per provare clic e tasti senza prendere lo schermo all'autore.
 
 ### Punti aperti
 

@@ -23,7 +23,7 @@ pub mod system;
 #[cfg(target_os = "macos")]
 pub use downloads::{Download, downloads_dir};
 #[cfg(target_os = "macos")]
-pub use mac::{NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration};
+pub use mac::{NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration, refresh_cursor};
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
 
@@ -78,6 +78,9 @@ pub enum WebEvent {
     CloseRequested(TabId),
     /// The page's process ended: WebKit shows nothing until it reloads.
     Crashed(TabId),
+    /// An extension asks something of the window or of one of its tabs.
+    #[cfg(target_os = "macos")]
+    Extension(extensions::Asked),
 }
 
 /// A page waiting to know whether it may use something. Dropping it

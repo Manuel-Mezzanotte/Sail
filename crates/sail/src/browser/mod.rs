@@ -9,7 +9,7 @@
 
 mod view;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -22,7 +22,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
     Action, AnyWindowHandle, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, Pixels, Point, SharedString, Subscription, TitlebarOptions, Window,
+    Focusable, Pixels, Point, SharedString, Subscription, Task, TitlebarOptions, Window,
     WindowBounds, WindowOptions, actions, point, px, size,
 };
 use gpui_component::Root;
@@ -335,7 +335,7 @@ pub fn open_window(
     states: HashMap<FavoriteId, Vec<u8>>,
     cascade: usize,
     cx: &mut App,
-) {
+) -> Option<AnyWindowHandle> {
     let bounds = match saved.bounds {
         Some([left, top, width, height]) => Bounds {
             origin: point(px(left), px(top)),
@@ -362,8 +362,12 @@ pub fn open_window(
         let browser = cx.new(|cx| Browser::new(saved, addresses, states, window, cx));
         cx.new(|cx| Root::new(browser, window, cx))
     });
-    if let Err(error) = opened {
-        eprintln!("sail: could not open the window: {error}");
+    match opened {
+        Ok(handle) => Some(handle.into()),
+        Err(error) => {
+            eprintln!("sail: could not open the window: {error}");
+            None
+        }
     }
 }
 
@@ -389,6 +393,10 @@ pub struct Browser {
     status: Option<StatusBubble>,
     /// The sidebar's width while its edge is being dragged.
     pub resizing: Option<f32>,
+    /// Puts Sail's cursor back once the mouse rests (see `refresh_cursor`).
+    cursor_refresh: Option<Task<()>>,
+    /// Where each extension's button was drawn, for its popup.
+    pub extension_buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Whether adblock was on when the rules were last applied.
     adblock_on: bool,
     /// The downloads panel at the bottom of the sidebar is open.
@@ -444,7 +452,8 @@ impl Browser {
 
         let subscriptions = vec![
             cx.observe_window_activation(window, |this, window, cx| {
-                this.schedule_in_view(window, cx)
+                this.schedule_in_view(window, cx);
+                this.sync_extensions(window);
             }),
             cx.observe_global_in::<Adblock>(window, |this, _, cx| this.apply_rules(cx)),
             cx.observe_window_visibility(window, |this, visibility, window, cx| {
@@ -477,6 +486,7 @@ impl Browser {
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(browser) = weak.upgrade() {
                 browser.update(cx, |browser, cx| browser.close_overlays(cx));
+                sail_webkit::extensions::window_closed(browser.read(cx).window.window_id().as_u64());
             }
             library::window_closing(&weak, cx);
             true
@@ -496,6 +506,8 @@ impl Browser {
             find_query: String::new(),
             status: StatusBubble::new(host),
             resizing: None,
+            cursor_refresh: None,
+            extension_buttons: Rc::default(),
             adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
             docked: None,
@@ -779,16 +791,20 @@ impl Browser {
         let rules = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
-        let web = Rc::new(WebView::new(
-            id,
-            host,
-            Rc::new(move |event| {
-                let _ = events.unbounded_send(event);
-            }),
-            profile.as_deref(),
-        ));
+        let sink: sail_webkit::Sink = Rc::new(move |event| {
+            let _ = events.unbounded_send(event);
+        });
+        let web = Rc::new(
+            WebView::extension_page(id, host, sink.clone(), &tab.url)
+                .unwrap_or_else(|| WebView::new(id, host, sink, profile.as_deref())),
+        );
         web.set_blocking(&rules, blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
+        // An extension's page opens afresh: its history is not worth the
+        // risk of a state saved before the extension could serve it.
+        if is_extension_page(&tab.url) {
+            tab.saved_state = None;
+        }
         if let Some(state) = tab.saved_state.take() {
             web.restore_interaction_state(&state);
             tab.loading = true;
@@ -1491,6 +1507,11 @@ impl Browser {
                     web.reload();
                 }
             }
+            WebEvent::Extension(asked) => {
+                if let Some(request) = asked.take() {
+                    self.on_extension_request(request, window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1897,6 +1918,24 @@ impl Browser {
         }
     }
 
+    /// Shows Sail's cursor again where the mouse is outside the pages: at
+    /// once, and when the mouse has rested a moment, after a page's late
+    /// change of cursor has arrived.
+    pub fn refresh_cursor(&mut self, cx: &mut Context<Self>) {
+        sail_webkit::refresh_cursor(self.host);
+        self.cursor_refresh = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, _| sail_webkit::refresh_cursor(this.host));
+        }));
+    }
+
+    /// The sidebar's width when nobody drags its edge.
+    pub fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.resizing = None;
+        crate::settings::update(cx, |settings| settings.sidebar_width = crate::style::SIDEBAR_WIDTH);
+        cx.notify();
+    }
+
     /// ⌘S: hides the sidebar for a slim bar on top, or shows it again. A
     /// docked video leaves for the system's picture-in-picture.
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
@@ -2041,18 +2080,178 @@ impl Browser {
             self.focus_page(window, cx);
             return;
         };
-        self.wake(id, cx);
-        if let Some(tab) = self.tab_mut(id) {
-            tab.url = url.clone();
-            tab.title.clear();
-            tab.loading = true;
-            if let Some(web) = &tab.web {
-                web.load(&url);
-            }
-        }
+        self.navigate(id, url, cx);
         self.show_active();
         self.focus_page(window, cx);
         self.changed(cx);
+    }
+
+    /// Loads `url` in a tab, waking it. A page of an extension needs a view
+    /// of its own: going to one, or leaving one, makes a new view.
+    fn navigate(&mut self, id: TabId, url: String, cx: &mut Context<Self>) {
+        let swap = self
+            .tab(id)
+            .is_some_and(|tab| tab.web.is_some() && is_extension_page(&tab.url) != is_extension_page(&url));
+        if swap && let Some(tab) = self.tab_mut(id) {
+            tab.web = None;
+            tab.saved_state = None;
+            tab.url = url.clone();
+            self.wake(id, cx);
+        } else {
+            self.wake(id, cx);
+            if let Some(tab) = self.tab_mut(id) {
+                tab.url = url.clone();
+                if let Some(web) = &tab.web {
+                    web.load(&url);
+                }
+            }
+        }
+        if let Some(tab) = self.tab_mut(id) {
+            tab.title.clear();
+            tab.loading = true;
+        }
+    }
+
+    // MARK: Extensions
+
+    /// A tab on an extension's page that woke before the extension loaded
+    /// shows nothing: once the extension is there, it gets its view.
+    pub fn revive_extension_pages(&mut self, cx: &mut Context<Self>) {
+        let stale: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                is_extension_page(&tab.url)
+                    && tab.web.as_ref().is_some_and(|web| !web.is_extension_page())
+                    && sail_webkit::extensions::serves(&tab.url)
+            })
+            .map(|tab| tab.id)
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for id in stale {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.web = None;
+                tab.saved_state = None;
+            }
+            self.wake(id, cx);
+        }
+        self.show_active();
+    }
+
+    /// Tells the extensions what this window holds: each time it is drawn,
+    /// and when it comes to the front or leaves it.
+    pub fn sync_extensions(&self, window: &Window) {
+        if !sail_webkit::extensions::supported() {
+            return;
+        }
+        fn info(tab: &Tab, pinned: bool) -> sail_webkit::extensions::TabInfo<'_> {
+            sail_webkit::extensions::TabInfo {
+                id: tab.id,
+                url: &tab.url,
+                title: &tab.title,
+                loading: tab.loading,
+                pinned,
+                audible: tab.media.audible,
+                web: tab.web.as_deref(),
+            }
+        }
+        let mut tabs: Vec<_> = self.favorites().map(|tab| info(tab, true)).collect();
+        for space in &self.spaces {
+            tabs.extend(self.space_tabs(space.id).map(|tab| info(tab, false)));
+        }
+        let events = self.events.clone();
+        sail_webkit::extensions::sync_window(sail_webkit::extensions::WindowInfo {
+            id: self.window.window_id().as_u64(),
+            host: self.host,
+            focused: window.is_window_active(),
+            tabs,
+            active: self.active,
+            sink: Rc::new(move |event| {
+                let _ = events.unbounded_send(event);
+            }),
+        });
+    }
+
+    /// A click on an extension's button: its popup opens beside it in the
+    /// sidebar, under it in the slim bar.
+    pub fn click_extension(&mut self, extension: &str, beside: bool) {
+        let bounds = self.extension_buttons.borrow().get(extension).copied();
+        let rect = bounds
+            .map(|bounds| {
+                [
+                    f64::from(f32::from(bounds.origin.x)),
+                    f64::from(f32::from(bounds.origin.y)),
+                    f64::from(f32::from(bounds.size.width)),
+                    f64::from(f32::from(bounds.size.height)),
+                ]
+            })
+            .unwrap_or([0., 0., 28., 28.]);
+        sail_webkit::extensions::perform_action(extension, self.active, self.host, rect, beside);
+    }
+
+    /// What an extension asks of this window or of one of its tabs.
+    fn on_extension_request(
+        &mut self,
+        request: sail_webkit::extensions::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use sail_webkit::extensions::Request;
+        match request {
+            Request::Activate(id) => {
+                if self.tab(id).is_some() {
+                    self.activate(Some(id), window, cx);
+                }
+            }
+            Request::Close(id) => self.close_tab(id, window, cx),
+            Request::Load(id, url) => {
+                if self.active == Some(id) {
+                    self.load_url(url, window, cx);
+                } else if self.tab(id).is_some() {
+                    // A page behind the one in view loads hidden.
+                    self.navigate(id, url, cx);
+                    self.changed(cx);
+                }
+            }
+            Request::Open { url, active, opened } => {
+                let space = self.current_space().id;
+                let mut tab = Tab::new(new_tab_id(), Place::Space(space));
+                let id = tab.id;
+                tab.url = url.unwrap_or_default();
+                if active {
+                    self.insert_tab(tab, window, cx);
+                    self.focus_page(window, cx);
+                } else {
+                    // Behind the one in view, but loading, as in Chrome: the
+                    // extension may want to work in it right away.
+                    let first = self
+                        .tabs
+                        .iter()
+                        .position(|other| other.place == tab.place)
+                        .unwrap_or(self.tabs.len());
+                    let opened = tab.opened();
+                    self.tabs.insert(first, tab);
+                    if opened {
+                        self.wake(id, cx);
+                    }
+                    self.changed(cx);
+                }
+                self.sync_extensions(window);
+                opened.send(Some(id));
+            }
+            Request::OpenWindow { urls, opened } => {
+                let count = library::window_count(cx);
+                let handle = open_window(SavedWindow::empty(), urls, HashMap::new(), count, cx);
+                opened.send(handle.map(|handle| handle.window_id().as_u64()));
+            }
+            Request::Focus => {
+                cx.activate(true);
+                window.activate_window();
+            }
+            Request::CloseWindow => self.on_close_window(&CloseWindow, window, cx),
+        }
     }
 
     /// Gives the page in view the keyboard.
@@ -2150,6 +2349,7 @@ impl Browser {
     }
 
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
+        sail_webkit::extensions::window_closed(self.window.window_id().as_u64());
         library::window_closing(&cx.entity().downgrade(), cx);
         window.remove_window();
     }
@@ -2196,6 +2396,11 @@ fn blocks_ads(cx: &App, url: &str) -> bool {
 }
 
 /// The space a tab is in, if it is not a favorite.
+/// A page of an extension, which needs the extension's own view.
+fn is_extension_page(url: &str) -> bool {
+    url.starts_with("webkit-extension://")
+}
+
 fn tab_space(tab: Option<&Tab>) -> Option<SpaceId> {
     match tab?.place {
         Place::Space(space) => Some(space),

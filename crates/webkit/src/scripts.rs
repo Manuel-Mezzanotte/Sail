@@ -159,6 +159,17 @@ pub(crate) const YOUTUBE_ADS: &str = r#"
 })();
 "#;
 
+/// Twitch's ads, which come stitched into the stream itself. The "vaft"
+/// script of TwitchAdSolutions (MIT, see `third_party/README.md`) plays an
+/// ad-free backup stream while an ad runs. It runs in the page's world, at
+/// the start of every twitch.tv document and frame, embedded players too.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const TWITCH_ADS: &str = concat!(
+    "if (/(^|\\.)twitch\\.tv$/.test(location.hostname)) {\n",
+    include_str!("third_party/twitch-vaft.js"),
+    "\n}\n"
+);
+
 /// Moves the watched video to picture-in-picture, or brings every video
 /// back to its page. Returns whether a video moved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -319,5 +330,12 @@ mod tests {
         assert!(picture_in_picture(false).contains("const on = false;"));
         assert!(isolate_video(true).contains("if (!true)"));
         assert!(isolate_video(false).contains("if (!false)"));
+    }
+
+    #[test]
+    fn the_twitch_script_runs_on_twitch_only() {
+        assert!(TWITCH_ADS.starts_with("if (/(^|\\.)twitch\\.tv$/.test(location.hostname)) {\n"));
+        assert!(TWITCH_ADS.contains("TwitchAdSolutions (vaft)"));
+        assert!(TWITCH_ADS.trim_end().ends_with('}'));
     }
 }

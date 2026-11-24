@@ -14,9 +14,51 @@ pub fn landing<T>(items: &[T], before: impl Fn(&T) -> bool, in_group: impl Fn(&T
         .unwrap_or(items.len())
 }
 
+/// The longest run of items `before` and `after` keep in the same order:
+/// what stayed in place when the others moved. Both hold the same items,
+/// each once.
+pub fn longest_common_run<T: PartialEq + Copy>(before: &[T], after: &[T]) -> Vec<T> {
+    // Lengths of the longest common runs of the tails, then the way back.
+    let (rows, columns) = (before.len(), after.len());
+    let mut lengths = vec![vec![0usize; columns + 1]; rows + 1];
+    for row in (0..rows).rev() {
+        for column in (0..columns).rev() {
+            lengths[row][column] = if before[row] == after[column] {
+                lengths[row + 1][column + 1] + 1
+            } else {
+                lengths[row + 1][column].max(lengths[row][column + 1])
+            };
+        }
+    }
+    let (mut row, mut column) = (0, 0);
+    let mut run = Vec::with_capacity(lengths[0][0]);
+    while row < rows && column < columns {
+        if before[row] == after[column] {
+            run.push(before[row]);
+            row += 1;
+            column += 1;
+        } else if lengths[row + 1][column] >= lengths[row][column + 1] {
+            row += 1;
+        } else {
+            column += 1;
+        }
+    }
+    run
+}
+
 #[cfg(test)]
 mod tests {
-    use super::landing;
+    use super::{landing, longest_common_run};
+
+    #[test]
+    fn only_the_dragged_tab_moved() {
+        // 4 dragged to the top: the others only shifted down.
+        assert_eq!(longest_common_run(&[1, 2, 3, 4], &[4, 1, 2, 3]), [1, 2, 3]);
+        // 1 dragged to the bottom.
+        assert_eq!(longest_common_run(&[1, 2, 3, 4], &[2, 3, 4, 1]), [2, 3, 4]);
+        assert_eq!(longest_common_run(&[1, 2, 3], &[1, 2, 3]), [1, 2, 3]);
+        assert_eq!(longest_common_run::<u64>(&[], &[]), Vec::<u64>::new());
+    }
 
     /// A tab: its id and its space, 0 for the favorites.
     type Tab = (u64, u64);

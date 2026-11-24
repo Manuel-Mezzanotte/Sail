@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use futures::StreamExt;
+use futures::channel::mpsc;
 use gpui::{App, BorrowAppContext, Global};
 use sail_core::extensions::{chrome_store_download, chrome_store_id, crx_zip_offset};
 use sail_webkit::extensions::Extension;
@@ -31,6 +33,20 @@ pub fn init(cx: &mut App) {
     if !sail_webkit::extensions::supported() {
         return;
     }
+    // A button that changes (its icon, its count) is drawn again. WebKit
+    // tells at any moment, even while Sail is busy: the redraw waits for
+    // the next turn, once for a burst of changes.
+    let (changes, mut changed) = mpsc::unbounded::<()>();
+    sail_webkit::extensions::on_change(move || {
+        let _ = changes.unbounded_send(());
+    });
+    cx.spawn(async move |cx| {
+        while changed.next().await.is_some() {
+            while changed.try_recv().is_ok() {}
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
     let Ok(entries) = std::fs::read_dir(folder()) else { return };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -60,6 +76,10 @@ fn load(dir: &Path, cx: &mut App) {
                     Err(reason) => extensions.failed.push((id, reason)),
                 }
             });
+            // Its button, if it has one, shows in every window, and a tab
+            // already on one of its pages gets the view to show it.
+            crate::library::for_each_browser(cx, |browser, cx| browser.revive_extension_pages(cx));
+            cx.refresh_windows();
         });
     });
 }
@@ -130,6 +150,13 @@ fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err("L'estensione non si è aperta.".into())
+    }
+}
+
+/// Opens an extension's page of settings in a tab of the window in front.
+pub fn open_options(id: &str, cx: &mut App) {
+    if let Some(url) = sail_webkit::extensions::options_page(id) {
+        crate::library::open_addresses(vec![url], cx);
     }
 }
 

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
@@ -689,6 +689,8 @@ pub struct WebView {
     applied_zoom: Cell<f64>,
     /// Whether the ad-blocking scripts are in the page.
     scriptlets: Cell<bool>,
+    /// Made with an extension's configuration, for its pages.
+    extension: Cell<bool>,
 }
 
 impl WebView {
@@ -720,6 +722,36 @@ impl WebView {
             crate::extensions::attach(&config, mtm);
             Self::build(tab, host, sink, &config, mtm)
         }
+    }
+
+    /// A page of an extension (its settings, a page it opens), which needs
+    /// the extension's own configuration; `None` for any other address.
+    pub fn extension_page(tab: TabId, host: NonNull<c_void>, sink: Sink, url: &str) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let config = crate::extensions::configuration_for(url, mtm);
+        if std::env::var_os("SAIL_DEBUG").is_some() && url.starts_with("webkit-extension://") {
+            eprintln!("sail: extension page {url}: {}", if config.is_some() { "its own view" } else { "no extension yet" });
+        }
+        let config = config?;
+        // SAFETY: as in `new`.
+        let host = unsafe { Retained::retain(host.as_ptr().cast::<NSView>()) }?;
+        unsafe {
+            configure(&config.preferences());
+            config.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
+        }
+        let web = Self::build(tab, host, sink, &config, mtm);
+        web.extension.set(true);
+        Some(web)
+    }
+
+    /// Whether this view was made for an extension's pages.
+    pub fn is_extension_page(&self) -> bool {
+        self.extension.get()
+    }
+
+    /// The `WKWebView` itself, for the extensions.
+    pub(crate) fn web_view(&self) -> &WKWebView {
+        &self.view
     }
 
     /// A page made with `config`, inside `host`: Sail's script and its
@@ -790,6 +822,7 @@ impl WebView {
                 dock_scale: Cell::new(None),
                 applied_zoom: Cell::new(1.0),
                 scriptlets: Cell::new(true),
+                extension: Cell::new(false),
             }
         }
     }
@@ -1160,6 +1193,14 @@ fn add_user_scripts(
                 &WKContentWorld::pageWorld(mtm),
             );
             content.addUserScript(&youtube);
+            let twitch = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(scripts::TWITCH_ADS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+                &WKContentWorld::pageWorld(mtm),
+            );
+            content.addUserScript(&twitch);
         }
     }
 }
@@ -1195,6 +1236,33 @@ pub fn focus_host(host: NonNull<c_void>) {
             window.makeFirstResponder(Some(host));
         }
     }
+}
+
+/// Shows Sail's own cursor again wherever no page is under the mouse.
+///
+/// A page sets its cursor straight on the screen, and its last change can
+/// arrive after the mouse has left it. GPUI only rebuilds the cursor when
+/// the cursor it chose changes. Over a button it chose before, the page's
+/// arrow would stay. Rebuilding the window's cursor rectangles puts GPUI's
+/// cursor back.
+pub fn refresh_cursor(host: NonNull<c_void>) {
+    // SAFETY: the caller passes the window's live NSView.
+    let host = unsafe { host.cast::<NSView>().as_ref() };
+    let Some(window) = (unsafe { host.window() }) else { return };
+    let point = unsafe { host.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None) };
+    let over_page = unsafe { host.subviews() }.iter().any(|view| {
+        view.isKindOfClass(PageFrame::class()) && !view.isHidden() && contains(view.frame(), point)
+    });
+    if !over_page {
+        unsafe { window.invalidateCursorRectsForView(host) };
+    }
+}
+
+fn contains(rect: NSRect, point: NSPoint) -> bool {
+    point.x >= rect.origin.x
+        && point.x < rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y < rect.origin.y + rect.size.height
 }
 
 /// The settings every page gets. Picture-in-picture and the inspector are

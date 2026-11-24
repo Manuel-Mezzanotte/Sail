@@ -35,7 +35,8 @@ pub fn search_engine(id: &str) -> &'static SearchEngine {
 
 /// Schemes taken as they are. Anything else that parses as a URL, like
 /// `localhost:3000`, is really a host with a port.
-const KNOWN_SCHEMES: &[&str] = &["http", "https", "file", "about", "data"];
+/// What opens as it is; `webkit-extension` is an extension's own page.
+const KNOWN_SCHEMES: &[&str] = &["http", "https", "file", "about", "data", "webkit-extension"];
 
 /// Turns what was typed into the address to open, or `None` for nothing;
 /// a search goes to Google.
@@ -101,6 +102,10 @@ mod tests {
             Some("https://example.com/a?b=1")
         );
         assert_eq!(resolve("about:blank").as_deref(), Some("about:blank"));
+        assert_eq!(
+            resolve("webkit-extension://ublock/dashboard.html").as_deref(),
+            Some("webkit-extension://ublock/dashboard.html")
+        );
     }
 
     #[test]

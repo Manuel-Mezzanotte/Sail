@@ -53,6 +53,24 @@ pub fn show_confirm(window: &NSWindow, title: &str, message: &str, done: impl Fn
     present(&alert, window, move |response| done(response == NSAlertFirstButtonReturn));
 }
 
+/// A question with answers of its own, the first the default: `done`
+/// gets the index of the one chosen, or `None`.
+pub fn choose_among(
+    window: &NSWindow,
+    title: &str,
+    message: &str,
+    answers: &[&str],
+    done: impl FnOnce(Option<usize>) + 'static,
+) {
+    let Some(mtm) = MainThreadMarker::new() else { return done(None) };
+    let alert = alert(mtm, title, message, answers);
+    let count = answers.len();
+    present(&alert, window, move |response| {
+        let chosen = usize::try_from(response - NSAlertFirstButtonReturn).ok().filter(|index| *index < count);
+        done(chosen);
+    });
+}
+
 /// One of Sail's questions before something that cannot be undone: the
 /// action's button, red, and Annulla.
 pub fn confirm_action(

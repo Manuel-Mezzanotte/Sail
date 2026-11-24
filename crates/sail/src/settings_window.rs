@@ -510,10 +510,20 @@ impl SettingsView {
                 }
                 let name = if extension.name.is_empty() { extension.id.clone() } else { extension.name.clone() };
                 let (id, removed) = (extension.id.clone(), name.clone());
-                site_row(
-                    &name,
-                    tags,
-                    button(
+                let options = extension.id.clone();
+                let controls = div()
+                    .flex()
+                    .gap(px(6.))
+                    .when(extension.has_options, |controls| {
+                        controls.child(button(
+                            SharedString::from(format!("options-{}", extension.id)),
+                            "Opzioni",
+                            true,
+                            false,
+                            move |_, _, cx| extensions::open_options(&options, cx),
+                        ))
+                    })
+                    .child(button(
                         SharedString::from(format!("remove-{}", extension.id)),
                         "Rimuovi",
                         true,
@@ -521,9 +531,8 @@ impl SettingsView {
                         cx.listener(move |this, _, window, cx| {
                             this.remove_extension(id.clone(), removed.clone(), window, cx)
                         }),
-                    )
-                    .into_any_element(),
-                )
+                    ));
+                site_row(&name, tags, controls.into_any_element())
             })
             .collect();
         rows.extend(failed.into_iter().map(|(id, reason)| {

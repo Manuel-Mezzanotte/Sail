@@ -20,6 +20,22 @@ pub fn chrome_store_download(id: &str) -> String {
     )
 }
 
+/// The host of an extension's own pages (`webkit-extension://<host>/`),
+/// from its folder's name: the same at every launch, so a tab left on one
+/// of its pages opens again. Letters and digits stay, the rest becomes `-`.
+pub fn page_host(folder: &str) -> Option<String> {
+    let mut host = String::new();
+    for character in folder.chars().flat_map(char::to_lowercase) {
+        if character.is_ascii_alphanumeric() {
+            host.push(character);
+        } else if !host.is_empty() && !host.ends_with('-') {
+            host.push('-');
+        }
+    }
+    let host = host.trim_end_matches('-');
+    (!host.is_empty()).then(|| host.to_string())
+}
+
 /// Where the ZIP starts in a `.crx` file, after its header: version 3 has
 /// one header block, version 2 a key and a signature.
 pub fn crx_zip_offset(bytes: &[u8]) -> Option<usize> {
@@ -53,6 +69,14 @@ mod tests {
         assert_eq!(chrome_store_id("https://example.com/extension"), None);
         assert_eq!(chrome_store_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
         assert!(chrome_store_download(ID).contains(&format!("id%3D{ID}%26uc")));
+    }
+
+    #[test]
+    fn each_extension_keeps_its_pages_address() {
+        assert_eq!(page_host(ID).as_deref(), Some(ID));
+        assert_eq!(page_host("Prova pulsante").as_deref(), Some("prova-pulsante"));
+        assert_eq!(page_host("  Dark_Reader!! 2 ").as_deref(), Some("dark-reader-2"));
+        assert_eq!(page_host("***"), None);
     }
 
     #[test]
