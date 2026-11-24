@@ -8,7 +8,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
-use objc2::MainThreadMarker;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSWorkspace};
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSBundle, NSDate, NSError, NSFileManager, NSString, NSURL};
@@ -162,6 +162,52 @@ pub fn enlarge_pip_windows() {
             eprintln!("sail: {class} may grow to {largest:?}");
         }
     }
+}
+
+/// The share menu of macOS for an address (Messages, Mail, AirDrop,
+/// Notes…), opening below `rect` (from the top left of `host`).
+pub fn share(host: std::ptr::NonNull<c_void>, rect: [f64; 4], address: &str) {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let Some(url) = (unsafe { NSURL::URLWithString(&NSString::from_str(address)) }) else { return };
+    // SAFETY: Sail passes its window's live view.
+    let view = unsafe { host.cast::<objc2_app_kit::NSView>().as_ref() };
+    let items = NSArray::from_retained_slice(&[Retained::into_super(Retained::into_super(url))]);
+    let picker = unsafe {
+        objc2_app_kit::NSSharingServicePicker::initWithItems(objc2_app_kit::NSSharingServicePicker::alloc(), &items)
+    };
+    let [x, y, width, height] = rect;
+    let y = if view.isFlipped() { y } else { view.bounds().size.height - y - height };
+    let rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(x, y),
+        objc2_foundation::NSSize::new(width, height),
+    );
+    picker.showRelativeToRect_ofView_preferredEdge(rect, view, objc2_foundation::NSRectEdge::MinY);
+}
+
+thread_local! {
+    static HANDOFF: RefCell<Option<Retained<objc2_foundation::NSUserActivity>>> = const { RefCell::new(None) };
+}
+
+/// Offers the page in view to the user's other devices (Handoff): the
+/// iPhone shows it, ready to open in its browser. `None` stops offering.
+pub fn set_handoff(address: Option<&str>) {
+    let url = address.and_then(|address| unsafe { NSURL::URLWithString(&NSString::from_str(address)) });
+    HANDOFF.with(|current| {
+        let mut current = current.borrow_mut();
+        if let Some(activity) = current.take() {
+            activity.invalidate();
+        }
+        let Some(url) = url else { return };
+        let activity = objc2_foundation::NSUserActivity::initWithActivityType(
+            objc2_foundation::NSUserActivity::alloc(),
+            unsafe { objc2_foundation::NSUserActivityTypeBrowsingWeb },
+        );
+        activity.setWebpageURL(Some(&url));
+        activity.becomeCurrent();
+        *current = Some(activity);
+    });
 }
 
 /// Moves a file or folder to the Trash, where the Finder can put it back.

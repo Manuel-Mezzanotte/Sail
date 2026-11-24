@@ -19,6 +19,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(400);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Running,
+    /// Stopped by the user, or by the network, with a way to go on.
+    Paused,
     Done,
     Failed,
 }
@@ -35,6 +37,9 @@ pub struct Item {
     pub total: i64,
     #[serde(skip)]
     handle: Option<Download>,
+    /// What WebKit needs to go on with a paused download.
+    #[serde(skip)]
+    pub resume: Option<Vec<u8>>,
 }
 
 impl Item {
@@ -129,6 +134,7 @@ pub fn started(download: Download, cx: &mut App) {
             received: 0,
             total: -1,
             handle: Some(download),
+            resume: None,
         },
     );
     downloads.items.truncate(KEPT + 10);
@@ -167,10 +173,54 @@ pub fn finished(id: u64, cx: &mut App) {
     cx.refresh_windows();
 }
 
-pub fn failed(id: u64, cx: &mut App) {
+/// A download that stopped: paused when WebKit can go on with it.
+pub fn failed(id: u64, resume: Option<Vec<u8>>, cx: &mut App) {
     if let Some(item) = cx.global_mut::<Downloads>().item_mut(id) {
         item.handle = None;
-        item.status = Status::Failed;
+        // A pause already kept its data; a cancel has none.
+        if item.status != Status::Paused {
+            item.status = if resume.is_some() { Status::Paused } else { Status::Failed };
+            item.resume = resume;
+        }
+    }
+    cx.refresh_windows();
+}
+
+/// Pauses a download: WebKit stops it and hands what it needs to go on.
+pub fn pause(id: u64, cx: &mut App) {
+    let Some(item) = cx.global_mut::<Downloads>().item_mut(id) else { return };
+    let Some(handle) = item.handle.take() else { return };
+    item.status = Status::Paused;
+    let app = cx.to_async();
+    handle.pause(move |resume| {
+        app.update(|cx| {
+            if let Some(item) = cx.global_mut::<Downloads>().item_mut(id) {
+                item.resume = resume;
+                if item.resume.is_none() {
+                    item.status = Status::Failed;
+                }
+            }
+            cx.refresh_windows();
+        });
+    });
+    cx.refresh_windows();
+}
+
+/// The data to go on with a paused download, taken for the resume.
+pub fn take_resume(id: u64, cx: &mut App) -> Option<Vec<u8>> {
+    cx.global_mut::<Downloads>().item_mut(id)?.resume.take()
+}
+
+/// A paused download running again.
+pub fn resumed(download: Download, cx: &mut App) {
+    let downloads = cx.global_mut::<Downloads>();
+    if let Some(item) = downloads.item_mut(download.id) {
+        item.status = Status::Running;
+        item.handle = Some(download);
+    }
+    if !downloads.polling {
+        downloads.polling = true;
+        cx.spawn(async move |cx| poll(cx).await).detach();
     }
     cx.refresh_windows();
 }

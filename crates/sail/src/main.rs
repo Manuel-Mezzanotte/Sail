@@ -5,6 +5,7 @@
 
 mod adblock;
 mod browser;
+mod debug;
 mod downloads;
 mod extensions;
 mod find;
@@ -63,6 +64,7 @@ fn main() {
         downloads::init(cx);
         library::init(cx);
         library::open_session(addresses, cx);
+        debug::init(cx);
         cx.spawn(async move |cx| {
             while let Some(urls) = incoming_links.next().await {
                 cx.update(|cx| library::open_addresses(urls, cx));

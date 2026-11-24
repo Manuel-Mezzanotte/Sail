@@ -17,6 +17,16 @@ use crate::{Sink, WebEvent};
 
 static NEXT_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
 
+thread_local! {
+    /// Each download asks where to save it, instead of going to Downloads.
+    static ASK_WHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether each download should ask where to save the file.
+pub fn set_ask_where(ask: bool) {
+    ASK_WHERE.with(|cell| cell.set(ask));
+}
+
 pub struct DownloadIvars {
     id: u64,
     sink: Sink,
@@ -45,12 +55,10 @@ define_class!(
                 &suggested.to_string(),
                 |path| path.exists(),
             );
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            (self.ivars().sink)(WebEvent::DownloadNamed {
-                id: self.ivars().id,
-                path,
-            });
-            completion.call((Retained::as_ptr(&url).cast_mut(),));
+            if ASK_WHERE.with(std::cell::Cell::get) {
+                return self.ask_where(&path, completion.copy());
+            }
+            self.go_to(path, &completion.copy());
         }
 
         #[unsafe(method(downloadDidFinish:))]
@@ -59,11 +67,53 @@ define_class!(
         }
 
         #[unsafe(method(download:didFailWithError:resumeData:))]
-        fn did_fail(&self, _download: &WKDownload, _error: &NSError, _resume: Option<&NSData>) {
-            (self.ivars().sink)(WebEvent::DownloadFailed(self.ivars().id));
+        fn did_fail(&self, _download: &WKDownload, _error: &NSError, resume: Option<&NSData>) {
+            (self.ivars().sink)(WebEvent::DownloadFailed {
+                id: self.ivars().id,
+                resume: resume.map(|data| data.to_vec()),
+            });
         }
     }
 );
+
+impl DownloadDelegate {
+    fn go_to(&self, path: PathBuf, completion: &block2::RcBlock<dyn Fn(*mut NSURL)>) {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        (self.ivars().sink)(WebEvent::DownloadNamed {
+            id: self.ivars().id,
+            path,
+        });
+        completion.call((Retained::as_ptr(&url).cast_mut(),));
+    }
+
+    /// The save panel of macOS, starting from the name Sail would pick; a
+    /// cancel stops the download.
+    fn ask_where(&self, suggested: &std::path::Path, completion: block2::RcBlock<dyn Fn(*mut NSURL)>) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let panel = objc2_app_kit::NSSavePanel::savePanel(mtm);
+        if let Some(name) = suggested.file_name() {
+            panel.setNameFieldStringValue(&NSString::from_str(&name.to_string_lossy()));
+        }
+        let folder = NSURL::fileURLWithPath(&NSString::from_str(&downloads_dir().to_string_lossy()));
+        panel.setDirectoryURL(Some(&folder));
+        let this = self.retain();
+        let chosen = panel.clone();
+        let completion = std::cell::RefCell::new(Some(completion));
+        let handler = block2::RcBlock::new(move |response: objc2_app_kit::NSModalResponse| {
+            let Some(completion) = completion.borrow_mut().take() else { return };
+            let path = (response == 1)
+                .then(|| chosen.URL())
+                .flatten()
+                .and_then(|url| url.path())
+                .map(|path| PathBuf::from(path.to_string()));
+            match path {
+                Some(path) => this.go_to(path, &completion),
+                None => completion.call((std::ptr::null_mut(),)),
+            }
+        });
+        panel.beginWithCompletionHandler(&handler);
+    }
+}
 
 /// A download in progress, kept alive by whoever holds it.
 #[derive(Clone)]
@@ -76,8 +126,13 @@ pub struct Download {
 impl Download {
     /// Takes over a download WebKit just started.
     pub(crate) fn adopt(download: &WKDownload, sink: Sink) -> Self {
+        Self::adopt_as(download, NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed), sink)
+    }
+
+    /// Takes over a download, under the number Sail knows it by: a resumed
+    /// one keeps its own.
+    pub(crate) fn adopt_as(download: &WKDownload, id: u64, sink: Sink) -> Self {
         let mtm = MainThreadMarker::new().expect("downloads start on the main thread");
-        let id = NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed);
         let delegate = DownloadDelegate::alloc(mtm).set_ivars(DownloadIvars { id, sink });
         let delegate: Retained<DownloadDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
@@ -104,6 +159,18 @@ impl Download {
 
     pub fn cancel(&self) {
         unsafe { self.download.cancel(None) };
+    }
+
+    /// Stops the download and keeps what WebKit needs to go on later.
+    pub fn pause(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let done = std::cell::RefCell::new(Some(done));
+        let handler = block2::RcBlock::new(move |data: *mut NSData| {
+            if let Some(done) = done.borrow_mut().take() {
+                // SAFETY: WebKit passes the data alive, or null.
+                done(unsafe { data.as_ref() }.map(|data| data.to_vec()));
+            }
+        });
+        unsafe { self.download.cancel(Some(&handler)) };
     }
 }
 

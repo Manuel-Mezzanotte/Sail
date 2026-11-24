@@ -21,9 +21,11 @@ mod scripts;
 pub mod system;
 
 #[cfg(target_os = "macos")]
-pub use downloads::{Download, downloads_dir};
+pub use downloads::{Download, downloads_dir, set_ask_where};
 #[cfg(target_os = "macos")]
-pub use mac::{NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration, refresh_cursor};
+pub use mac::{
+    NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration, refresh_cursor, set_navigation_options,
+};
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
 
@@ -50,7 +52,7 @@ pub enum WebEvent {
     /// its page.
     PipReturn(TabId),
     /// A link asked for a new tab or window, or was clicked with ⌘.
-    OpenTab(String),
+    OpenTab { url: String, background: bool },
     /// The user clicked inside the page, so the page has the keyboard now.
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
@@ -63,7 +65,11 @@ pub enum WebEvent {
     /// The download's file was chosen.
     DownloadNamed { id: u64, path: std::path::PathBuf },
     DownloadFinished(u64),
-    DownloadFailed(u64),
+    /// It stopped; with what WebKit needs to go on, when it can.
+    DownloadFailed { id: u64, resume: Option<Vec<u8>> },
+    /// A paused download started again.
+    #[cfg(target_os = "macos")]
+    DownloadResumed(Download),
     /// The page shows one of its sheets (an alert, a file to choose, a name
     /// and password): its tab should be the one in view.
     Attention(TabId),

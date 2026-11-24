@@ -199,6 +199,26 @@ pub fn choose_files(
     panel.beginSheetModalForWindow_completionHandler(window, &handler);
 }
 
+/// Asks where to save `data`, as a sheet on `window`, and writes it there.
+pub fn save_data(window: &NSWindow, name: &str, data: Vec<u8>) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let panel = objc2_app_kit::NSSavePanel::savePanel(mtm);
+    panel.setNameFieldStringValue(&NSString::from_str(name));
+    dark(&panel);
+    let chosen = panel.clone();
+    let data = RefCell::new(Some(data));
+    let handler = RcBlock::new(once(move |response: NSModalResponse| {
+        if response != MODAL_OK {
+            return;
+        }
+        let path = chosen.URL().and_then(|url| url.path()).map(|path| path.to_string());
+        if let (Some(path), Some(data)) = (path, data.borrow_mut().take()) {
+            let _ = std::fs::write(path, data);
+        }
+    }));
+    panel.beginSheetModalForWindow_completionHandler(window, &handler);
+}
+
 fn alert(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));

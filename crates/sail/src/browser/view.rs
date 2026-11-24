@@ -36,6 +36,7 @@ const TRAFFIC_LIGHTS: f32 = 86.;
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_extensions(window);
+        self.follow_page_in_view(window);
         let hidden = cx.global::<Settings>().sidebar_hidden;
         let width = self.sidebar_width_now(cx);
         let root = div()
@@ -86,6 +87,21 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_show_history))
             .on_action(cx.listener(Self::on_move_tab_to_space))
             .on_action(cx.listener(Self::on_set_site_permission))
+            .on_action(cx.listener(Self::on_select_tab_number))
+            .on_action(cx.listener(Self::on_reload_from_origin))
+            .on_action(cx.listener(Self::on_stop_loading))
+            .on_action(cx.listener(Self::on_toggle_mute))
+            .on_action(cx.listener(Self::on_toggle_mute_by_id))
+            .on_action(cx.listener(Self::on_stop_capture_by_id))
+            .on_action(cx.listener(Self::on_duplicate_tab))
+            .on_action(cx.listener(Self::on_duplicate_tab_by_id))
+            .on_action(cx.listener(Self::on_close_other_tabs_by_id))
+            .on_action(cx.listener(Self::on_save_as_pdf))
+            .on_action(cx.listener(Self::on_share_page))
+            .on_action(cx.listener(Self::on_show_inspector))
+            .on_action(cx.listener(Self::on_view_source))
+            .on_action(cx.listener(Self::on_pause_download))
+            .on_action(cx.listener(Self::on_resume_download))
             .on_action(cx.listener(Self::on_clear_site_data))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
@@ -439,12 +455,23 @@ impl Browser {
                 cx.listener(|this, _, window, cx| this.on_go_forward(&GoForward, window, cx)),
             )
             .into_any_element(),
-            icon_button(
-                "reload",
-                "icons/rotate-cw.svg",
-                opened,
-                cx.listener(|this, _, window, cx| this.on_reload(&Reload, window, cx)),
-            )
+            if tab.is_some_and(|tab| tab.loading) {
+                icon_button(
+                    "stop",
+                    "icons/x.svg",
+                    true,
+                    cx.listener(|this, _, window, cx| this.on_stop_loading(&super::StopLoading, window, cx)),
+                )
+                .into_any_element()
+            } else {
+                icon_button(
+                    "reload",
+                    "icons/rotate-cw.svg",
+                    opened,
+                    cx.listener(|this, _, window, cx| this.on_reload(&Reload, window, cx)),
+                )
+                .into_any_element()
+            }
             .into_any_element(),
         ]
     }
@@ -463,8 +490,11 @@ impl Browser {
         let media = tab.map(|tab| tab.media).unwrap_or_default();
         let video = media.playing || media.watching || media.pip;
         let site = tab.is_some_and(|tab| sail_core::sites::site_of(&tab.url).is_some());
+        let loading = tab.filter(|tab| tab.loading).map(|tab| (tab.id, tab.progress.max(0.08) as f32));
+        let bounds = self.address_bounds.clone();
         div()
             .id("address")
+            .relative()
             .mx(px(10.))
             .h(px(34.))
             .flex_none()
@@ -479,6 +509,28 @@ impl Browser {
             .text_size(px(13.))
             .text_color(if url.is_some() { style::text() } else { style::faint_text() })
             .on_click(cx.listener(|this, _, window, cx| this.on_focus_address(&FocusAddress, window, cx)))
+            .child(
+                canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            // How much has loaded, a line along the bottom that grows on a
+            // spring.
+            .children(loading.map(|(id, progress)| {
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .bottom(px(2.))
+                    .h(px(2.))
+                    .child(
+                        div().h_full().rounded_full().bg(style::accent()).with_spring(
+                            ("progress", id as usize),
+                            SpringAnimation::new(motion::SMOOTH).to(progress).from(0.),
+                            |line, value| line.w(gpui::relative(value.clamp(0., 1.))),
+                        ),
+                    )
+            }))
             .children(secure.then(|| icon("icons/lock.svg", style::faint())))
             .child(
                 div()
@@ -735,8 +787,17 @@ impl Browser {
         let group = SharedString::from(format!("tab-{id}"));
         let indicator = if tab.media.pip {
             Some("icons/picture-in-picture-2.svg")
+        } else if tab.muted {
+            Some("icons/volume-x.svg")
         } else if tab.media.audible {
             Some("icons/volume-2.svg")
+        } else {
+            None
+        };
+        let capture = if tab.camera {
+            Some("icons/video.svg")
+        } else if tab.microphone {
+            Some("icons/mic.svg")
         } else {
             None
         };
@@ -808,7 +869,16 @@ impl Browser {
                     .text_ellipsis()
                     .child(tab.label()),
             )
-            .children(indicator.map(|path| icon(path, style::muted())))
+            .children(capture.map(|path| {
+                tab_badge(("capture", id as usize), path, style::danger())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.on_stop_capture_by_id(&super::StopCaptureById(id), window, cx);
+                    }))
+            }))
+            .children(indicator.map(|path| {
+                tab_badge(("sound", id as usize), path, style::muted())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_mute(id, cx)))
+            }))
             .child(
                 div()
                     .id(("close", id as usize))
@@ -920,6 +990,7 @@ impl Browser {
             let path = item.path.clone();
             let reveal_path = item.path.clone();
             let running = item.status == Status::Running;
+            let paused = item.status == Status::Paused;
             let detail: SharedString = match item.status {
                 Status::Running => match item.fraction() {
                     Some(fraction) => format!(
@@ -929,6 +1000,11 @@ impl Browser {
                         (fraction * 100.).round()
                     ),
                     None => format_size(item.received.max(0) as u64),
+                },
+                Status::Paused if item.resume.is_none() => "In pausa…".into(),
+                Status::Paused => match item.fraction() {
+                    Some(fraction) => format!("In pausa · {}%", (fraction * 100.).round()),
+                    None => "In pausa".into(),
                 },
                 Status::Done if !item.exists() => "Spostato o eliminato".into(),
                 Status::Done => format_size(item.received.max(0) as u64),
@@ -997,6 +1073,31 @@ impl Browser {
                                 )
                         })),
                 )
+                // Pause while it runs, go on while it waits.
+                .when(running || paused, |row| {
+                    row.child(
+                        div()
+                            .id(("download-pause", id as usize))
+                            .size(px(22.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|button| button.bg(style::veil(0.10)))
+                            .active(|button| button.bg(style::veil(0.16)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if running {
+                                    this.on_pause_download(&super::PauseDownload(id), window, cx);
+                                } else {
+                                    this.on_resume_download(&super::ResumeDownload(id), window, cx);
+                                }
+                            }))
+                            .child(icon(if running { "icons/pause.svg" } else { "icons/play.svg" }, style::muted())),
+                    )
+                })
                 .child(
                     div()
                         .id(("download-action", id as usize))
@@ -1284,6 +1385,23 @@ impl Browser {
                     ),
             )
     }
+}
+
+/// A small button on a tab row: its sound, its camera.
+fn tab_badge(id: (&'static str, usize), path: &'static str, color: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|button| button.bg(style::veil(0.10)))
+        .active(|button| button.bg(style::veil(0.16)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(path, color))
 }
 
 /// A small button inside the address field; `on` shows it lit.

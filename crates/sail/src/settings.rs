@@ -38,6 +38,24 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// The sidebar is hidden (⌘S): a slim bar on top takes its place.
     pub sidebar_hidden: bool,
+    /// Links lose `utm_*`, `fbclid`, `gclid` and the like before loading.
+    pub strip_tracking: bool,
+    /// Plain http addresses are tried with https first.
+    pub upgrade_https: bool,
+    /// Each download asks where to save the file.
+    pub ask_download_location: bool,
+    /// The cookie banners and other annoyances are hidden too.
+    pub block_annoyances: bool,
+    /// With the sidebar hidden, bringing the mouse to the window's left
+    /// edge shows it for a moment.
+    pub reveal_sidebar_on_edge: bool,
+    /// Hours after which a tab nobody opened goes to the archive; `None`
+    /// never.
+    pub archive_after_hours: Option<u32>,
+    /// Extensions whose button stays out of the sidebar, by id.
+    pub hidden_extension_buttons: Vec<String>,
+    /// Sail offers to keep the passwords typed in pages, in the keychain.
+    pub save_passwords: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +68,14 @@ impl Default for Settings {
             sleep_after_minutes: Some(15),
             sidebar_width: crate::style::SIDEBAR_WIDTH,
             sidebar_hidden: false,
+            strip_tracking: true,
+            upgrade_https: true,
+            ask_download_location: false,
+            block_annoyances: true,
+            reveal_sidebar_on_edge: true,
+            archive_after_hours: None,
+            hidden_extension_buttons: Vec::new(),
+            save_passwords: true,
         }
     }
 }
@@ -78,6 +104,12 @@ pub fn resolve(cx: &App, text: &str) -> Option<String> {
 
 impl Global for Settings {}
 
+/// What WebKit's side needs to know of the settings.
+fn apply(settings: &Settings) {
+    sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
+    sail_webkit::set_ask_where(settings.ask_download_location);
+}
+
 fn path() -> std::path::PathBuf {
     paths::data_dir().join("settings.json")
 }
@@ -88,6 +120,7 @@ pub fn init(cx: &mut App) {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let needs_profile = settings.profile.is_none();
+    apply(&settings);
     cx.set_global(settings);
     if needs_profile {
         update(cx, |settings| settings.profile = Some(sail_webkit::new_profile_id()));
@@ -99,6 +132,7 @@ pub fn init(cx: &mut App) {
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     cx.update_global::<Settings, _>(|settings, _| {
         change(settings);
+        apply(settings);
         if let Ok(bytes) = serde_json::to_vec_pretty(settings) {
             let _ = paths::write_atomically(&path(), &bytes);
         }

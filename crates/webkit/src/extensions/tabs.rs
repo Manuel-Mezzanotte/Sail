@@ -468,6 +468,19 @@ pub(super) fn tab_object(id: TabId) -> Option<Retained<ProtocolObject<dyn WKWebE
     tab(id).map(ProtocolObject::from_retained)
 }
 
+/// The tab whose page is this view.
+pub(super) fn tab_for_view(web_view: &WKWebView) -> Option<Retained<ProtocolObject<dyn WKWebExtensionTab>>> {
+    REGISTRY.with(|registry| {
+        let registry = registry.try_borrow().ok()?;
+        registry
+            .tabs
+            .values()
+            .find(|tab| tab.web_view().is_some_and(|view| std::ptr::eq(&*view, web_view)))
+            .cloned()
+            .map(ProtocolObject::from_retained)
+    })
+}
+
 /// The view of the window in front, for what an extension shows.
 pub(super) fn focused_host() -> Option<Retained<NSView>> {
     let focused = REGISTRY.with(|registry| {

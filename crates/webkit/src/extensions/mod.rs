@@ -294,6 +294,28 @@ pub fn options_page(id: &str) -> Option<String> {
     unsafe { url.absoluteString() }.map(|url| url.to_string())
 }
 
+/// Adds, at the end of a page's right-click menu, the items the
+/// extensions offer for its tab (`contextMenus`).
+pub(crate) fn add_menu_items(web_view: &objc2_web_kit::WKWebView, menu: &objc2_app_kit::NSMenu) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(controller) = controller(mtm) else { return };
+    let Some(tab) = tabs::tab_for_view(web_view) else { return };
+    let mut first = true;
+    for context in unsafe { controller.extensionContexts() }.iter() {
+        let items = unsafe { context.menuItemsForTab(&tab) };
+        if items.is_empty() {
+            continue;
+        }
+        if first {
+            menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+            first = false;
+        }
+        for item in items.iter() {
+            menu.addItem(&item);
+        }
+    }
+}
+
 // MARK: Buttons and popups
 
 /// The buttons of the extensions that have one, for `tab`, by name.

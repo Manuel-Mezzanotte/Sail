@@ -8,10 +8,11 @@ use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::library::NewWindow;
 use crate::settings::{self, Settings};
 use crate::browser::{
-    AddressEscape, CloseTab, CloseWindow, Find, FindNext, FindPrevious, FocusAddress, GoBack,
-    GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print, Reload,
-    ReopenClosedTab, ShowHistory, SuggestionDown, SuggestionUp, ToggleFavorite,
-    TogglePictureInPicture, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+    AddressEscape, CloseTab, CloseWindow, DuplicateTab, Find, FindNext, FindPrevious, FocusAddress,
+    GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
+    Reload, ReloadFromOrigin, ReopenClosedTab, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
+    ShowInspector, StopLoading, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
+    TogglePictureInPicture, ToggleSidebar, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About]);
@@ -69,6 +70,20 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-=", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-shift-r", ReloadFromOrigin, None),
+        KeyBinding::new("cmd-.", StopLoading, None),
+        KeyBinding::new("cmd-shift-m", ToggleMute, None),
+        KeyBinding::new("cmd-alt-i", ShowInspector, None),
+        KeyBinding::new("cmd-alt-u", ViewSource, None),
+        KeyBinding::new("cmd-1", SelectTabNumber(1), None),
+        KeyBinding::new("cmd-2", SelectTabNumber(2), None),
+        KeyBinding::new("cmd-3", SelectTabNumber(3), None),
+        KeyBinding::new("cmd-4", SelectTabNumber(4), None),
+        KeyBinding::new("cmd-5", SelectTabNumber(5), None),
+        KeyBinding::new("cmd-6", SelectTabNumber(6), None),
+        KeyBinding::new("cmd-7", SelectTabNumber(7), None),
+        KeyBinding::new("cmd-8", SelectTabNumber(8), None),
+        KeyBinding::new("cmd-9", SelectTabNumber(9), None),
         // In the address bar: move through the suggestions, or give up.
         KeyBinding::new("up", SuggestionUp, Some("Input")),
         KeyBinding::new("down", SuggestionDown, Some("Input")),
@@ -113,6 +128,9 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Nuovo spazio", NewSpace),
             MenuItem::separator(),
+            MenuItem::action("Duplica scheda", DuplicateTab),
+            MenuItem::action("Salva come PDF…", SaveAsPdf),
+            MenuItem::action("Condividi…", SharePage),
             MenuItem::action("Stampa…", Print),
         ]),
         Menu::new("Modifica").items([
@@ -130,6 +148,9 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("Vista").items([
             MenuItem::action("Ricarica", Reload),
+            MenuItem::action("Ricarica senza cache", ReloadFromOrigin),
+            MenuItem::action("Interrompi caricamento", StopLoading),
+            MenuItem::action("Silenzia o riattiva la scheda", ToggleMute),
             MenuItem::separator(),
             MenuItem::action("Mostra o nascondi la barra laterale", ToggleSidebar),
             MenuItem::action("Cronologia", ShowHistory),
@@ -146,6 +167,10 @@ fn set_menus(cx: &mut App) {
                 .checked(pip_in_sidebar),
             MenuItem::separator(),
             MenuItem::action("Aggiungi o togli dai preferiti", ToggleFavorite),
+        ]),
+        Menu::new("Sviluppo").items([
+            MenuItem::action("Ispettore web", ShowInspector),
+            MenuItem::action("Mostra sorgente della pagina", ViewSource),
         ]),
         Menu::new("Finestra").items([
             MenuItem::action("Contrai", Minimize),

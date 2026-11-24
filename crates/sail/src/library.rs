@@ -139,6 +139,21 @@ pub fn has_windows(cx: &App) -> bool {
     !cx.global::<Library>().alive(cx).is_empty()
 }
 
+/// The browser of the window in front, or of the last one opened.
+pub fn front_browser(cx: &App) -> Option<Entity<Browser>> {
+    let browsers = cx.global::<Library>().alive(cx);
+    cx.window_stack()
+        .unwrap_or_default()
+        .into_iter()
+        .find_map(|handle| {
+            browsers
+                .iter()
+                .find(|browser| browser.read(cx).window_handle() == handle)
+                .cloned()
+        })
+        .or_else(|| browsers.last().cloned())
+}
+
 /// How many browser windows are open.
 pub fn window_count(cx: &App) -> usize {
     cx.global::<Library>().alive(cx).len()

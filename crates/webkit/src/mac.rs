@@ -21,17 +21,17 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView};
+use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView, NSWorkspace};
 use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect,
     NSSize, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
     NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
     NSURLAuthenticationMethodNTLM, NSURLCredential, NSURLCredentialPersistence, NSURLRequest,
-    NSURLSessionAuthChallengeDisposition, NSUUID,
+    NSURLSessionAuthChallengeDisposition, NSUInteger, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKDownload, WKFindConfiguration, WKFindResult, WKFrameInfo,
+    WKContentWorld, WKDownload, WKFindConfiguration, WKFindResult, WKFrameInfo, WKMediaCaptureState,
     WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
@@ -47,7 +47,56 @@ use sail_core::MediaState;
 
 /// The view's properties Sail shows; any change is reported as
 /// [`WebEvent::Changed`].
-const OBSERVED: &[&str] = &["title", "URL", "loading", "canGoBack", "canGoForward"];
+const OBSERVED: &[&str] = &[
+    "title",
+    "URL",
+    "loading",
+    "canGoBack",
+    "canGoForward",
+    "estimatedProgress",
+    "cameraCaptureState",
+    "microphoneCaptureState",
+    "themeColor",
+];
+
+thread_local! {
+    /// Whether links lose their tracking parameters and move to https.
+    static NAVIGATION: Cell<(bool, bool)> = const { Cell::new((true, true)) };
+    /// Hosts found without https, loaded as they are from then on.
+    static HTTP_ONLY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The https addresses Sail moved links to, to go back if they fail.
+    static UPGRADED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Hosts whose invalid certificate the user chose to accept, until Sail
+    /// closes.
+    static TRUSTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sets what Sail does to the links pages open: take the tracking
+/// parameters out, and try https for plain http.
+pub fn set_navigation_options(strip_tracking: bool, upgrade_https: bool) {
+    NAVIGATION.with(|options| options.set((strip_tracking, upgrade_https)));
+}
+
+/// `SecTrustRef`, only passed along to `NSURLCredential`.
+#[repr(C)]
+struct SecTrust {
+    _private: [u8; 0],
+}
+
+unsafe impl objc2::encode::RefEncode for SecTrust {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__SecTrust", &[]));
+}
+
+fn host_of(address: &str) -> Option<String> {
+    url::Url::parse(address).ok()?.host_str().map(str::to_string)
+}
+
+fn load_address(web_view: &WKWebView, address: &str) {
+    if let Some(url) = unsafe { NSURL::URLWithString(&NSString::from_str(address)) } {
+        unsafe { web_view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
+    }
+}
 
 /// The rounding of the page's corners, matching the panel around it.
 const CORNER_RADIUS: f64 = 10.0;
@@ -65,6 +114,9 @@ pub struct DelegateIvars {
     /// The embedded frame whose video is being watched, for
     /// picture-in-picture.
     watched_frame: RefCell<Option<Retained<WKFrameInfo>>>,
+    /// Sail's page for a load that failed, and the address it stands for:
+    /// WebKit keeps the last page's address, the address bar shows this.
+    error_page: RefCell<Option<(Retained<WKNavigation>, String)>>,
 }
 
 define_class!(
@@ -77,29 +129,18 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl WKNavigationDelegate for Delegate {
-        /// A link clicked with ⌘ opens in a new tab instead.
+        /// Links of other apps go to macOS; tracking parameters go, plain
+        /// http moves to https; a link clicked with ⌘ or the wheel opens
+        /// in a new tab behind (in front with ⇧).
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         fn decide_policy(
             &self,
-            _web_view: &WKWebView,
+            web_view: &WKWebView,
             action: &WKNavigationAction,
             decision: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            if unsafe { action.shouldPerformDownload() } {
-                decision.call((WKNavigationActionPolicy::Download,));
-                return;
-            }
-            let command = unsafe { action.modifierFlags() }.contains(NSEventModifierFlags::Command);
-            let link = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
-            if command
-                && link
-                && let Some(url) = request_url(action)
-            {
-                self.send(WebEvent::OpenTab(url));
-                decision.call((WKNavigationActionPolicy::Cancel,));
-                return;
-            }
-            decision.call((WKNavigationActionPolicy::Allow,));
+            let policy = self.policy_for(web_view, action);
+            decision.call((policy,));
         }
 
         /// What WebKit cannot show, or what the server marks as an
@@ -145,8 +186,19 @@ define_class!(
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn did_commit(&self, _web_view: &WKWebView, navigation: Option<&WKNavigation>) {
             self.ivars().committed.set(true);
+            // Another page than Sail's error page: its address is WebKit's.
+            let error_page = navigation.is_some_and(|navigation| {
+                self.ivars()
+                    .error_page
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(shown, _)| std::ptr::eq(&**shown, navigation))
+            });
+            if !error_page {
+                self.ivars().error_page.replace(None);
+            }
             // A new page: its frames report afresh.
             self.ivars().frames.borrow_mut().clear();
             self.ivars().watched_frame.replace(None);
@@ -171,10 +223,11 @@ define_class!(
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
         fn did_fail_provisional(
             &self,
-            _web_view: &WKWebView,
+            web_view: &WKWebView,
             _navigation: Option<&WKNavigation>,
-            _error: &NSError,
+            error: &NSError,
         ) {
+            self.failed(web_view, error);
             self.changed();
         }
 
@@ -202,13 +255,29 @@ define_class!(
             }
             .iter()
             .any(|known| known.to_string() == method);
+            // A certificate the user chose to accept on the error page.
+            let server_trust = unsafe { objc2_foundation::NSURLAuthenticationMethodServerTrust }.to_string();
+            let host = unsafe { space.host() }.to_string();
+            if method == server_trust && TRUSTED.with(|trusted| trusted.borrow().contains(&host)) {
+                let trust: *mut SecTrust = unsafe { msg_send![&*space, serverTrust] };
+                if !trust.is_null() {
+                    let credential: Option<Retained<NSURLCredential>> =
+                        unsafe { msg_send![NSURLCredential::class(), credentialForTrust: trust] };
+                    if let Some(credential) = credential {
+                        completion.call((
+                            NSURLSessionAuthChallengeDisposition::UseCredential,
+                            Retained::as_ptr(&credential).cast_mut(),
+                        ));
+                        return;
+                    }
+                }
+            }
             let window = unsafe { web_view.window() };
             let (true, Some(window)) = (asks_password, window) else {
                 completion.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, null_mut()));
                 return;
             };
             self.send(WebEvent::Attention(self.ivars().tab));
-            let host = unsafe { space.host() }.to_string();
             let message = if unsafe { challenge.previousFailureCount() } > 0 {
                 "Nome utente o password non corretti. Riprova.".to_string()
             } else {
@@ -482,6 +551,7 @@ impl Delegate {
             committed: Cell::new(false),
             frames: RefCell::default(),
             watched_frame: RefCell::default(),
+            error_page: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -525,6 +595,115 @@ impl Delegate {
         self.send(WebEvent::Changed(self.ivars().tab));
     }
 
+    fn policy_for(&self, web_view: &WKWebView, action: &WKNavigationAction) -> WKNavigationActionPolicy {
+        if unsafe { action.shouldPerformDownload() } {
+            return WKNavigationActionPolicy::Download;
+        }
+        let Some(address) = request_url(action) else { return WKNavigationActionPolicy::Allow };
+        let scheme = address.split(':').next().unwrap_or_default().to_ascii_lowercase();
+        // «Continua lo stesso» on the error page of a bad certificate.
+        if let Some(original) = address.strip_prefix("sail-allow-certificate:") {
+            if let Some(host) = host_of(original) {
+                TRUSTED.with(|trusted| trusted.borrow_mut().push(host));
+            }
+            load_address(web_view, original);
+            return WKNavigationActionPolicy::Cancel;
+        }
+        // mailto:, tel:, zoommtg:… belong to other apps.
+        if !sail_core::navigation::is_web_scheme(&scheme) {
+            if let Some(url) = unsafe { action.request().URL() } {
+                let _ = NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+            return WKNavigationActionPolicy::Cancel;
+        }
+        let kind = unsafe { action.navigationType() };
+        let link = kind == WKNavigationType::LinkActivated;
+        let flags = unsafe { action.modifierFlags() };
+        let middle = unsafe { action.buttonNumber() } == 2;
+        if link && (flags.contains(NSEventModifierFlags::Command) || middle) {
+            let background = !flags.contains(NSEventModifierFlags::Shift);
+            self.send(WebEvent::OpenTab { url: address, background });
+            return WKNavigationActionPolicy::Cancel;
+        }
+        // The page's own address, asked for with a plain GET: cleaned and
+        // moved to https before it loads.
+        let main_frame = unsafe { action.targetFrame() }.is_some_and(|frame| unsafe { frame.isMainFrame() });
+        let get = unsafe { action.request().HTTPMethod() }.is_none_or(|method| method.to_string() == "GET");
+        let fresh = link || kind == WKNavigationType::Other;
+        if main_frame && get && fresh {
+            let (strip, upgrade) = NAVIGATION.with(Cell::get);
+            let mut better = if strip { sail_core::navigation::strip_tracking(&address) } else { None };
+            if upgrade {
+                let http_only = HTTP_ONLY.with(|hosts| hosts.borrow().clone());
+                let current = better.clone().unwrap_or_else(|| address.clone());
+                if let Some(https) = sail_core::navigation::https_upgrade(&current, &http_only) {
+                    UPGRADED.with(|upgraded| upgraded.borrow_mut().push(https.clone()));
+                    better = Some(https);
+                }
+            }
+            if let Some(better) = better {
+                load_address(web_view, &better);
+                return WKNavigationActionPolicy::Cancel;
+            }
+        }
+        WKNavigationActionPolicy::Allow
+    }
+
+    /// A page that would not load: back to http if Sail had moved it to
+    /// https, otherwise Sail's own page saying why.
+    fn failed(&self, web_view: &WKWebView, error: &NSError) {
+        let domain = error.domain().to_string();
+        let code = error.code() as i64;
+        let web_kit = domain == "WebKitErrorDomain";
+        // Stopped, replaced by another page, or turned into a download.
+        if (domain == "NSURLErrorDomain" && code == -999) || (web_kit && matches!(code, 102 | 203 | 204)) {
+            return;
+        }
+        let info = error.userInfo();
+        let failing = info
+            .objectForKey(&NSString::from_str("NSErrorFailingURLKey"))
+            .and_then(|value| value.downcast::<NSURL>().ok())
+            .and_then(|url| unsafe { url.absoluteString() })
+            .map(|url| url.to_string())
+            .or_else(|| {
+                info.objectForKey(&NSString::from_str("NSErrorFailingURLStringKey"))
+                    .and_then(|value| value.downcast::<NSString>().ok())
+                    .map(|value| value.to_string())
+            })
+            .or_else(|| unsafe { web_view.URL() }.and_then(|url| unsafe { url.absoluteString() }).map(|url| url.to_string()));
+        let Some(failing) = failing else { return };
+        let failure = if domain == "NSURLErrorDomain" {
+            sail_core::navigation::Failure::from_code(code)
+        } else {
+            sail_core::navigation::Failure::Other
+        };
+        let upgraded = UPGRADED.with(|upgraded| {
+            let mut upgraded = upgraded.borrow_mut();
+            let found = upgraded.iter().position(|address| *address == failing);
+            found.map(|index| upgraded.remove(index)).is_some()
+        });
+        if upgraded && failure.may_be_https() {
+            if let Some(host) = host_of(&failing) {
+                HTTP_ONLY.with(|hosts| hosts.borrow_mut().push(host));
+            }
+            load_address(web_view, &failing.replacen("https://", "http://", 1));
+            return;
+        }
+        let page = sail_core::navigation::error_page(failure, &failing, &error.localizedDescription().to_string());
+        if let Some(url) = unsafe { NSURL::URLWithString(&NSString::from_str(&failing)) } {
+            let navigation = unsafe {
+                web_view.loadSimulatedRequest_responseHTMLString(
+                    &NSURLRequest::requestWithURL(&url),
+                    &NSString::from_str(&page),
+                )
+            };
+            if std::env::var_os("SAIL_DEBUG").is_some() {
+                eprintln!("sail: error page for {failing} ({failure:?}), navigation {:?}", Retained::as_ptr(&navigation));
+            }
+            self.ivars().error_page.replace(Some((navigation, failing)));
+        }
+    }
+
     fn adopt_download(&self, download: &WKDownload) {
         let download = crate::Download::adopt(download, self.ivars().sink.clone());
         self.send(WebEvent::DownloadStarted {
@@ -549,6 +728,14 @@ define_class!(
     struct PageView;
 
     impl PageView {
+        /// WebKit's menu of the right click, in Sail's words: what would
+        /// open a window opens a tab.
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &objc2_app_kit::NSMenu, event: &objc2_app_kit::NSEvent) {
+            let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
+            adjust_page_menu(self, menu);
+        }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: *mut AnyObject) -> bool {
             true
@@ -563,6 +750,27 @@ define_class!(
         }
     }
 );
+
+/// Renames WebKit's «new window» items, which Sail opens as tabs, hides
+/// the frame's own, and adds what the extensions offer for this page.
+fn adjust_page_menu(view: &WKWebView, menu: &objc2_app_kit::NSMenu) {
+    use objc2_app_kit::NSUserInterfaceItemIdentification;
+    let renames = [
+        ("WKMenuItemIdentifierOpenLinkInNewWindow", "Apri link in una nuova scheda"),
+        ("WKMenuItemIdentifierOpenImageInNewWindow", "Apri immagine in una nuova scheda"),
+        ("WKMenuItemIdentifierOpenMediaInNewWindow", "Apri video in una nuova scheda"),
+    ];
+    for item in menu.itemArray().iter() {
+        let Some(identifier) = item.identifier().map(|identifier| identifier.to_string()) else { continue };
+        if let Some((_, title)) = renames.iter().find(|(known, _)| *known == identifier) {
+            item.setTitle(&NSString::from_str(title));
+        }
+        if identifier == "WKMenuItemIdentifierOpenFrameInNewWindow" {
+            item.setHidden(true);
+        }
+    }
+    crate::extensions::add_menu_items(view, menu);
+}
 
 pub struct PageFrameIvars {
     passthrough: Cell<bool>,
@@ -1027,6 +1235,9 @@ impl WebView {
     }
 
     pub fn url(&self) -> Option<String> {
+        if let Some((_, failed)) = self.delegate.ivars().error_page.borrow().as_ref() {
+            return Some(failed.clone());
+        }
         let url = unsafe { self.view.URL() }?;
         Some(unsafe { url.absoluteString() }?.to_string())
     }
@@ -1057,6 +1268,122 @@ impl WebView {
 
     pub fn stop(&self) {
         unsafe { self.view.stopLoading() };
+    }
+
+    /// Starts a paused download again; `sink` hears it as `id`.
+    pub fn resume_download(&self, data: &[u8], id: u64, sink: Sink) {
+        let handler = RcBlock::new(move |download: NonNull<WKDownload>| {
+            // SAFETY: WebKit passes the new download alive.
+            let download = unsafe { download.as_ref() };
+            let download = crate::Download::adopt_as(download, id, sink.clone());
+            sink(WebEvent::DownloadResumed(download));
+        });
+        unsafe {
+            self.view
+                .resumeDownloadFromResumeData_completionHandler(&NSData::with_bytes(data), &handler)
+        };
+    }
+
+    /// The whole page as a PDF, for «Salva come PDF».
+    pub fn create_pdf(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                // SAFETY: WebKit passes the data alive, or null.
+                done(unsafe { data.as_ref() }.map(|data| data.to_vec()));
+            }
+        });
+        unsafe { self.view.createPDFWithConfiguration_completionHandler(None, &handler) };
+    }
+
+    /// The page's HTML as it is now, for «Mostra sorgente».
+    pub fn source(&self, done: impl FnOnce(Option<String>) + 'static) {
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |result: *mut AnyObject, _error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                // SAFETY: WebKit passes the result alive, or null.
+                let text = unsafe { result.as_ref() }
+                    .and_then(|result| result.downcast_ref::<NSString>())
+                    .map(|text| text.to_string());
+                done(text);
+            }
+        });
+        unsafe {
+            self.view.evaluateJavaScript_completionHandler(
+                &NSString::from_str("document.documentElement.outerHTML"),
+                Some(&handler),
+            )
+        };
+    }
+
+    /// Shows `text` as it is, in a fixed-width font, instead of a page.
+    pub fn show_text(&self, title: &str, text: &str) {
+        let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><meta name=color-scheme content=dark><title>{}</title>\
+             <style>body{{margin:0;background:#0b1426;color:#d8deea}}pre{{margin:0;padding:20px;\
+             font:12px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word}}</style>\
+             <pre>{}</pre>",
+            escape(title),
+            escape(text)
+        );
+        unsafe { self.view.loadHTMLString_baseURL(&NSString::from_str(&html), None) };
+    }
+
+    /// WebKit's inspector for the page.
+    pub fn show_inspector(&self) {
+        let inspector: *mut AnyObject = unsafe { msg_send![&*self.view, _inspector] };
+        if let Some(inspector) = unsafe { inspector.as_ref() } {
+            let _: () = unsafe { msg_send![inspector, show] };
+        }
+    }
+
+    /// ⌘⇧R: the page again, without what is cached.
+    pub fn reload_from_origin(&self) {
+        unsafe { self.view.reloadFromOrigin() };
+    }
+
+    /// How much of the page has loaded, from 0 to 1.
+    pub fn progress(&self) -> f64 {
+        unsafe { self.view.estimatedProgress() }
+    }
+
+    /// Whether the page films or listens now.
+    pub fn capturing(&self) -> (bool, bool) {
+        let active = |state: WKMediaCaptureState| state == WKMediaCaptureState::Active;
+        unsafe { (active(self.view.cameraCaptureState()), active(self.view.microphoneCaptureState())) }
+    }
+
+    /// Turns the page's camera and microphone off.
+    pub fn stop_capture(&self) {
+        unsafe {
+            self.view.setCameraCaptureState_completionHandler(WKMediaCaptureState::None, None);
+            self.view.setMicrophoneCaptureState_completionHandler(WKMediaCaptureState::None, None);
+        }
+    }
+
+    /// Silences the page, or gives it its sound back, through WebKit's
+    /// private switch where this WebKit has it.
+    pub fn set_muted(&self, muted: bool) {
+        let available: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(_setPageMuted:)] };
+        if available {
+            // `_WKMediaAudioMuted`.
+            let state: NSUInteger = if muted { 1 } else { 0 };
+            let _: () = unsafe { msg_send![&*self.view, _setPageMuted: state] };
+        }
+    }
+
+    /// The color the site gives itself (`<meta name="theme-color">`), as
+    /// red, green, blue and alpha from 0 to 1.
+    pub fn theme_color(&self) -> Option<[f32; 4]> {
+        let color = unsafe { self.view.themeColor() }?;
+        let color = unsafe { color.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace()) }?;
+        Some([
+            color.redComponent() as f32,
+            color.greenComponent() as f32,
+            color.blueComponent() as f32,
+            color.alphaComponent() as f32,
+        ])
     }
 
     /// WebKit's own record of the page: its back and forward history and

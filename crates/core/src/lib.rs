@@ -8,6 +8,7 @@ mod address;
 pub mod downloads;
 pub mod extensions;
 pub mod history;
+pub mod navigation;
 pub mod order;
 pub mod rects;
 mod pip;

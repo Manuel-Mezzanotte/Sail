@@ -7,6 +7,7 @@
 //! are kept, so it costs no memory until it is selected again. Pages report
 //! back through a channel this view reads.
 
+mod tools;
 mod view;
 
 use std::cell::{Cell, RefCell};
@@ -77,7 +78,15 @@ actions!(
         FindPrevious,
         ToggleSiteAdblock,
         ToggleSidebar,
-        ShowHistory
+        ShowHistory,
+        ReloadFromOrigin,
+        StopLoading,
+        ToggleMute,
+        DuplicateTab,
+        SaveAsPdf,
+        SharePage,
+        ShowInspector,
+        ViewSource
     ]
 );
 
@@ -108,6 +117,36 @@ pub struct ToggleSiteAdblockById(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct SetSitePermission(pub String, pub String, pub Option<bool>);
+
+/// ⌘1…⌘8 select that tab of the sidebar, ⌘9 the last.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SelectTabNumber(pub usize);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct DuplicateTabById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct CloseOtherTabsById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ToggleMuteById(pub TabId);
+
+/// Turns off a tab's camera and microphone.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct StopCaptureById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct PauseDownload(pub u64);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ResumeDownload(pub u64);
 
 /// Clears a site's cookies and data, then reloads the tab in view.
 #[derive(Action, Clone, PartialEq, Deserialize)]
@@ -230,6 +269,15 @@ pub struct Tab {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub media: MediaState,
+    /// How much of the page has loaded, from 0 to 1.
+    pub progress: f64,
+    /// The page films, or listens, now.
+    pub camera: bool,
+    pub microphone: bool,
+    /// The page's sound is off.
+    pub muted: bool,
+    /// The color the site gives itself, as red, green, blue, alpha.
+    pub theme: Option<[f32; 4]>,
     /// WebKit's history and scroll position, kept while the tab sleeps.
     saved_state: Option<Vec<u8>>,
     last_active: Instant,
@@ -255,6 +303,11 @@ impl Tab {
             can_go_back: false,
             can_go_forward: false,
             media: MediaState::default(),
+            progress: 0.,
+            camera: false,
+            microphone: false,
+            muted: false,
+            theme: None,
             saved_state: None,
             last_active: Instant::now(),
             recorded: String::new(),
@@ -296,6 +349,9 @@ impl Tab {
         self.loading = web.is_loading();
         self.can_go_back = web.can_go_back();
         self.can_go_forward = web.can_go_forward();
+        self.progress = web.progress();
+        (self.camera, self.microphone) = web.capturing();
+        self.theme = web.theme_color();
     }
 
     /// WebKit's state of the page, from the open view or kept while asleep.
@@ -410,6 +466,12 @@ pub struct Browser {
     pub sidebar_motion: crate::motion::Motion,
     /// Where each extension's button was drawn, for its popup.
     pub extension_buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Where the address field was drawn, for what opens from it.
+    pub address_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The window's title as last set, and the address last handed to
+    /// Handoff.
+    window_title: String,
+    handoff: Option<String>,
     /// Whether adblock was on when the rules were last applied.
     adblock_on: bool,
     /// The downloads panel at the bottom of the sidebar is open.
@@ -522,6 +584,9 @@ impl Browser {
             cursor_refresh: None,
             sidebar_motion: crate::motion::Motion::at(if cx.global::<Settings>().sidebar_hidden { 1. } else { 0. }),
             extension_buttons: Rc::default(),
+            address_bounds: Rc::default(),
+            window_title: String::new(),
+            handoff: None,
             adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
             docked: None,
@@ -564,6 +629,44 @@ impl Browser {
             }
         })
         .detach();
+    }
+
+    /// A command from `debug-commands` (see `debug.rs`).
+    pub fn debug_command(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
+        let argument = argument.trim().to_string();
+        match command {
+            "open" => {
+                self.open_tab(Some(argument), window, cx);
+                self.focus_page(window, cx);
+            }
+            "load" => self.load_url(argument, window, cx),
+            "toggle-sidebar" => self.on_toggle_sidebar(&ToggleSidebar, window, cx),
+            "downloads" => {
+                self.downloads_open = !self.downloads_open;
+                cx.notify();
+            }
+            "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
+            // `action sail::NewSpace`: any action without data.
+            "action" => match cx.build_action(&argument, None) {
+                Ok(action) => {
+                    window.focus(&self.focus, cx);
+                    window.dispatch_action(action, cx);
+                }
+                Err(error) => eprintln!("sail: no action «{argument}»: {error}"),
+            },
+            _ => {}
+        }
+        let active = self.active_tab();
+        eprintln!(
+            "sail: state: {} tabs, active {:?} «{}» {:?}, sidebar hidden {}, downloads {}",
+            self.tabs.len(),
+            active.map(|tab| tab.id),
+            active.map(|tab| tab.url.as_str()).unwrap_or(""),
+            active.map(|tab| tab.media),
+            cx.global::<Settings>().sidebar_hidden,
+            self.downloads_open,
+        );
     }
 
     fn start_timers(window: &mut Window, cx: &mut Context<Self>) {
@@ -814,6 +917,9 @@ impl Browser {
         );
         web.set_blocking(&rules, blocking);
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
+        if tab.muted {
+            web.set_muted(true);
+        }
         // An extension's page opens afresh: its history is not worth the
         // risk of a state saved before the extension could serve it.
         if is_extension_page(&tab.url) {
@@ -1493,7 +1599,13 @@ impl Browser {
                 cx.activate(true);
                 window.activate_window();
             }
-            WebEvent::OpenTab(url) => self.open_tab(Some(url), window, cx),
+            WebEvent::OpenTab { url, background } => {
+                if background {
+                    self.open_tab_behind(url, cx);
+                } else {
+                    self.open_tab(Some(url), window, cx);
+                }
+            }
             WebEvent::PageFocused(_) => {
                 if !self.focus.is_focused(window) && self.renaming.is_none() {
                     window.focus(&self.focus, cx);
@@ -1520,7 +1632,8 @@ impl Browser {
             }
             WebEvent::DownloadNamed { id, path } => downloads::named(id, path, cx),
             WebEvent::DownloadFinished(id) => downloads::finished(id, cx),
-            WebEvent::DownloadFailed(id) => downloads::failed(id, cx),
+            WebEvent::DownloadFailed { id, resume } => downloads::failed(id, resume, cx),
+            WebEvent::DownloadResumed(download) => downloads::resumed(download, cx),
             WebEvent::Attention(id) => {
                 if self.active != Some(id) && self.tab(id).is_some() {
                     self.activate(Some(id), window, cx);
@@ -2074,10 +2187,13 @@ impl Browser {
         window.focus(&self.focus, cx);
         let site = site_of(&tab.url);
         let mut menu = NativeMenu::new();
+        let muted = tab.muted;
         if opened {
             menu = menu
                 .menu("Ricarica", Box::new(ReloadTabById(id)))
+                .menu("Duplica", Box::new(DuplicateTabById(id)))
                 .menu("Copia indirizzo", Box::new(CopyTabAddress(id)))
+                .menu(if muted { "Riattiva l'audio" } else { "Silenzia" }, Box::new(ToggleMuteById(id)))
                 .separator();
         }
         if let Some(site) = site
@@ -2109,6 +2225,7 @@ impl Browser {
         )
         .separator()
         .menu(if favorite { "Addormenta" } else { "Chiudi scheda" }, Box::new(CloseTabById(id)))
+        .menu_with_disabled("Chiudi le altre schede", favorite, Box::new(CloseOtherTabsById(id)))
         .show(position, window, cx);
     }
 
