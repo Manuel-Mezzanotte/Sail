@@ -1284,6 +1284,22 @@ impl WebView {
         };
     }
 
+    /// A small picture of the page as it is now, as PNG, for the preview
+    /// of its tab.
+    pub fn snapshot(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return done(None) };
+        let configuration = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        unsafe { configuration.setSnapshotWidth(Some(&NSNumber::new_f64(560.))) };
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |image: *mut objc2_app_kit::NSImage, _error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                // SAFETY: WebKit passes the image alive, or null.
+                done(unsafe { image.as_ref() }.and_then(crate::extensions::png));
+            }
+        });
+        unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &handler) };
+    }
+
     /// The whole page as a PDF, for «Salva come PDF».
     pub fn create_pdf(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
         let done = RefCell::new(Some(done));

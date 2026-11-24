@@ -10,7 +10,7 @@ use crate::settings::{self, Settings};
 use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, DuplicateTab, Find, FindNext, FindPrevious, FocusAddress,
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
-    Reload, ReloadFromOrigin, ReopenClosedTab, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
+    Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
     ShowInspector, StopLoading, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
     TogglePictureInPicture, ToggleSidebar, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
@@ -71,6 +71,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-shift-r", ReloadFromOrigin, None),
+        KeyBinding::new("cmd-alt-shift-t", ReopenClosedWindow, None),
         KeyBinding::new("cmd-.", StopLoading, None),
         KeyBinding::new("cmd-shift-m", ToggleMute, None),
         KeyBinding::new("cmd-alt-i", ShowInspector, None),
@@ -122,6 +123,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Nuova scheda", NewTab),
             MenuItem::action("Apri indirizzo…", FocusAddress),
             MenuItem::action("Riapri scheda chiusa", ReopenClosedTab),
+            MenuItem::action("Riapri finestra chiusa", ReopenClosedWindow),
             MenuItem::separator(),
             MenuItem::action("Chiudi scheda", CloseTab),
             MenuItem::action("Chiudi finestra", CloseWindow),

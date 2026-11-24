@@ -373,7 +373,7 @@ fn icon(extension: &str, tab: Option<TabId>, action: &WKWebExtensionAction) -> O
     icon
 }
 
-fn png(image: &NSImage) -> Option<Vec<u8>> {
+pub(crate) fn png(image: &NSImage) -> Option<Vec<u8>> {
     let tiff = image.TIFFRepresentation()?;
     let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
     let png = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;

@@ -39,6 +39,8 @@ pub struct Library {
     browsers: Vec<WeakEntity<Browser>>,
     /// Something only the library knows changed: a window closed.
     dirty: bool,
+    /// The windows closed while others stayed open, the last at the end.
+    closed_windows: Vec<SavedWindow>,
 }
 
 impl Global for Library {}
@@ -201,9 +203,23 @@ pub fn window_closing(browser: &WeakEntity<Browser>, cx: &mut App) {
         save_all(cx);
         return;
     }
+    let saved = browser.upgrade().map(|browser| browser.read(cx).window_session(cx));
     let library = cx.global_mut::<Library>();
     library.browsers.retain(|other| other != browser);
     library.dirty = true;
+    if let Some(saved) = saved {
+        library.closed_windows.push(saved);
+        if library.closed_windows.len() > 5 {
+            library.closed_windows.remove(0);
+        }
+    }
+}
+
+/// «Riapri finestra chiusa»: the last window closed, as it was.
+pub fn reopen_closed_window(cx: &mut App) {
+    let Some(saved) = cx.global_mut::<Library>().closed_windows.pop() else { return };
+    let count = window_count(cx);
+    browser::open_window(saved, Vec::new(), HashMap::new(), count, cx);
 }
 
 /// Adds a favorite for every window; returns its id.

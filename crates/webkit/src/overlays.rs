@@ -16,11 +16,11 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFont, NSLineBreakMode, NSPanel,
+    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel,
     NSTextField, NSTitlePosition, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior,
     NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 
 /// The bubble's height, and the space around its text.
 const BUBBLE_HEIGHT: f64 = 24.;
@@ -201,5 +201,112 @@ impl Drop for StatusBubble {
     fn drop(&mut self) {
         self.hide();
         unsafe { self.panel.close() };
+    }
+}
+
+/// The preview of a tab, beside the sidebar while the pointer rests on it:
+/// a picture of its page, when Sail has one, and its title.
+pub struct TabPreview {
+    host: Retained<NSView>,
+    panel: Retained<NSPanel>,
+    picture: Retained<NSImageView>,
+    title: Retained<NSTextField>,
+    shown: Cell<bool>,
+}
+
+/// The preview's width, and the picture's height.
+const PREVIEW_WIDTH: f64 = 280.;
+const PICTURE_HEIGHT: f64 = 168.;
+
+impl TabPreview {
+    pub fn new(host: NonNull<c_void>) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        // SAFETY: Sail passes its window's live NSView.
+        let host = unsafe { Retained::retain(host.as_ptr().cast::<NSView>()) }?;
+        unsafe {
+            let rect = NSRect::new(NSPoint::ZERO, NSSize::new(PREVIEW_WIDTH, PICTURE_HEIGHT + 40.));
+            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+                NSPanel::alloc(mtm),
+                rect,
+                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            panel.setReleasedWhenClosed(false);
+            panel.setOpaque(false);
+            panel.setBackgroundColor(Some(&NSColor::clearColor()));
+            panel.setHasShadow(true);
+            panel.setIgnoresMouseEvents(true);
+            panel.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenAuxiliary);
+            let card = NSBox::new(mtm);
+            card.setBoxType(NSBoxType::Custom);
+            card.setTitlePosition(NSTitlePosition::NoTitle);
+            card.setContentViewMargins(NSSize::ZERO);
+            card.setCornerRadius(12.);
+            card.setBorderWidth(1.);
+            card.setBorderColor(&NSColor::colorWithSRGBRed_green_blue_alpha(1., 1., 1., 0.08));
+            card.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                0x16 as f64 / 255.,
+                0x22 as f64 / 255.,
+                0x3B as f64 / 255.,
+                0.98,
+            ));
+            panel.setContentView(Some(&card));
+            let picture = NSImageView::new(mtm);
+            picture.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            picture.setWantsLayer(true);
+            card.addSubview(&picture);
+            let title = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+            title.setFont(Some(&NSFont::systemFontOfSize(12.)));
+            title.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.9, 0.92, 0.96, 1.)));
+            title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            card.addSubview(&title);
+            Some(Self { host, panel, picture, title, shown: Cell::new(false) })
+        }
+    }
+
+    /// Shows the preview with its top left at `x, y` from the window's top
+    /// left; without a picture only the title shows.
+    pub fn show(&self, title: &str, png: Option<&[u8]>, x: f64, y: f64) {
+        let Some(window) = (unsafe { self.host.window() }) else { return };
+        let image = png.and_then(|png| NSImage::initWithData(objc2::AnyThread::alloc(), &NSData::with_bytes(png)));
+        let picture_height = if image.is_some() { PICTURE_HEIGHT } else { 0. };
+        let height = picture_height + 34.;
+        unsafe {
+            self.picture.setImage(image.as_deref());
+            self.picture.setHidden(image.is_none());
+            self.picture.setFrame(NSRect::new(
+                NSPoint::new(8., 30.),
+                NSSize::new(PREVIEW_WIDTH - 16., (picture_height - 8.).max(0.)),
+            ));
+            self.title.setStringValue(&NSString::from_str(title));
+            self.title.setFrame(NSRect::new(NSPoint::new(12., 9.), NSSize::new(PREVIEW_WIDTH - 24., 16.)));
+            self.panel.setFrame_display(screen_rect(&window, [x, y, PREVIEW_WIDTH, height]), true);
+            if !self.shown.replace(true) {
+                self.panel.setAlphaValue(0.);
+                window.addChildWindow_ordered(&self.panel, NSWindowOrderingMode::Above);
+                // Fades in, as the system's own previews do.
+                let animator: Retained<NSPanel> = objc2::msg_send![&*self.panel, animator];
+                animator.setAlphaValue(1.);
+            }
+        }
+    }
+
+    pub fn hide(&self) {
+        if !self.shown.replace(false) {
+            return;
+        }
+        unsafe {
+            if let Some(window) = self.host.window() {
+                window.removeChildWindow(&self.panel);
+            }
+            self.panel.orderOut(None);
+        }
+    }
+}
+
+impl Drop for TabPreview {
+    fn drop(&mut self) {
+        self.hide();
     }
 }

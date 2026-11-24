@@ -128,6 +128,32 @@ impl History {
             .map(|count| count.max(0) as u64)
     }
 
+    /// The pages visited most, one per site, for the new tab's page.
+    pub fn most_visited(&self, limit: usize) -> rusqlite::Result<Vec<Page>> {
+        let mut statement = self.connection.prepare(
+            "SELECT url, title, visits, last_visit FROM pages ORDER BY visits DESC, last_visit DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![(limit * 8) as i64], page)?;
+        let mut sites: Vec<String> = Vec::new();
+        let mut pages = Vec::new();
+        for page in rows {
+            let page = page?;
+            let site = url::Url::parse(&page.url)
+                .ok()
+                .and_then(|url| url.host_str().map(|host| host.trim_start_matches("www.").to_string()))
+                .unwrap_or_default();
+            if site.is_empty() || sites.contains(&site) {
+                continue;
+            }
+            sites.push(site);
+            pages.push(page);
+            if pages.len() == limit {
+                break;
+            }
+        }
+        Ok(pages)
+    }
+
     pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<Page>> {
         let mut statement = self.connection.prepare(
             "SELECT url, title, visits, last_visit FROM pages ORDER BY last_visit DESC LIMIT ?1",
@@ -248,6 +274,19 @@ mod tests {
         history.record("https://a.it/100", "cento", 1).unwrap();
         assert!(history.suggest("%", 5).unwrap().is_empty());
         assert!(history.suggest("_", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_most_visited_come_one_per_site() {
+        let history = History::in_memory().unwrap();
+        for _ in 0..3 {
+            history.record("https://www.youtube.com/watch?v=1", "Video", 10).unwrap();
+        }
+        history.record("https://youtube.com/", "YouTube", 11).unwrap();
+        history.record("https://mail.google.com/", "Gmail", 12).unwrap();
+        history.record("https://mail.google.com/", "Gmail", 13).unwrap();
+        let top: Vec<String> = history.most_visited(5).unwrap().into_iter().map(|page| page.url).collect();
+        assert_eq!(top, ["https://www.youtube.com/watch?v=1", "https://mail.google.com/"]);
     }
 
     #[test]

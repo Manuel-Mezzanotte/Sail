@@ -87,6 +87,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_show_history))
             .on_action(cx.listener(Self::on_move_tab_to_space))
             .on_action(cx.listener(Self::on_set_site_permission))
+            .on_action(cx.listener(Self::on_move_tab_to_new_window))
+            .on_action(cx.listener(Self::on_reopen_closed_window))
             .on_action(cx.listener(Self::on_select_tab_number))
             .on_action(cx.listener(Self::on_reload_from_origin))
             .on_action(cx.listener(Self::on_stop_loading))
@@ -108,6 +110,7 @@ impl Render for Browser {
             // sidebar's edge resizes it.
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
                 this.refresh_cursor(cx);
+                this.follow_edge(f32::from(event.position.x), cx);
                 let pressed = event.pressed_button == Some(MouseButton::Left);
                 if this.resizing.is_some() && pressed {
                     let x = f32::from(event.position.x).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
@@ -142,6 +145,12 @@ impl Render for Browser {
             .follow(if hidden { 1. } else { 0. }, motion::SMOOTH, window)
             .clamp(0., 1.);
         let full = self.sidebar_width(cx);
+        // Out for a moment at the window's edge, while hidden.
+        let peek = self
+            .peek_motion
+            .follow(if self.peeking && hidden { 1. } else { 0. }, motion::SMOOTH, window)
+            .clamp(0., 1.);
+        let out = (1. - phase).max(peek);
         root.flex_col()
             .when(phase > 0.001, |root| {
                 root.child(
@@ -163,18 +172,18 @@ impl Render for Browser {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .when(phase < 0.999, |row| {
+                    .when(out > 0.001, |row| {
                         row.child(
                             div()
-                                .w(px(full * (1. - phase)))
+                                .w(px(full * out))
                                 .h_full()
                                 .flex_none()
                                 .overflow_hidden()
                                 .child(
                                     div()
                                         .h_full()
-                                        .ml(px(-full * phase))
-                                        .opacity(1. - phase * 0.6)
+                                        .ml(px(-full * (1. - out)))
+                                        .opacity(1. - (1. - out) * 0.6)
                                         .child(self.render_sidebar(full, cx)),
                                 ),
                         )
@@ -840,6 +849,7 @@ impl Browser {
                 }),
             )
             .active(|row| row.bg(style::veil(0.13)))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.hover_tab(id, *hovered, window, cx)))
             .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| {
                 cx.new(|_| DragPreview::new(dragged.label.clone()))
             })
@@ -1368,6 +1378,7 @@ impl Browser {
                                             }))
                                             .child("Cerca o apri un indirizzo   ⌘T"),
                                     )
+                                    .children(self.render_top_sites(cx))
                             })
                             .child(
                                 canvas(
@@ -1384,6 +1395,62 @@ impl Browser {
                             ),
                     ),
             )
+    }
+}
+
+impl Browser {
+    /// The new tab's page: the sites visited most, a click away.
+    fn render_top_sites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pages = crate::services::HistoryStore::most_visited(cx, 8);
+        if pages.is_empty() {
+            return None;
+        }
+        let tiles = pages.into_iter().enumerate().map(|(index, page)| {
+            let url = page.url.clone();
+            let label: SharedString = if page.title.is_empty() { pretty_url(&page.url).into() } else { page.title.clone().into() };
+            div()
+                .id(("top-site", index))
+                .w(px(112.))
+                .h(px(92.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .rounded(px(12.))
+                .bg(style::veil(0.04))
+                .cursor_pointer()
+                .hover(|tile| tile.bg(style::veil(0.08)))
+                .active(|tile| tile.bg(style::veil(0.12)))
+                .on_click(cx.listener(move |this, _, window, cx| this.load_url(url.clone(), window, cx)))
+                .child(big_site_icon(Favicons::for_page(cx, &page.url), label.clone()))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .text_size(px(11.5))
+                        .text_color(style::muted())
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_center()
+                        .child(label),
+                )
+                .with_animation(("top-site-in", index), motion::entrance(), |tile, delta| {
+                    tile.opacity(delta).mt(px(8. * (1. - delta)))
+                })
+        });
+        Some(
+            div()
+                .mt(px(18.))
+                .max_w(px(500.))
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(10.))
+                .children(tiles)
+                .into_any_element(),
+        )
     }
 }
 

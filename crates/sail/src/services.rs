@@ -45,6 +45,14 @@ impl HistoryStore {
     }
 
     /// The pages visited last, the latest first.
+    pub fn most_visited(cx: &App, limit: usize) -> Vec<Page> {
+        cx.global::<Self>()
+            .0
+            .as_ref()
+            .and_then(|history| history.most_visited(limit).ok())
+            .unwrap_or_default()
+    }
+
     pub fn recent(cx: &App, limit: usize) -> Vec<Page> {
         cx.global::<Self>()
             .0

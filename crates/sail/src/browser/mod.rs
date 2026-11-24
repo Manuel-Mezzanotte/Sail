@@ -7,6 +7,7 @@
 //! are kept, so it costs no memory until it is selected again. Pages report
 //! back through a channel this view reads.
 
+mod arc;
 mod tools;
 mod view;
 
@@ -86,7 +87,8 @@ actions!(
         SaveAsPdf,
         SharePage,
         ShowInspector,
-        ViewSource
+        ViewSource,
+        ReopenClosedWindow
     ]
 );
 
@@ -139,6 +141,10 @@ pub struct ToggleMuteById(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct StopCaptureById(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct MoveTabToNewWindow(pub TabId);
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -472,6 +478,16 @@ pub struct Browser {
     /// Handoff.
     window_title: String,
     handoff: Option<String>,
+    /// Pictures of the tabs' pages as last left, for their previews.
+    previews: HashMap<TabId, Rc<Vec<u8>>>,
+    preview: Option<sail_webkit::overlays::TabPreview>,
+    previewed: Option<TabId>,
+    preview_task: Option<Task<()>>,
+    /// The hidden sidebar is out for a moment, at the window's edge.
+    pub peeking: bool,
+    pub peek_motion: crate::motion::Motion,
+    /// The tab closing goes elsewhere: not among the closed tabs.
+    quiet_close: bool,
     /// Whether adblock was on when the rules were last applied.
     adblock_on: bool,
     /// The downloads panel at the bottom of the sidebar is open.
@@ -587,6 +603,13 @@ impl Browser {
             address_bounds: Rc::default(),
             window_title: String::new(),
             handoff: None,
+            previews: HashMap::new(),
+            preview: None,
+            previewed: None,
+            preview_task: None,
+            peeking: false,
+            peek_motion: crate::motion::Motion::at(0.),
+            quiet_close: false,
             adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
             docked: None,
@@ -1085,6 +1108,7 @@ impl Browser {
             if let Some(status) = &self.status {
                 status.hide();
             }
+            self.keep_preview(previous, cx);
             self.leave(previous, true, cx);
             if let Some(tab) = self.tab_mut(previous) {
                 tab.last_active = Instant::now();
@@ -1148,7 +1172,7 @@ impl Browser {
                 .copied()
         });
 
-        if let (Place::Space(space), true) = (place, self.tabs[index].opened()) {
+        if let (Place::Space(space), true, false) = (place, self.tabs[index].opened(), self.quiet_close) {
             let tab = &self.tabs[index];
             self.closed.push(ClosedTab {
                 url: tab.url.clone(),
@@ -1170,6 +1194,10 @@ impl Browser {
             }
         }
         self.tabs.remove(index);
+        self.previews.remove(&id);
+        if self.previewed == Some(id) {
+            self.hide_preview();
+        }
         if was_active {
             self.active = None;
             self.activate(next, window, cx);
@@ -2225,6 +2253,7 @@ impl Browser {
         )
         .separator()
         .menu(if favorite { "Addormenta" } else { "Chiudi scheda" }, Box::new(CloseTabById(id)))
+        .menu_with_disabled("Sposta in una nuova finestra", favorite || !opened, Box::new(MoveTabToNewWindow(id)))
         .menu_with_disabled("Chiudi le altre schede", favorite, Box::new(CloseOtherTabsById(id)))
         .show(position, window, cx);
     }
