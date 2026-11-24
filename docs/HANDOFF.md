@@ -174,10 +174,18 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
   - Il bordo da prendere è largo 8 punti, dentro la barra laterale: passandoci sopra compare una linea sottile, durante il trascinamento la linea diventa del colore d'accento e il cursore resta quello del ridimensionamento anche sopra la pagina (`set_window_cursor_style` in un `canvas`).
   - Un doppio clic sul bordo torna alla larghezza di partenza, 248 punti (`reset_sidebar_width`).
   - Durante il trascinamento la larghezza vive solo nel browser (`resizing`) e si scrive in `settings.json` al rilascio: le finestre osservano le impostazioni, e riscriverle a ogni movimento sarebbe inutile.
-- **Il pulsante della barra laterale** sta subito dopo i pallini della finestra, nello stesso punto con la barra aperta e con la barra nascosta (`render_sidebar_toggle`): chiude la barra (icona `panel-left-close`) o la riapre (`panel-left-open`). Le frecce e «Ricarica» stanno a destra nella riga in alto.
+- **Il pulsante della barra laterale** sta dopo i pallini della finestra, a 86 punti dal bordo, nello stesso punto con la barra aperta e con la barra nascosta (`render_sidebar_toggle`): 30 punti, icona da 18. Chiude la barra (`panel-left-close`) o la riapre (`panel-left-open`). Le frecce e «Ricarica» stanno a destra nella riga in alto.
 - **⌘S, o quel pulsante, nasconde la barra laterale.** Al suo posto una barra sottile in alto: i pallini, il pulsante per riaprirla, le frecce, l'indirizzo al centro e i pulsanti delle estensioni a destra. Un video agganciato va nel PiP di sistema, e con la barra nascosta i video non si agganciano.
-- **Lo zoom della pagina**, quando non è al 100%, sta dentro il campo dell'indirizzo, a destra, come in Safari: un clic lo azzera.
+- **Lo scorrimento della barra laterale** segue una molla (`motion::Motion`, con `SpringConfig::step` di GPUI): una sola disposizione per ogni momento, con la «fase» da 0 (barra fuori) a 1 (via). La barra laterale si stringe e scivola a sinistra mentre la barra sottile scende dall'alto; il pannello della pagina sposta i suoi margini con lei. Una molla cambiata a metà riparte da dove si trova, senza scatti. Durante lo scorrimento la pagina si ridimensiona a ogni fotogramma.
+- **Le altre animazioni** (`motion.rs`): le schede, il contenuto di uno spazio e la vista dei download entrano con dissolvenza e scivolamento (`with_animation` di GPUI, 260 ms, ease-out); la barra comandi scende un poco apparendo; la striscia della ricerca si apre verso il basso; il pallino dello spazio attuale cresce su una molla; i pulsanti si scuriscono alla pressione (`active`). GPUI non sa animare il passaggio del mouse (`hover`), che resta istantaneo.
+- **Nel campo dell'indirizzo**, a destra:
+  - lo zoom della pagina, quando non è al 100%, come in Safari: un clic lo azzera;
+  - il pulsante del **PiP a mano**, quando la pagina ha un video in riproduzione: acceso mentre il video è nel PiP;
+  - il pulsante delle **impostazioni del sito** (`show_site_menu`), un menu di macOS: l'adblock del sito, fotocamera, microfono e posizione (chiedi, consenti, blocca), lo zoom, il PiP, «Copia indirizzo», «Cancella cookie e dati del sito» (`system::clear_site_data`, i record di WebKit con il nome del sito) e «Impostazioni dei siti…».
+- **I download nella barra laterale:** la freccia in basso non apre più un riquadro sopra le schede, ma cambia il contenuto della barra laterale, come in Zen e Arc: in alto il titolo con la freccia per tornare alle schede e «Apri cartella», poi gli ultimi 60 download.
 - **Il cursore a manina** su tutto ciò che si clicca. GPUI rimette il cursore solo quando cambia quello che ha scelto lui, mentre le pagine di WebKit lo cambiano da sole, a volte in ritardo: tornando dalla pagina su un pulsante restava la freccia della pagina. Ora a ogni movimento del mouse fuori dalle pagine Sail ricostruisce i rettangoli del cursore della finestra (`webkit::refresh_cursor`, `invalidateCursorRectsForView`), e lo rifà 150 ms dopo l'ultimo movimento, quando l'ultimo cambio della pagina è arrivato. I pulsanti spenti (indietro senza pagina precedente, per esempio) tengono apposta la freccia.
+- **Il cursore dentro le pagine:** GPUI stende un solo rettangolo del cursore su tutta la sua vista, pagine comprese, e AppKit teneva la freccia di GPUI anche sui link dei siti. Sail aggiunge alla classe della vista di GPUI (`GPUIView`) un suo `addCursorRect:cursor:` (`keep_cursor_rects_off_pages`, con il runtime di Objective-C) che passa ad AppKit il rettangolo meno le pagine visibili (`core::rects::subtract`, con i test): sopra una pagina decide WebKit. Quando una pagina si sposta, si mostra o si nasconde, i rettangoli si rifanno (`pages_moved`).
+- **Il primo clic su una finestra sullo sfondo** arriva alla pagina, come in Chrome (`acceptsFirstMouse` della `PageView`): prima serviva un clic per portare avanti la finestra e un altro per la pagina.
 - **⌘Y, la cronologia:** la barra comandi in modalità cronologia (`PaletteMode::History`). A campo vuoto mostra le ultime pagine, scrivendo quelle che corrispondono, con «quanto tempo fa» (`history::ago`). Una pagina scelta si apre in una scheda nuova.
 
 ### Memoria, YouTube, frame incorporati, estensioni
@@ -236,11 +244,13 @@ In `configure` (`mac.rs`):
 ### Il PiP automatico
 
 Le regole stanno in `core/src/pip.rs` (`AutoPip`) e sono testate:
-- un video va in PiP da solo quando la sua scheda **esce dalla vista** mentre qualcuno lo guarda: cambio scheda, passaggio a un'altra app, finestra non più visibile (altra scrivania, altro schermo, ridotta a icona);
+- un video va in PiP da solo quando la sua scheda **esce dalla vista** mentre qualcuno lo guarda: cambio scheda, oppure finestra che non si vede più (coperta da altre, altra scrivania, ridotta a icona). Passare a un'altra app o cliccare sull'altro schermo non basta: se la finestra si vede ancora, il video resta nella pagina (richiesta dell'autore del 24 novembre, con due schermi);
 - torna nella pagina quando la scheda torna in vista, **solo se ce l'ha mandato Sail**; un PiP aperto a mano (⌘⇧P) è dell'utente;
 - un solo video alla volta.
 
-La finestra sa di essere «in vista» con `observe_window_activation` e `observe_window_visibility` di GPUI.
+La finestra sa di essere «in vista» con `observe_window_visibility` di GPUI, che segue `windowDidChangeOcclusionState` di AppKit: basta che una parte della finestra si veda. Il primo piano conta solo per nascondere la bolla del link.
+
+Quando il PiP si apre, Sail cerca le finestre del PiP nel suo processo (classi con «PIP» nel nome) e alza la loro misura massima al 90% dello schermo (`system::enlarge_pip_windows`): macOS le fermava piccole. Da verificare a mano se macOS rispetta il nuovo limite trascinando l'angolo.
 
 Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode('picture-in-picture')` sul video in riproduzione più grande. Va lanciato con `evaluateJavaScript`, che per WebKit vale come gesto dell'utente. **La pagina deve essere ancora visibile** quando WebKit avvia il PiP. Per questo, cambiando scheda, la pagina vecchia diventa trasparente (`fade_out`), non nascosta, e viene nascosta solo 700 ms dopo (`PIP_SETTLE`), lasciando a WebKit l'animazione. Il pulsante del PiP che riporta il video nella pagina chiama il metodo privato del delegato `_webViewFullscreenMayReturnToInline:`: Sail riapre quella scheda e porta avanti l'app.
 
@@ -323,7 +333,7 @@ Quando una pagina riferisce la sua icona, Sail la scarica una volta con `curl` e
 - **Il nome:** il file va in `~/Downloads`, con il primo nome libero (`report.pdf`, `report (1).pdf`…). Il nome perde le cartelle e i punti iniziali che un server ci avesse messo (`unique_destination`, testato).
 - **A fine download** il file viene marcato con l'attributo di quarantena (`com.apple.quarantine`), come fa Safari, così macOS lo controlla alla prima apertura.
 - **L'avanzamento** si legge ogni 400 ms dal `progress` del download.
-- **Il pannello:** la freccia in basso a sinistra mostra l'avanzamento. Apre l'elenco degli ultimi download: clic per aprire il file, cartella per vederlo nel Finder, × per annullare uno in corso, clic destro per toglierlo dall'elenco.
+- **La vista dei download:** la freccia in basso a sinistra mostra l'avanzamento e cambia il contenuto della barra laterale con l'elenco degli ultimi download: clic per aprire il file, cartella per vederlo nel Finder, × per annullare uno in corso, clic destro per toglierlo dall'elenco. La freccia in cima riporta alle schede.
 - **La memoria:** gli ultimi 30 download finiti sono ricordati in `downloads.json`.
 - **Schede aperte solo per scaricare:** una scheda che non ha mai mostrato una pagina, per esempio quella aperta per un link a un file, si chiude da sola. Attenzione: per capirlo non basta l'`URL` della vista, che WebKit imposta già durante il caricamento. Serve il segnale `committed` del delegato.
 
@@ -400,7 +410,7 @@ Il 24 novembre, su richiesta dell'autore: il pulsante della barra laterale, il b
 
 ### Come è stato verificato
 
-- **62 test** (52 in `core`, 7 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **64 test** (54 in `core`, 7 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -480,7 +490,14 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - il bordo della barra laterale: la linea passandoci sopra, il trascinamento, il doppio clic che torna a 248 punti;
   - una diretta di Twitch con le pubblicità (con l'audio!);
   - estensioni vere dal Chrome Web Store con una finestrella: uBlock Origin Lite, Bitwarden, Dark Reader; il foglio dei permessi con le tre risposte;
-  - le finestrelle nella barra sottile, sotto il pulsante.
+  - le finestrelle nella barra sottile, sotto il pulsante;
+- del 24 novembre, seconda parte (non provabili sullo sfondo: la finestra di prova era coperta e macOS non la ridisegnava):
+  - il cursore a manina sui link e sui pulsanti dentro i siti (YouTube);
+  - con due schermi: video sullo schermo del Mac, clic sull'altro schermo, il video non va nel PiP; con la finestra coperta o su un'altra scrivania sì;
+  - il primo clic su un video in una finestra sullo sfondo;
+  - il pulsante PiP nel campo dell'indirizzo e il PiP che si allarga più di prima;
+  - il menu delle impostazioni del sito: adblock, permessi, zoom, «Cancella cookie e dati del sito»;
+  - la barra laterale che scorre, i download nella barra laterale, le schede e gli spazi che entrano.
 
 ### Punti deboli noti
 

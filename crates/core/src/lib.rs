@@ -9,6 +9,7 @@ pub mod downloads;
 pub mod extensions;
 pub mod history;
 pub mod order;
+pub mod rects;
 mod pip;
 pub mod session;
 pub mod sites;

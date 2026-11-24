@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView};
 use objc2_foundation::{
@@ -549,6 +549,11 @@ define_class!(
     struct PageView;
 
     impl PageView {
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: *mut AnyObject) -> bool {
+            true
+        }
+
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             if self.ivars().passthrough.get() {
@@ -763,6 +768,7 @@ impl WebView {
         config: &WKWebViewConfiguration,
         mtm: MainThreadMarker,
     ) -> Self {
+        keep_cursor_rects_off_pages();
         let delegate = Delegate::new(tab, sink, host.clone(), mtm);
         unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
@@ -861,12 +867,14 @@ impl WebView {
             self.view
                 .setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height)));
         }
+        pages_moved(&self.host);
     }
 
     /// Lets clicks through to the window, or gives them back to the page.
     pub fn set_passthrough(&self, passthrough: bool) {
         self.view.ivars().passthrough.set(passthrough);
         self.frame_view.ivars().passthrough.set(passthrough);
+        pages_moved(&self.host);
     }
 
     /// The zoom chosen for the page's site (⌘+, ⌘−).
@@ -998,6 +1006,7 @@ impl WebView {
             self.frame_view.setAlphaValue(1.0);
             self.frame_view.setHidden(!visible);
         }
+        pages_moved(&self.host);
     }
 
     /// Makes the page invisible while WebKit still counts it as shown, so a
@@ -1250,11 +1259,73 @@ pub fn refresh_cursor(host: NonNull<c_void>) {
     let host = unsafe { host.cast::<NSView>().as_ref() };
     let Some(window) = (unsafe { host.window() }) else { return };
     let point = unsafe { host.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None) };
-    let over_page = unsafe { host.subviews() }.iter().any(|view| {
-        view.isKindOfClass(PageFrame::class()) && !view.isHidden() && contains(view.frame(), point)
-    });
+    let over_page = page_frames(host).into_iter().any(|frame| contains(frame, point));
     if !over_page {
         unsafe { window.invalidateCursorRectsForView(host) };
+    }
+}
+
+/// The pages shown in the window's view that take their own clicks (not
+/// the docked video, which is part of the sidebar), where they stand.
+fn page_frames(host: &NSView) -> Vec<NSRect> {
+    unsafe { host.subviews() }
+        .iter()
+        .filter(|view| view.isKindOfClass(PageFrame::class()) && !view.isHidden())
+        .filter(|view| {
+            // SAFETY: the class was just checked.
+            let frame = unsafe { &*(Retained::as_ptr(view).cast::<PageFrame>()) };
+            !frame.ivars().passthrough.get()
+        })
+        .map(|view| view.frame())
+        .collect()
+}
+
+/// Tells AppKit the pages moved, so the cursor rectangles follow them.
+fn pages_moved(host: &NSView) {
+    if let Some(window) = unsafe { host.window() } {
+        unsafe { window.invalidateCursorRectsForView(host) };
+    }
+}
+
+/// AppKit's `addCursorRect:cursor:` of `NSView`, kept by
+/// `keep_cursor_rects_off_pages`.
+static NSVIEW_ADD_CURSOR_RECT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// GPUI lays a single cursor rectangle over its whole view, pages included.
+/// AppKit then keeps GPUI's arrow over the pages, and WebKit's own cursor
+/// (the hand over a link, the I-beam over text) never shows. Sail adds
+/// GPUI's view its own `addCursorRect:cursor:`, which leaves the pages
+/// out, so over a page WebKit decides.
+fn keep_cursor_rects_off_pages() {
+    NSVIEW_ADD_CURSOR_RECT.get_or_init(|| {
+        let selector = sel!(addCursorRect:cursor:);
+        let Some(gpui_view) = AnyClass::get(c"GPUIView") else { return 0 };
+        let Some(method) = NSView::class().instance_method(selector) else { return 0 };
+        let original = method.implementation() as usize;
+        unsafe {
+            let types = objc2::ffi::method_getTypeEncoding(method);
+            let ours: unsafe extern "C-unwind" fn(&NSView, Sel, NSRect, *mut AnyObject) = add_cursor_rect;
+            objc2::ffi::class_addMethod(
+                (gpui_view as *const AnyClass).cast_mut(),
+                selector,
+                std::mem::transmute::<unsafe extern "C-unwind" fn(&NSView, Sel, NSRect, *mut AnyObject), objc2::runtime::Imp>(ours),
+                types,
+            );
+        }
+        original
+    });
+}
+
+unsafe extern "C-unwind" fn add_cursor_rect(this: &NSView, selector: Sel, rect: NSRect, cursor: *mut AnyObject) {
+    let Some(&original) = NSVIEW_ADD_CURSOR_RECT.get().filter(|original| **original != 0) else { return };
+    // SAFETY: the address is NSView's own implementation of this selector.
+    let original: unsafe extern "C-unwind" fn(&NSView, Sel, NSRect, *mut AnyObject) =
+        unsafe { std::mem::transmute(original) };
+    let corners = |rect: NSRect| [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height];
+    let holes: Vec<[f64; 4]> = page_frames(this).into_iter().map(corners).collect();
+    for [x, y, width, height] in sail_core::rects::subtract(corners(rect), &holes) {
+        let piece = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        unsafe { original(this, selector, piece, cursor) };
     }
 }
 

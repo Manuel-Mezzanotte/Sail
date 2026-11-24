@@ -5,12 +5,14 @@
 
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWorkspace};
-use objc2_foundation::{NSBundle, NSDate, NSError, NSFileManager, NSString, NSURL};
-use objc2_web_kit::WKWebsiteDataStore;
+use objc2::rc::Retained;
+use objc2_foundation::{NSArray, NSBundle, NSDate, NSError, NSFileManager, NSString, NSURL};
+use objc2_web_kit::{WKWebsiteDataRecord, WKWebsiteDataStore};
 use sail_core::MemoryPressure;
 
 unsafe extern "C" {
@@ -103,6 +105,62 @@ pub fn clear_website_data(profile: Option<&str>, done: impl FnOnce() + 'static) 
             &NSDate::distantPast(),
             &handler,
         );
+    }
+}
+
+/// Removes one site's cookies, storage and cache from Sail's profile: the
+/// records WebKit keeps under that site's name.
+pub fn clear_site_data(profile: Option<&str>, site: &str, done: impl FnOnce() + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let store = profile
+        .and_then(|profile| crate::mac::data_store(profile, mtm))
+        .unwrap_or_else(|| unsafe { WKWebsiteDataStore::defaultDataStore(mtm) });
+    let site = site.trim_start_matches("www.").to_string();
+    let done = RefCell::new(Some(done));
+    let kept = store.clone();
+    let types = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
+    let types_again = types.clone();
+    let fetched = RcBlock::new(move |records: NonNull<NSArray<WKWebsiteDataRecord>>| {
+        // SAFETY: WebKit passes the array alive for the call.
+        let records = unsafe { records.as_ref() };
+        let matching: Vec<Retained<WKWebsiteDataRecord>> = records
+            .iter()
+            .filter(|record| {
+                let name = unsafe { record.displayName() }.to_string();
+                name == site || site.ends_with(&format!(".{name}"))
+            })
+            .collect();
+        let done = RefCell::new(done.borrow_mut().take());
+        let finished = RcBlock::new(move || {
+            if let Some(done) = done.borrow_mut().take() {
+                done();
+            }
+        });
+        let matching = NSArray::from_retained_slice(&matching);
+        unsafe { kept.removeDataOfTypes_forDataRecords_completionHandler(&types_again, &matching, &finished) };
+    });
+    unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &fetched) };
+}
+
+/// Lets the picture-in-picture windows grow to most of their screen: by
+/// default macOS stops them at a small size. They belong to Sail's own
+/// process, as `PIPPanel` windows.
+pub fn enlarge_pip_windows() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    for window in app.windows().iter() {
+        let class = window.class().name().to_string_lossy().to_string();
+        if !class.contains("PIP") {
+            continue;
+        }
+        let Some(screen) = window.screen() else { continue };
+        let area = screen.visibleFrame().size;
+        let largest = objc2_foundation::NSSize::new(area.width * 0.9, area.height * 0.9);
+        window.setMaxSize(largest);
+        window.setContentMaxSize(largest);
+        if std::env::var_os("SAIL_DEBUG").is_some() {
+            eprintln!("sail: {class} may grow to {largest:?}");
+        }
     }
 }
 

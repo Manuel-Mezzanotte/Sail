@@ -3,9 +3,10 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
+    AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, img, linear_color_stop,
+    SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, img,
+    linear_color_stop,
     linear_gradient, prelude::*, px,
 };
 use gpui_component::input::Input;
@@ -14,7 +15,7 @@ use sail_webkit::extensions::Action;
 
 use super::{
     Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward, NewSpace,
-    NewTab, Reload, SpaceId, Tab, ToggleSidebar, ZoomReset, place,
+    NewTab, Reload, SpaceId, Tab, TogglePictureInPicture, ToggleSidebar, ZoomReset, place,
 };
 use sail_core::downloads::format_size;
 
@@ -22,13 +23,15 @@ use crate::downloads::{self, Downloads, Item, Status};
 use crate::services::Favicons;
 use crate::settings::{self, SIDEBAR_MAX, SIDEBAR_MIN, Settings};
 use crate::style;
-use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon};
+use crate::motion;
+use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon, sized_icon};
 
 /// Favorites per row.
 const FAVORITE_COLUMNS: usize = 3;
 
-/// Where the traffic lights end, from the window's left edge.
-const TRAFFIC_LIGHTS: f32 = 76.;
+/// Where the row after the traffic lights starts, from the window's left
+/// edge: the lights end at 77 points.
+const TRAFFIC_LIGHTS: f32 = 86.;
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -82,6 +85,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_show_history))
             .on_action(cx.listener(Self::on_move_tab_to_space))
+            .on_action(cx.listener(Self::on_set_site_permission))
+            .on_action(cx.listener(Self::on_clear_site_data))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -114,15 +119,52 @@ impl Render for Browser {
                     cx.notify();
                 }),
             );
-        if hidden {
-            root.flex_col()
-                .child(self.render_compact_bar(cx))
-                .child(self.render_page(true, cx))
-        } else {
-            root.flex_row()
-                .child(self.render_sidebar(width, cx))
-                .child(self.render_page(false, cx))
-        }
+        // 0 with the sidebar out, 1 with it away: the sidebar slides off to
+        // the left while the slim bar comes down from the top, on a spring.
+        let phase = self
+            .sidebar_motion
+            .follow(if hidden { 1. } else { 0. }, motion::SMOOTH, window)
+            .clamp(0., 1.);
+        let full = self.sidebar_width(cx);
+        root.flex_col()
+            .when(phase > 0.001, |root| {
+                root.child(
+                    div()
+                        .h(px(style::TOP_ROW * phase))
+                        .flex_none()
+                        .overflow_hidden()
+                        .opacity(phase)
+                        .child(
+                            div()
+                                .mt(px(-style::TOP_ROW * (1. - phase)))
+                                .child(self.render_compact_bar(cx)),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .when(phase < 0.999, |row| {
+                        row.child(
+                            div()
+                                .w(px(full * (1. - phase)))
+                                .h_full()
+                                .flex_none()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .ml(px(-full * phase))
+                                        .opacity(1. - phase * 0.6)
+                                        .child(self.render_sidebar(full, cx)),
+                                ),
+                        )
+                    })
+                    .child(self.render_page(phase, cx)),
+            )
     }
 }
 
@@ -184,7 +226,7 @@ impl Browser {
     fn render_extension_button(&self, action: Action, in_sidebar: bool, cx: &mut Context<Self>) -> AnyElement {
         let extension = action.extension.clone();
         let buttons = self.extension_buttons.clone();
-        let drawn = extension.clone();
+        let drawn = format!("{extension}:{in_sidebar}");
         let icon_element = match &action.icon {
             Some(png) => img(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
                 .size(px(16.))
@@ -246,12 +288,24 @@ impl Browser {
     /// Hides the sidebar, or brings it back: the same place in both, right
     /// after the traffic lights.
     fn render_sidebar_toggle(&self, hidden: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        icon_button(
-            "toggle-sidebar",
-            if hidden { "icons/panel-left-open.svg" } else { "icons/panel-left-close.svg" },
-            true,
-            cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)),
-        )
+        div()
+            .id(if hidden { "show-sidebar" } else { "hide-sidebar" })
+            .size(px(30.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|button| button.bg(style::veil(0.08)))
+            .active(|button| button.bg(style::veil(0.14)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)))
+            .child(sized_icon(
+                if hidden { "icons/panel-left-open.svg" } else { "icons/panel-left-close.svg" },
+                style::muted(),
+                18.,
+            ))
     }
 
     fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -266,7 +320,9 @@ impl Browser {
             .child(self.render_top_row(cx))
             .child(self.render_address(cx))
             .children(self.render_extensions(true, cx))
-            .child(
+            .child(if self.downloads_open {
+                self.render_downloads(cx).into_any_element()
+            } else {
                 div()
                     .id("sidebar-scroll")
                     .flex_1()
@@ -279,11 +335,18 @@ impl Browser {
                     .children(self.render_favorites(cx))
                     .child(self.render_space_header(cx))
                     .child(self.render_new_tab_row(cx))
-                    .children(self.render_tabs(cx)),
-            )
+                    .children(self.render_tabs(cx))
+                    // A space shown, or the tabs back from the downloads,
+                    // come in from the left.
+                    .with_animation(
+                        SharedString::from(format!("space-{}", self.current_space().id)),
+                        motion::entrance(),
+                        |content, delta| content.opacity(delta).ml(px(-14. * (1. - delta))),
+                    )
+                    .into_any_element()
+            })
             .children(self.docked.map(|_| self.render_dock(cx)))
             .child(self.render_bottom_bar(cx))
-            .children(self.downloads_open.then(|| self.render_downloads(width, cx)))
             .child(
                 div()
                     .id("sidebar-edge")
@@ -397,6 +460,9 @@ impl Browser {
         let secure = url.as_deref().is_some_and(|url| url.starts_with("https://"));
         let zoom = self.active_zoom();
         let zoomed = tab.is_some() && (zoom - 1.0).abs() > 0.001;
+        let media = tab.map(|tab| tab.media).unwrap_or_default();
+        let video = media.playing || media.watching || media.pip;
+        let site = tab.is_some_and(|tab| sail_core::sites::site_of(&tab.url).is_some());
         div()
             .id("address")
             .mx(px(10.))
@@ -445,7 +511,33 @@ impl Browser {
                             cx.stop_propagation();
                             this.on_zoom_reset(&ZoomReset, window, cx);
                         }))
-                        .child(sail_core::sites::zoom_label(zoom)),
+                        .child(sail_core::sites::zoom_label(zoom))
+                        .with_animation("zoom-in", motion::entrance(), |pill, delta| pill.opacity(delta)),
+                )
+            })
+            // Picture-in-picture by hand, for the video in view.
+            .when(video, |bar| {
+                bar.child(
+                    address_button("address-pip", "icons/picture-in-picture-2.svg", media.pip)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.on_toggle_pip(&TogglePictureInPicture, window, cx);
+                        }))
+                        .with_animation("pip-in", motion::entrance(), |button, delta| button.opacity(delta)),
+                )
+            })
+            // The site's own settings: adblock, permissions, zoom, data.
+            .when(site, |bar| {
+                bar.child(
+                    address_button("site-settings", "icons/sliders-horizontal.svg", false)
+                        .mr(px(-5.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.show_site_menu(event.position, window, cx);
+                            }),
+                        ),
                 )
             })
     }
@@ -479,7 +571,7 @@ impl Browser {
                     .into_any_element(),
             );
         }
-        let tile_width = (self.sidebar_width_now(cx) - 20. - 6. * (FAVORITE_COLUMNS as f32 - 1.))
+        let tile_width = (self.sidebar_width(cx) - 20. - 6. * (FAVORITE_COLUMNS as f32 - 1.))
             / FAVORITE_COLUMNS as f32;
         let tiles = favorites.iter().map(|tab| {
             let id = tab.id;
@@ -686,6 +778,7 @@ impl Browser {
                     this.show_tab_menu(id, event.position, window, cx);
                 }),
             )
+            .active(|row| row.bg(style::veil(0.13)))
             .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| {
                 cx.new(|_| DragPreview::new(dragged.label.clone()))
             })
@@ -734,6 +827,9 @@ impl Browser {
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tab(id, window, cx)))
                     .child(icon("icons/x.svg", style::muted())),
             )
+            .with_animation(("tab-in", id as usize), motion::entrance(), |row, delta| {
+                row.opacity(delta).ml(px(-10. * (1. - delta)))
+            })
     }
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -756,11 +852,16 @@ impl Browser {
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
                     this.drop_tab(dragged.id, DropTarget::Space(space_id), window, cx);
                 }))
+                .active(|dot| dot.bg(style::veil(0.12)))
                 .child(
-                    div()
-                        .size(px(if current { 8. } else { 6. }))
-                        .rounded_full()
-                        .bg(if current { style::text() } else { style::faint() }),
+                    div().rounded_full().with_spring(
+                        ("dot", space_id as usize),
+                        SpringAnimation::new(motion::LIVELY).to(current),
+                        |dot, phase| {
+                            dot.size(px(6. + 2. * phase.0.max(0.)))
+                                .bg(phase.interpolate_clamped(style::faint(), style::text()))
+                        },
+                    ),
                 )
         });
         let overall = cx.global::<Downloads>().overall();
@@ -812,8 +913,8 @@ impl Browser {
     }
 
     /// Recent downloads, above the bottom bar: a click opens the file.
-    fn render_downloads(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let items: Vec<Item> = cx.global::<Downloads>().items.iter().take(8).cloned().collect();
+    fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let items: Vec<Item> = cx.global::<Downloads>().items.iter().take(60).cloned().collect();
         let rows = items.into_iter().map(|item| {
             let id = item.id;
             let path = item.path.clone();
@@ -846,6 +947,7 @@ impl Browser {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(|row| row.bg(style::veil(0.07)))
+                .active(|row| row.bg(style::veil(0.12)))
                 .on_click(move |_, _, _| {
                     if let Some(path) = &path {
                         downloads::open(path);
@@ -932,30 +1034,43 @@ impl Browser {
         let empty = cx.global::<Downloads>().items.is_empty();
 
         div()
-            .id("downloads-panel")
-            .absolute()
-            .left(px(10.))
-            .right(px(10.))
-            .bottom(px(48. + if self.docked.is_some() { dock_height(width) + 6. } else { 0. }))
-            .p(px(6.))
+            .id("downloads-view")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(10.))
+            .pb(px(10.))
             .flex()
             .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(style::veil(0.08))
-            .bg(style::color(style::POPOVER))
-            .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(6.))
+                    .mt(px(14.))
+                    .mb(px(4.))
+                    .h(px(28.))
                     .flex()
                     .items_center()
+                    .gap(px(4.))
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(style::muted())
+                    .child(
+                        div()
+                            .id("downloads-back")
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|button| button.bg(style::veil(0.08)))
+                            .active(|button| button.bg(style::veil(0.14)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.downloads_open = false;
+                                cx.notify();
+                            }))
+                            .child(icon("icons/chevron-left.svg", style::muted())),
+                    )
                     .child(div().flex_1().child("Download"))
                     .child(
                         div()
@@ -973,14 +1088,22 @@ impl Browser {
             .when(empty, |panel| {
                 panel.child(
                     div()
-                        .px(px(8.))
-                        .py(px(10.))
-                        .text_size(px(12.))
+                        .mt(px(40.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .text_size(px(12.5))
                         .text_color(style::faint_text())
+                        .child(sized_icon("icons/arrow-down-to-line.svg", style::faint(), 22.))
                         .child("Nessun download"),
                 )
             })
             .children(rows)
+            // From the right, as a page that opens over the tabs.
+            .with_animation("downloads-in", motion::entrance(), |view, delta| {
+                view.opacity(delta).ml(px(18. * (1. - delta)))
+            })
     }
 
     /// The docked video and its controls, above the bottom bar.
@@ -991,7 +1114,7 @@ impl Browser {
         let title = tab.map(Tab::label).unwrap_or_default();
         let content = self.content.clone();
         let pressed = self.dock_press.is_some();
-        let width = self.sidebar_width_now(cx) - 20.;
+        let width = self.sidebar_width(cx) - 20.;
 
         div()
             .mx(px(10.))
@@ -1083,7 +1206,7 @@ impl Browser {
             )
     }
 
-    fn render_page(&self, sidebar_hidden: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page(&self, phase: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
@@ -1092,8 +1215,10 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when(!sidebar_hidden, |page| page.h_full().py(px(style::GAP)))
-            .when(sidebar_hidden, |page| page.w_full().pl(px(style::GAP)).pb(px(style::GAP)))
+            .h_full()
+            .pt(px(style::GAP * (1. - phase)))
+            .pb(px(style::GAP))
+            .pl(px(style::GAP * phase))
             .pr(px(style::GAP))
             .child(
                 div()
@@ -1161,10 +1286,24 @@ impl Browser {
     }
 }
 
-/// The docked video and its controls, with their margin.
-fn dock_height(sidebar: f32) -> f32 {
-    (sidebar - 20.) * 9. / 16. + 32.
+/// A small button inside the address field; `on` shows it lit.
+fn address_button(id: &'static str, path: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |button| button.bg(style::accent().opacity(0.25)))
+        .hover(|button| button.bg(style::veil(0.12)))
+        .active(|button| button.bg(style::veil(0.18)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(path, if on { style::text() } else { style::muted() }))
 }
+
 
 /// An icon for a file by its extension.
 fn file_icon(name: &str) -> &'static str {

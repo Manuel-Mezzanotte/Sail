@@ -10,7 +10,11 @@ use gpui::{
 use crate::style;
 
 pub(crate) fn icon(path: &'static str, color: Hsla) -> impl IntoElement {
-    svg().path(path).size(px(15.)).flex_none().text_color(color)
+    sized_icon(path, color, 15.)
+}
+
+pub(crate) fn sized_icon(path: &'static str, color: Hsla, size: f32) -> impl IntoElement {
+    svg().path(path).size(px(size)).flex_none().text_color(color)
 }
 
 /// A site's icon, or a globe while Sail has none.
@@ -59,6 +63,7 @@ pub(crate) fn icon_button(
             button
                 .cursor_pointer()
                 .hover(|button| button.bg(style::veil(0.07)))
+                .active(|button| button.bg(style::veil(0.13)))
                 .on_click(on_click)
         })
 }

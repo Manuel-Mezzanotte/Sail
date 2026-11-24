@@ -10,6 +10,7 @@ mod extensions;
 mod find;
 mod library;
 mod menus;
+mod motion;
 mod overlay;
 mod palette;
 mod paths;

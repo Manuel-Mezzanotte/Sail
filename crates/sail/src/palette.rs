@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use gpui::{
+    AnimationExt,
     Action, AnyWindowHandle, Context, Entity, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, Styled, Subscription,
     WeakEntity, Window, div, hsla, prelude::*, px,
@@ -535,7 +536,11 @@ impl Render for Palette {
                                 card.child(div().h(px(1.)).bg(style::veil(0.07)))
                                     .child(div().p(px(6.)).flex().flex_col().children(rows))
                             }),
-                    ),
+                    )
+                    // It comes down a little as it appears.
+                    .with_animation("palette-in", crate::motion::quick_entrance(), |card, delta| {
+                        card.opacity(delta).mt(px(-10. * (1. - delta)))
+                    }),
             )
     }
 }

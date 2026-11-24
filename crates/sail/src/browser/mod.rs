@@ -30,7 +30,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::native_menu::NativeMenu;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
-use sail_core::sites::{site_of, step_zoom};
+use sail_core::sites::{Permission, site_of, step_zoom};
 use sail_core::{AutoPip, MediaState, TabId, may_sleep_after, new_tab_id};
 use sail_webkit::overlays::StatusBubble;
 use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
@@ -102,6 +102,17 @@ pub struct CopyTabAddress(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct ToggleSiteAdblockById(pub TabId);
+
+/// A site's answer for a permission: `camera`, `microphone` or `location`;
+/// `None` asks each time.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SetSitePermission(pub String, pub String, pub Option<bool>);
+
+/// Clears a site's cookies and data, then reloads the tab in view.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ClearSiteData(pub String);
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -395,6 +406,8 @@ pub struct Browser {
     pub resizing: Option<f32>,
     /// Puts Sail's cursor back once the mouse rests (see `refresh_cursor`).
     cursor_refresh: Option<Task<()>>,
+    /// How far the sidebar has slid away: 0 out, 1 hidden.
+    pub sidebar_motion: crate::motion::Motion,
     /// Where each extension's button was drawn, for its popup.
     pub extension_buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Whether adblock was on when the rules were last applied.
@@ -507,6 +520,7 @@ impl Browser {
             status: StatusBubble::new(host),
             resizing: None,
             cursor_refresh: None,
+            sidebar_motion: crate::motion::Motion::at(if cx.global::<Settings>().sidebar_hidden { 1. } else { 0. }),
             extension_buttons: Rc::default(),
             adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
@@ -1383,14 +1397,19 @@ impl Browser {
         .detach();
     }
 
-    /// The page is in view while the window, or one of its overlays, has
-    /// the keyboard and the window shows.
+    /// The page is in view while any of the window can be seen: covered by
+    /// another window, minimized, on another desktop, it is not. Losing
+    /// the keyboard is not enough: a click on another screen, or another
+    /// app beside Sail, leaves the video in sight.
     fn update_in_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let overlay_active = self.palette.is_some_and(|palette| palette.is_active(cx));
-        let in_view = (window.is_window_active() || overlay_active) && self.visible;
-        if !in_view && let Some(status) = &self.status {
+        if !window.is_window_active()
+            && !overlay_active
+            && let Some(status) = &self.status
+        {
             status.hide();
         }
+        let in_view = self.visible;
         if in_view == self.in_view {
             return;
         }
@@ -1453,6 +1472,16 @@ impl Browser {
             WebEvent::PipResult { tab, on, done } => {
                 if on && !done {
                     self.auto_pip.cancel(tab);
+                }
+                if on && done {
+                    // The window macOS opens for it, once it is there.
+                    cx.spawn(async move |_, cx| {
+                        for wait in [300, 900] {
+                            cx.background_executor().timer(Duration::from_millis(wait)).await;
+                            cx.update(|_| sail_webkit::system::enlarge_pip_windows());
+                        }
+                    })
+                    .detach();
                 }
                 if on {
                     let delay = if done { PIP_SETTLE } else { Duration::ZERO };
@@ -1910,12 +1939,93 @@ impl Browser {
     /// The sidebar's width now: while its edge is dragged, where the
     /// pointer is; otherwise the settings'; none when it is hidden.
     pub fn sidebar_width_now(&self, cx: &App) -> f32 {
-        let settings = cx.global::<Settings>();
-        if settings.sidebar_hidden {
-            0.
-        } else {
-            self.resizing.unwrap_or_else(|| settings.sidebar_width())
+        if cx.global::<Settings>().sidebar_hidden { 0. } else { self.sidebar_width(cx) }
+    }
+
+    /// The sidebar's width when it is out, hidden or not.
+    pub fn sidebar_width(&self, cx: &App) -> f32 {
+        self.resizing.unwrap_or_else(|| cx.global::<Settings>().sidebar_width())
+    }
+
+    // MARK: The site's settings
+
+    /// The button in the address field: the site's adblock, permissions,
+    /// zoom and data, in a menu of macOS.
+    pub fn show_site_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(site) = site_of(&tab.url) else { return };
+        let (id, media) = (tab.id, tab.media);
+        window.focus(&self.focus, cx);
+        let sites = &cx.global::<SiteStore>().0;
+        let mut menu = NativeMenu::new()
+            .menu_with_icon_disabled(site.clone(), menu_icon("icons/globe.svg"), true, Box::new(ReloadTabById(id)))
+            .separator();
+        if cx.global::<Settings>().adblock {
+            menu = menu.menu_with_check(
+                "Adblock su questo sito",
+                sites.blocks_ads(&site),
+                Box::new(ToggleSiteAdblockById(id)),
+            );
         }
+        for (label, key, permission) in [
+            ("Fotocamera", "camera", Permission::Camera),
+            ("Microfono", "microphone", Permission::Microphone),
+            ("Posizione", "location", Permission::Location),
+        ] {
+            let answer = sites.permission(&site, permission);
+            let shown = match answer {
+                None => "chiedi",
+                Some(true) => "consentita",
+                Some(false) => "bloccata",
+            };
+            let choice = |allowed| Box::new(SetSitePermission(site.clone(), key.into(), allowed));
+            let answers = NativeMenu::new()
+                .menu_with_check("Chiedi ogni volta", answer.is_none(), choice(None))
+                .menu_with_check("Consenti", answer == Some(true), choice(Some(true)))
+                .menu_with_check("Blocca", answer == Some(false), choice(Some(false)));
+            menu = menu.submenu(format!("{label}: {shown}"), answers);
+        }
+        let zoom = self.active_zoom();
+        menu = menu
+            .separator()
+            .submenu(
+                format!("Zoom: {}", sail_core::sites::zoom_label(zoom)),
+                NativeMenu::new()
+                    .menu("Ingrandisci", Box::new(ZoomIn))
+                    .menu("Riduci", Box::new(ZoomOut))
+                    .menu_with_disabled("Dimensioni reali", (zoom - 1.).abs() < 0.001, Box::new(ZoomReset)),
+            );
+        if media.watching || media.pip {
+            menu = menu.menu_with_check("Picture in picture", media.pip, Box::new(TogglePictureInPicture));
+        }
+        menu.separator()
+            .menu_with_icon("Copia indirizzo", menu_icon("icons/copy.svg"), Box::new(CopyTabAddress(id)))
+            .menu_with_icon("Cancella cookie e dati del sito", menu_icon("icons/cookie.svg"), Box::new(ClearSiteData(site)))
+            .separator()
+            .menu_with_icon("Impostazioni dei siti…", menu_icon("icons/settings-2.svg"), Box::new(crate::menus::OpenSettings))
+            .show(position, window, cx);
+    }
+
+    fn on_set_site_permission(&mut self, action: &SetSitePermission, _: &mut Window, cx: &mut Context<Self>) {
+        let SetSitePermission(site, key, allowed) = action.clone();
+        let permission = match key.as_str() {
+            "camera" => Permission::Camera,
+            "microphone" => Permission::Microphone,
+            "location" => Permission::Location,
+            _ => return,
+        };
+        sites::update(cx, |sites| sites.set_permission(&site, permission, allowed));
+    }
+
+    fn on_clear_site_data(&mut self, action: &ClearSiteData, _: &mut Window, cx: &mut Context<Self>) {
+        let site = action.0.clone();
+        let profile = cx.global::<Settings>().profile.clone();
+        let web = self.active_tab().and_then(|tab| tab.web.clone());
+        sail_webkit::system::clear_site_data(profile.as_deref(), &site, move || {
+            if let Some(web) = web {
+                web.reload();
+            }
+        });
     }
 
     /// Shows Sail's cursor again where the mouse is outside the pages: at
@@ -2177,7 +2287,7 @@ impl Browser {
     /// A click on an extension's button: its popup opens beside it in the
     /// sidebar, under it in the slim bar.
     pub fn click_extension(&mut self, extension: &str, beside: bool) {
-        let bounds = self.extension_buttons.borrow().get(extension).copied();
+        let bounds = self.extension_buttons.borrow().get(&format!("{extension}:{beside}")).copied();
         let rect = bounds
             .map(|bounds| {
                 [
@@ -2396,6 +2506,11 @@ fn blocks_ads(cx: &App, url: &str) -> bool {
 }
 
 /// The space a tab is in, if it is not a favorite.
+/// An icon for an item of a macOS menu, from Sail's icons.
+fn menu_icon(path: &'static str) -> gpui_component::Icon {
+    gpui_component::Icon::empty().path(path)
+}
+
 /// A page of an extension, which needs the extension's own view.
 fn is_extension_page(url: &str) -> bool {
     url.starts_with("webkit-extension://")

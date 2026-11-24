@@ -7,6 +7,7 @@
 //! once (see the handoff).
 
 use gpui::{
+    AnimationExt,
     Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     SharedString, Styled, Subscription, WeakEntity, Window, div,
     prelude::*, px,
@@ -130,6 +131,7 @@ impl Render for FindBar {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .hover(|button| button.bg(style::veil(0.08)))
+                .active(|button| button.bg(style::veil(0.14)))
                 .child(icon(path, style::muted()))
         };
         div()
@@ -186,5 +188,9 @@ impl Render for FindBar {
                     cx.listener(|this, _, window, cx| this.close(window, cx)),
                 ),
             )
+            // It opens downwards, pushing the page.
+            .with_animation("find-in", crate::motion::quick_entrance(), |bar, delta| {
+                bar.h(px(HEIGHT * delta)).opacity(delta).overflow_hidden()
+            })
     }
 }
