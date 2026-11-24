@@ -241,7 +241,11 @@ impl Browser {
     /// The extensions' buttons, for the page in view: under the address in
     /// the sidebar (wrapping onto more rows), in a row in the slim bar.
     fn render_extensions(&self, in_sidebar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let actions = sail_webkit::extensions::actions(self.active);
+        let hidden = &cx.global::<Settings>().hidden_extension_buttons;
+        let actions: Vec<Action> = sail_webkit::extensions::actions(self.active)
+            .into_iter()
+            .filter(|action| !hidden.contains(&action.extension))
+            .collect();
         if actions.is_empty() {
             return None;
         }

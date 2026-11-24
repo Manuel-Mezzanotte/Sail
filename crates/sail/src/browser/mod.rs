@@ -1737,6 +1737,7 @@ impl Browser {
                 window.activate_window();
             }
             WebEvent::Peek(url) => self.open_peek(url, window, cx),
+            WebEvent::InstallExtension(id) => crate::extensions::install_from_store(&id, cx),
             WebEvent::OpenTab { url, background } => {
                 if background {
                     self.open_tab_behind(url, cx);

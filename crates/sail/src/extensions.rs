@@ -47,6 +47,16 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+    // A minute after the launch, then each day, the store's extensions
+    // are brought up to date.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+        loop {
+            cx.update(check_updates);
+            cx.background_executor().timer(std::time::Duration::from_secs(24 * 3600)).await;
+        }
+    })
+    .detach();
     let Ok(entries) = std::fs::read_dir(folder()) else { return };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -157,6 +167,64 @@ fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
 pub fn open_options(id: &str, cx: &mut App) {
     if let Some(url) = sail_webkit::extensions::options_page(id) {
         crate::library::open_addresses(vec![url], cx);
+    }
+}
+
+/// The version in an extension folder's manifest.
+fn version_in(dir: &Path) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
+    manifest.get("version")?.as_str().map(str::to_string)
+}
+
+/// Downloads each extension that came from the store again, in the
+/// background; one with a new version replaces the old and loads again.
+/// What the user granted it stays.
+fn check_updates(cx: &mut App) {
+    let ids: Vec<String> = cx
+        .global::<Extensions>()
+        .loaded
+        .iter()
+        .map(|extension| extension.id.clone())
+        .filter(|id| chrome_store_id(id).as_deref() == Some(id.as_str()))
+        .collect();
+    for id in ids {
+        let dir = folder().join(&id);
+        let fresh = std::env::temp_dir().join(format!("sail-update-{id}"));
+        cx.spawn(async move |cx| {
+            let updated = cx
+                .background_executor()
+                .spawn({
+                    let (id, dir, fresh) = (id.clone(), dir.clone(), fresh.clone());
+                    async move {
+                        let _ = std::fs::remove_dir_all(&fresh);
+                        download_and_unpack(&id, &fresh).ok()?;
+                        let (old, new) = (version_in(&dir), version_in(&fresh));
+                        if new.is_none() || old == new {
+                            let _ = std::fs::remove_dir_all(&fresh);
+                            return None;
+                        }
+                        // The permissions granted stay with the new version.
+                        let _ = std::fs::copy(dir.join(".sail-granted"), fresh.join(".sail-granted"));
+                        let old_copy = dir.with_extension("old");
+                        std::fs::rename(&dir, &old_copy).ok()?;
+                        if std::fs::rename(&fresh, &dir).is_err() {
+                            let _ = std::fs::rename(&old_copy, &dir);
+                            return None;
+                        }
+                        let _ = std::fs::remove_dir_all(&old_copy);
+                        new
+                    }
+                })
+                .await;
+            if let Some(version) = updated {
+                cx.update(|cx| {
+                    eprintln!("sail: extension {id} updated to {version}");
+                    sail_webkit::extensions::unload(&id);
+                    load(&folder().join(&id), cx);
+                });
+            }
+        })
+        .detach();
     }
 }
 

@@ -170,6 +170,37 @@ pub(crate) const TWITCH_ADS: &str = concat!(
     "\n}\n"
 );
 
+/// On the Chrome Web Store, a button to install the extension shown in
+/// Sail; it posts `install <id>` to Sail. The store is a single page that
+/// changes address by itself, so the button follows the address.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const STORE_BUTTON: &str = r#"
+(() => {
+    if (location.hostname !== 'chromewebstore.google.com' || window.__sailStore) return;
+    window.__sailStore = true;
+    let button = null;
+    const idOf = () => (location.pathname.match(/\/detail\/(?:[^/]+\/)?([a-p]{32})/) || [])[1];
+    const update = () => {
+        const id = idOf();
+        if (!id) { if (button) { button.remove(); button = null; } return; }
+        if (!document.body) return;
+        if (!button) {
+            button = document.createElement('button');
+            button.textContent = 'Installa in Sail';
+            button.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;padding:12px 20px;border:0;border-radius:24px;background:#3b6df0;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:pointer';
+            button.addEventListener('click', () => {
+                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
+                button.textContent = 'Installazione in corso…';
+                button.disabled = true;
+            });
+            document.body.appendChild(button);
+        }
+    };
+    setInterval(update, 1000);
+    document.addEventListener('DOMContentLoaded', update);
+})();
+"#;
+
 /// Moves the watched video to picture-in-picture, or brings every video
 /// back to its page. Returns whether a video moved.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

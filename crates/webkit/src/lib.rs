@@ -54,6 +54,8 @@ pub enum WebEvent {
     PipReturn(TabId),
     /// A link clicked with ⌥: a glance at it over the page.
     Peek(String),
+    /// «Installa in Sail» on the Chrome Web Store, with the extension's id.
+    InstallExtension(String),
     /// A link asked for a new tab or window, or was clicked with ⌘.
     OpenTab { url: String, background: bool },
     /// The user clicked inside the page, so the page has the keyboard now.
@@ -166,6 +168,7 @@ pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
         "focus" => Some(WebEvent::PageFocused(tab)),
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
         "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
+        "install" if rest.len() == 32 => Some(WebEvent::InstallExtension(rest.to_string())),
         _ => None,
     }
 }

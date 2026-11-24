@@ -128,11 +128,87 @@ fn controller(mtm: MainThreadMarker) -> Option<Retained<WKWebExtensionController
                     msg_send![super(ControllerDelegate::alloc(mtm).set_ivars(())), init];
                 controller.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                 DELEGATE.with(|kept| *kept.borrow_mut() = Some(delegate));
+                watch_commands();
                 controller
             })
             .clone()
             .into()
     })
+}
+
+thread_local! {
+    /// The watcher of the keys, for the extensions' shortcuts.
+    static COMMANDS: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+/// The extensions' keyboard shortcuts (`commands` in their manifest): a key
+/// one of them takes runs its command, whoever has the keyboard.
+fn watch_commands() {
+    let block = RcBlock::new(|event: NonNull<objc2_app_kit::NSEvent>| -> *mut objc2_app_kit::NSEvent {
+        // SAFETY: AppKit passes the event alive for the call.
+        let event_ref = unsafe { event.as_ref() };
+        let taken = CONTROLLER.with(|controller| {
+            controller.try_borrow().ok().and_then(|controller| {
+                controller.as_ref().map(|controller| {
+                    unsafe { controller.extensionContexts() }
+                        .iter()
+                        .any(|context| unsafe { context.performCommandForEvent(event_ref) })
+                })
+            })
+        });
+        if taken == Some(true) { null_mut() } else { event.as_ptr() }
+    });
+    let monitor = unsafe {
+        objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            objc2_app_kit::NSEventMask::KeyDown,
+            &block,
+        )
+    };
+    COMMANDS.with(|commands| *commands.borrow_mut() = monitor);
+}
+
+/// The permissions granted to an extension at its request, as Sail keeps
+/// them: `permission <name>` or `pattern <match pattern>`.
+pub fn granted(id: &str) -> Vec<String> {
+    let Some(dir) = FOLDERS.with(|folders| folders.borrow().get(id).cloned()) else { return Vec::new() };
+    std::fs::read_to_string(dir.join(GRANTED_FILE))
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Takes back a permission granted at the extension's request.
+pub fn revoke(id: &str, line: &str) {
+    let Some(context) = context(id) else { return };
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let unknown = WKWebExtensionContextPermissionStatus::Unknown;
+    if let Some(permission) = line.strip_prefix("permission ") {
+        unsafe { context.setPermissionStatus_forPermission(unknown, &NSString::from_str(permission)) };
+    } else if let Some(pattern) = line.strip_prefix("pattern ")
+        && let Some(pattern) = unsafe { WKWebExtensionMatchPattern::matchPatternWithString(&NSString::from_str(pattern), mtm) }
+    {
+        unsafe { context.setPermissionStatus_forMatchPattern(unknown, &pattern) };
+    }
+    let Some(dir) = FOLDERS.with(|folders| folders.borrow().get(id).cloned()) else { return };
+    let kept: Vec<String> = granted(id).into_iter().filter(|kept| kept != line).collect();
+    let _ = std::fs::write(dir.join(GRANTED_FILE), kept.join("\n") + "\n");
+}
+
+/// Whether the extension may read and change every site.
+pub fn has_all_sites(id: &str) -> bool {
+    context(id).is_some_and(|context| unsafe { context.hasAccessToAllURLs() })
+}
+
+/// Gives the extension every site, or takes that back.
+pub fn set_all_sites(id: &str, allowed: bool) {
+    let Some(context) = context(id) else { return };
+    let line = format!("pattern {ALL_URLS}");
+    if allowed {
+        set_pattern(&context, ALL_URLS, WKWebExtensionContextPermissionStatus::GrantedExplicitly);
+        remember(&context, [line]);
+    } else {
+        set_pattern(&context, ALL_URLS, WKWebExtensionContextPermissionStatus::Unknown);
+        revoke(id, &line);
+    }
 }
 
 /// Lets the extensions reach the page made with `config`.

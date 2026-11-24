@@ -1540,6 +1540,14 @@ fn add_user_scripts(
             world,
         );
         content.addUserScript(&page);
+        let store = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(scripts::STORE_BUTTON),
+            WKUserScriptInjectionTime::AtDocumentEnd,
+            true,
+            world,
+        );
+        content.addUserScript(&store);
         if scriptlets {
             let youtube = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                 WKUserScript::alloc(mtm),

@@ -260,6 +260,23 @@ impl SettingsView {
                 }),
             )
         });
+        let archive = ARCHIVE_CHOICES.iter().enumerate().map(|(index, hours)| {
+            let hours = *hours;
+            let label = match hours {
+                Some(12) => "12 ore".to_string(),
+                Some(24) => "1 giorno".to_string(),
+                Some(hours) => format!("{} giorni", hours / 24),
+                None => "Mai".to_string(),
+            };
+            chip(
+                SharedString::from(format!("archive-{index}")),
+                label,
+                settings.archive_after_hours == hours,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.archive_after_hours = hours);
+                }),
+            )
+        });
         let is_app = sail_webkit::system::is_app();
         let default_control = if self.default_browser {
             div()
@@ -313,7 +330,29 @@ impl SettingsView {
                             }),
                         )
                         .into_any_element(),
-                        false,
+                        true,
+                    ),
+                    row(
+                        "Archivia le schede ferme dopo",
+                        Some("Le schede non aperte da tanto escono dalla barra laterale; la barra comandi le ritrova in «Schede archiviate»."),
+                        div().flex().flex_wrap().gap(px(6.)).children(archive).into_any_element(),
+                        true,
+                    ),
+                    setting_toggle(
+                        "Barra laterale dal bordo",
+                        "Con la barra laterale nascosta, portando il puntatore al bordo sinistro della finestra la barra esce.",
+                        "reveal-edge",
+                        settings.reveal_sidebar_on_edge,
+                        |settings| settings.reveal_sidebar_on_edge = !settings.reveal_sidebar_on_edge,
+                        cx,
+                    ),
+                    setting_toggle(
+                        "Chiedi dove salvare i download",
+                        "Altrimenti vanno nella cartella Download.",
+                        "ask-download",
+                        settings.ask_download_location,
+                        |settings| settings.ask_download_location = !settings.ask_download_location,
+                        cx,
                     ),
                 ],
             ),
@@ -426,11 +465,48 @@ impl SettingsView {
                         .into_any_element(),
                         false,
                     ),
+                    setting_toggle(
+                        "Nascondi i banner dei cookie e i fastidi",
+                        "Le liste EasyList Cookie e Fanboy Annoyances: avvisi dei cookie, inviti alle newsletter, finestrelle delle app.",
+                        "annoyances",
+                        settings.block_annoyances,
+                        |settings| settings.block_annoyances = !settings.block_annoyances,
+                        cx,
+                    ),
                     list_row(
                         "Siti dove l'adblock è spento",
                         "Si spegne per un sito dal clic destro sulla sua scheda o dalla barra comandi.",
                         unblocked,
                         "Nessuno",
+                    ),
+                ],
+            ),
+            group(
+                "Collegamenti",
+                vec![
+                    setting_toggle(
+                        "Togli i parametri di tracciamento",
+                        "utm_source, fbclid, gclid e simili, aggiunti ai link solo per seguirti da un sito all'altro.",
+                        "strip-tracking",
+                        settings.strip_tracking,
+                        |settings| settings.strip_tracking = !settings.strip_tracking,
+                        cx,
+                    ),
+                    setting_toggle(
+                        "Prova prima https",
+                        "Un indirizzo http si apre in https quando il sito lo regge, altrimenti torna com'era.",
+                        "upgrade-https",
+                        settings.upgrade_https,
+                        |settings| settings.upgrade_https = !settings.upgrade_https,
+                        cx,
+                    ),
+                    setting_toggle(
+                        "Offri di salvare le password",
+                        "Le password scritte nei siti vanno nel portachiavi del Mac, e Sail le riempie la volta dopo.",
+                        "save-passwords",
+                        settings.save_passwords,
+                        |settings| settings.save_passwords = !settings.save_passwords,
+                        cx,
                     ),
                 ],
             ),
@@ -511,9 +587,48 @@ impl SettingsView {
                 let name = if extension.name.is_empty() { extension.id.clone() } else { extension.name.clone() };
                 let (id, removed) = (extension.id.clone(), name.clone());
                 let options = extension.id.clone();
+                let shown = !cx.global::<Settings>().hidden_extension_buttons.contains(&extension.id);
+                let everywhere = sail_webkit::extensions::has_all_sites(&extension.id);
+                for line in sail_webkit::extensions::granted(&extension.id) {
+                    let shown_line = line.replace("permission ", "permesso: ").replace("pattern ", "siti: ");
+                    tags.push(format!("Concesso {shown_line}"));
+                }
+                let (button_id, sites_id) = (extension.id.clone(), extension.id.clone());
                 let controls = div()
                     .flex()
+                    .items_center()
                     .gap(px(6.))
+                    .child(
+                        div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(style::muted())
+                            .child("Pulsante")
+                            .child(toggle_owned(
+                                SharedString::from(format!("show-{}", extension.id)),
+                                shown,
+                                move |_, _, cx| {
+                                    let id = button_id.clone();
+                                    settings::update(cx, move |settings| {
+                                        if settings.hidden_extension_buttons.contains(&id) {
+                                            settings.hidden_extension_buttons.retain(|hidden| *hidden != id);
+                                        } else {
+                                            settings.hidden_extension_buttons.push(id);
+                                        }
+                                    });
+                                    cx.refresh_windows();
+                                },
+                            )),
+                    )
+                    .child(
+                        div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(style::muted())
+                            .child("Tutti i siti")
+                            .child(toggle_owned(
+                                SharedString::from(format!("sites-{}", extension.id)),
+                                everywhere,
+                                move |_, _, cx| {
+                                    sail_webkit::extensions::set_all_sites(&sites_id, !everywhere);
+                                    cx.refresh_windows();
+                                },
+                            )),
+                    )
                     .when(extension.has_options, |controls| {
                         controls.child(button(
                             SharedString::from(format!("options-{}", extension.id)),
@@ -882,6 +997,26 @@ fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// The hours after which an idle tab goes to the archive.
+const ARCHIVE_CHOICES: &[Option<u32>] = &[None, Some(12), Some(24), Some(72), Some(168)];
+
+/// A row with an on and off switch for one setting.
+fn setting_toggle(
+    label: &'static str,
+    detail: &'static str,
+    id: &'static str,
+    on: bool,
+    flip: fn(&mut Settings),
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    row(
+        label,
+        Some(detail),
+        toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element(),
+        false,
+    )
+}
+
 fn chip(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -912,6 +1047,27 @@ fn chip(
         })
         .on_click(on_click)
         .child(label.into())
+}
+
+fn toggle_owned(
+    id: SharedString,
+    on: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px(32.))
+        .h(px(18.))
+        .flex_none()
+        .p(px(2.))
+        .flex()
+        .items_center()
+        .when(on, |track| track.justify_end().bg(style::accent()))
+        .when(!on, |track| track.justify_start().bg(style::veil(0.14)))
+        .rounded_full()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(div().size(px(14.)).rounded_full().bg(gpui::white()).shadow_sm())
 }
 
 fn toggle(
