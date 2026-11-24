@@ -26,6 +26,12 @@ Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, s
 - **Barra laterale a piacere:** si allarga trascinando il bordo destro (un doppio clic lo riporta alla larghezza di partenza). Il pulsante accanto ai pallini della finestra, o ⌘S, la fa scivolare via, lasciando in alto una barra sottile con le frecce, l'indirizzo e i pulsanti delle estensioni; lo stesso pulsante la riporta. Schede, spazi, download e barra comandi entrano con animazioni morbide.
 - **Impostazioni del sito:** il pulsante a destra nel campo dell'indirizzo apre adblock, fotocamera, microfono, posizione e zoom del sito, e cancella i suoi cookie e dati. Accanto, quando c'è un video, il pulsante del picture in picture.
 - **Download nella barra laterale:** la freccia in basso mostra i download al posto delle schede, come in Zen e Arc.
+- **Come Arc e Zen:** anteprima delle schede sotto il puntatore; barra laterale nascosta che esce dal bordo; spazi con colore, icona e accessi separati; cartelle di schede; due schede affiancate; Peek con ⌥-clic; archivio delle schede ferme; pagina della scheda nuova con i siti più visitati; finestra privata (⌥⌘N).
+- **Le basi di ogni browser:** pagine di errore chiare, link `mailto:` e `tel:` alle app giuste, ⌘-clic in una scheda dietro, ⌘1…⌘9, Ferma (⌘.), Ricarica senza cache (⇧⌘R), silenziare una scheda (⇧⌘M), fotocamera e microfono in uso, Duplica, Chiudi le altre, Salva come PDF, Condividi, Handoff, ispettore e sorgente (⌥⌘I, ⌥⌘U), download in pausa e ripresa.
+- **Privacy:** via i parametri di tracciamento dai link, prima https, banner dei cookie nascosti.
+- **Password:** Sail offre di salvarle nel portachiavi del Mac e le riempie dal campo di accesso.
+- **Lettura e siti:** lettura semplificata (⌥⌘R), traduzione, Boost (stile e script tuoi per un sito), un sito nel Dock come app.
+- **Importa** da Chrome e Arc; **tema** scuro, chiaro o come il sistema; **link `sail://`** per Raycast e Alfred.
 - **Cronologia (⌘Y):** le ultime pagine visitate, da cercare, nella barra comandi.
 - **Più finestre:** ⌘N, il menu File o il clic destro sull’icona nel Dock aprono una nuova finestra. Ogni finestra ha i suoi spazi e le sue schede; i preferiti sono in comune. Alla riapertura ogni finestra torna dov’era, anche su un altro schermo.
 - **Link dalle altre app:** un indirizzo che un'altra app apre in Sail, per esempio una pagina di accesso, diventa una scheda della finestra in primo piano, e Sail passa davanti. Lo stesso vale per una pagina `.html` aperta dal Finder.

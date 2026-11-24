@@ -215,6 +215,46 @@ Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialo
   - **I permessi chiesti dopo** (`permissions.request`, e l'accesso agli indirizzi delle schede): Sail li chiede all'utente con un foglio sulla finestra davanti, uno alla volta, e prima di chiedere guarda cosa è già stato concesso o rifiutato, così lo stesso sito non viene chiesto due volte. Per i siti ci sono tre risposte: «Consenti» (tutto il sito, non solo quelle pagine), «Consenti su tutti i siti» e «Non consentire» (vale fino alla chiusura di Sail). Quello che si concede resta nella cartella dell'estensione, in `.sail-granted`, e torna agli avvii successivi.
   - **Da sapere:** come in Safari, un'estensione con il solo permesso `tabs` vede indirizzo e titolo delle schede solo sui siti a cui ha accesso.
 
+### Il giro del 24 novembre: la lista intera
+
+Tutto quello della lista «da fare» di quel giorno, salvo quello che macOS o WebKit non permettono (vedi «Prossimi lavori possibili»). In ordine di commit:
+
+- **Le prove senza mouse** (`debug.rs`): con `SAIL_DEBUG`, ogni riga scritta in `debug-commands` nella cartella dei dati gira nella finestra davanti e il file si svuota: `open <url>`, `load <url>`, `toggle-sidebar`, `downloads`, `pip`, `split`, `peek <url>`, `private`, `color #rrggbb`, `folder`, `action sail::NomeAzione`. Ognuna scrive lo stato nel log.
+- **Le basi che mancavano** (`browser/tools.rs`, `core::navigation`):
+  - i link delle altre app (`mailto:`, `tel:`, `zoommtg:`…) vanno a macOS (`NSWorkspace`);
+  - una pagina che non si apre mostra la pagina di Sail che spiega perché, con «Riprova» (`loadSimulatedRequest`); per un certificato non valido anche «Continua lo stesso» (`sail-allow-certificate:`, vale fino alla chiusura); il campo dell'indirizzo mostra l'indirizzo fallito, non quello di prima;
+  - gli indirizzi perdono i parametri di tracciamento e provano prima https, tornando a http per un sito che non lo regge (entrambi spegnibili nelle impostazioni);
+  - l'avanzamento del caricamento è una linea sotto l'indirizzo, su una molla; «Ricarica» diventa «Ferma» (⌘.);
+  - ⌘-clic e rotella aprono una scheda dietro (⇧ davanti); ⌥-clic apre il Peek;
+  - ⌘1…⌘9, ⌘⇧R senza cache, ⇧⌘M silenzia, «Duplica», «Chiudi le altre schede», «Sposta in una nuova finestra»;
+  - la scheda mostra fotocamera o microfono accesi (`cameraCaptureState`), un clic li spegne; l'altoparlante silenzia (`_setPageMuted:`, privato);
+  - download: «Chiedi dove salvare», pausa e ripresa (`resumeData` di `WKDownload`);
+  - File: «Salva come PDF» (`createPDF`), «Condividi» (`NSSharingServicePicker`); menu Sviluppo: ispettore e sorgente della pagina; la finestra prende il titolo della pagina; Handoff con `NSUserActivity`;
+  - il clic destro nella pagina dice «Apri link in una nuova scheda» e porta le voci delle estensioni.
+- **Stile Arc e Zen** (`browser/arc.rs`, `peek.rs`, `browser/folders.rs`, `archive.rs`):
+  - l'anteprima della scheda sotto il puntatore, in un pannello nativo accanto alla barra (`TabPreview`), con la foto della pagina presa quando la scheda è stata lasciata;
+  - con la barra laterale nascosta, il puntatore al bordo sinistro la fa uscire;
+  - la pagina della scheda nuova mostra i siti più visitati (`history::most_visited`);
+  - «Riapri finestra chiusa» (⌥⇧⌘T);
+  - gli spazi hanno un colore (che tinge la finestra), un'icona e, a scelta, cookie e accessi separati (un profilo di WebKit tutto loro);
+  - la finestra privata (⌥⌘N): uno store di WebKit solo in memoria, niente cronologia, niente sessione;
+  - il Peek: un link aperto con ⌥ in una scheda-carta sopra la pagina, con «Apri in una scheda»;
+  - due schede affiancate dal menu della scheda;
+  - l'archivio: le schede ferme da più delle ore scelte escono dalla barra e la barra comandi le ritrova in «Schede archiviate»;
+  - le cartelle di schede in uno spazio, salvate con la sessione.
+- **Estensioni**: scorciatoie da tastiera (un osservatore dei tasti di AppKit, `performCommandForEvent`), «Installa in Sail» sulle pagine del Chrome Web Store, aggiornamento quotidiano di quelle dello store (cartella sostituita solo se la versione cambia, i permessi concessi restano), e nelle impostazioni per ognuna: pulsante sì o no, tutti i siti sì o no, i permessi concessi.
+- **Privacy**: EasyList Cookie e Fanboy Annoyances con le altre liste, dietro «Nascondi i banner dei cookie e i fastidi».
+- **Password** (`passwords.rs`, `scripts::LOGINS`): uno script nel mondo di Sail vede i moduli con una password inviati; Sail chiede con un foglio se tenerla («Salva», «Non ora», «Mai per questo sito») e la mette nel portachiavi come password generica «Sail: sito». Quando un campo di accesso prende la tastiera, i nomi salvati per il sito arrivano in un menu sotto il campo. Il sito è quello che dice WebKit (`securityOrigin`), mai la pagina; le finestre private non salvano; nel log la password è ««nascosta»» (`Secret`).
+- **Interfaccia** (`browser/interface.rs`, `import.rs`):
+  - «Lettura semplificata» (⌥⌘R) con Readability di Mozilla (Apache 2.0, in `third_party`);
+  - «Traduci in italiano» (Google Traduttore sulla pagina);
+  - «Boost»: `boosts/<sito>.css` e `.js` nella cartella dei dati, aperti in TextEdit, messi in ogni pagina del sito a fine caricamento;
+  - «Aggiungi al Dock come app»: una piccola app in ~/Applications che apre il sito in Sail, con l'icona del sito;
+  - importazione da Chrome (cronologia e barra dei preferiti) e da Arc (schede salvate);
+  - tema scuro, chiaro o come il sistema (`style::set_light`);
+  - suggerimenti sui pulsanti con le scorciatoie; il campo dell'indirizzo prende il colore del sito (`themeColor`).
+- **Sistema**: i link `sail://open?url=`, `sail://search?q=`, `sail://space?name=`, `sail://new` (`core::links`); `scripts/make-signing-identity.sh` crea «Sail Local», un certificato di firma del Mac, che `install.sh` usa se c'è; le estensioni ricevono lo stato della finestra solo quando cambia (un'impronta di ciò che vedono).
+
 ### Le impostazioni di Sail
 
 ⌘, (o Sail → Impostazioni…, o il comando «Impostazioni» nella barra comandi) apre una **finestra a parte** (`settings_window.rs`), come nelle altre app del Mac: lì GPUI disegna liberamente, perché sotto non c'è nessuna pagina. Una sola finestra: se è già aperta torna davanti. Ogni modifica si scrive subito in `settings.json` (`settings::update`), e le finestre del browser la seguono perché osservano le impostazioni.
@@ -410,7 +450,7 @@ Il 24 novembre, su richiesta dell'autore: il pulsante della barra laterale, il b
 
 ### Come è stato verificato
 
-- **64 test** (54 in `core`, 7 in `webkit`, 3 nell'app), clippy senza segnalazioni.
+- **74 test** (63 in `core`, 8 in `webkit`, 3 nell'app), clippy senza segnalazioni.
 - **Foto della sola finestra** (`screencapture -l`, oggi in `scripts/window-shot.sh`). Le pagine non possono essere disegnate fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **Provato davvero:**
   - caricamento e incastro delle pagine, anche con i titoli delle schede;
@@ -498,6 +538,18 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
   - il pulsante PiP nel campo dell'indirizzo e il PiP che si allarga più di prima;
   - il menu delle impostazioni del sito: adblock, permessi, zoom, «Cancella cookie e dati del sito»;
   - la barra laterale che scorre, i download nella barra laterale, le schede e gli spazi che entrano.
+- del 24 novembre, il giro della lista intera (provati con `debug-commands`: pagina di errore, https, parametri tolti, titolo della finestra, vista affiancata, Peek, finestra privata, lettura semplificata, cartella salvata e riaperta; il resto no):
+  - `mailto:` e `tel:` da un link vero; un certificato non valido e «Continua lo stesso»;
+  - ⌘-clic e rotella; ⌘1…⌘9; silenziare; fotocamera e microfono in una videochiamata;
+  - pausa e ripresa di un download grande; «Chiedi dove salvare»;
+  - PDF, Condividi, Handoff con l'iPhone, ispettore;
+  - anteprime delle schede, barra dal bordo, siti più visitati, finestra riaperta;
+  - colore, icona e profilo di uno spazio; archivio dopo 12 ore;
+  - le scorciatoie di un'estensione; «Installa in Sail» sul Chrome Web Store;
+  - salvare e riempire una password vera (non provato: avrebbe scritto nel portachiavi vero);
+  - Boost, app nel Dock, importazione da Chrome e Arc, tema chiaro;
+  - un link `sail://` da Raycast o dal Terminale (`open "sail://search?q=meteo"`);
+  - `scripts/make-signing-identity.sh`, da lanciare a mano: chiede la password del portachiavi.
 
 ### Punti deboli noti
 
@@ -515,68 +567,21 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 ### Prossimi lavori possibili (da scegliere con l'autore)
 
-La lista completa, ordinata per quanto conta, dopo il confronto con Arc, Zen, Safari 26, Orion e Nook (24 novembre). Le fonti sono nella risposta all'autore di quel giorno.
+La lista del 24 novembre è stata fatta tutta (vedi «Il giro del 24 novembre»), tranne:
 
-**Da aggiungere, quello che manca e si nota subito:**
-- i link `mailto:`, `tel:` e delle app (`zoommtg:`, `slack:`…), che oggi non fanno niente: vanno passati a macOS (`NSWorkspace.open`);
-- le pagine di errore: senza rete, indirizzo sbagliato, certificato non valido (con «Continua lo stesso»), oggi pagina bianca;
-- l'avanzamento del caricamento (`estimatedProgress`) e «Ricarica» che diventa «Ferma» mentre carica (anche con Esc);
-- il clic con ⌘ o con la rotella su un link: scheda nuova dietro, senza lasciare la pagina;
-- ⌘1…⌘9 per le schede, ⌘⇧R per ricaricare senza cache, «Duplica», «Chiudi le altre schede»;
-- il titolo della finestra uguale a quello della pagina (Mission Control, menu Finestra);
-- il menu del clic destro dentro la pagina rifatto per Sail (`willOpenMenu`): «Apri in una scheda nuova», «Cerca "…" con Google», «Copia indirizzo del link»;
-- silenziare una scheda dal suo altoparlante; il segno di fotocamera e microfono in uso (`cameraCaptureState`, `microphoneCaptureState`), con il pulsante per spegnerli;
-- i download: chiedere dove salvare, mettere in pausa e riprendere (i dati di ripresa di `WKDownload`);
-- «Salva come PDF» (`createPDF`), «Condividi» (`NSSharingServicePicker`), Handoff con l'iPhone (`NSUserActivity`);
-- il menu Sviluppo: ispettore web e sorgente della pagina.
-
-**Barra laterale e schede, nello stile di Arc e Zen:**
-- l'anteprima della scheda al passaggio del mouse (`takeSnapshot`);
-- la barra laterale nascosta che compare avvicinando il mouse al bordo sinistro;
-- le cartelle di schede dentro uno spazio, e l'archivio automatico delle schede ferme da giorni;
-- un colore e un'icona per ogni spazio, e un profilo per spazio (cookie e accessi separati, `WKWebsiteDataStore`);
-- la finestra privata (`WKWebsiteDataStore.nonPersistent`);
-- «Peek»: un link aperto in una finestrella sopra la pagina, da tenere o chiudere;
-- due pagine affiancate (split view);
-- trascinare un link nella barra laterale, una scheda fuori per farne una finestra, o in un'altra finestra;
-- la pagina della scheda nuova con i siti più visitati; «Riapri finestra chiusa».
-
-**Estensioni, il seguito:**
-- le voci delle estensioni nel clic destro (`menuItemsForTab`) e le loro scorciatoie da tastiera (`commands`);
-- un pulsante «Installa in Sail» sulle pagine del Chrome Web Store, e l'aggiornamento automatico delle estensioni installate da lì;
-- nelle impostazioni, per ogni estensione: l'accesso ai siti (tutti, chiedi, mai), i permessi concessi da togliere, i pulsanti da tenere nascosti in un menu;
-- da sapere: niente «native messaging», quindi 1Password non si sblocca con l'app; Bitwarden funziona da solo.
-
-**Privacy e sicurezza:**
-- nell'adblock le liste dei banner dei cookie e dei fastidi (EasyList Cookie, Fanboy Annoyances), e un'opzione per i siti che le rompono;
-- togliere i parametri di tracciamento dagli indirizzi (`utm_*`, `fbclid`, `gclid`);
-- passare da `http` a `https` da solo quando il sito lo regge;
-- uno script come quello di YouTube per altri siti che aggirano i content blocker.
-
-**Password e accessi:**
-- il riempimento automatico delle password di Safari non esiste nelle `WKWebView` delle altre app: le strade sono un'estensione (Bitwarden) o un salvataggio di Sail nel portachiavi;
-- le passkey vogliono il permesso di Apple per i browser (serve l'account sviluppatore);
-- le notifiche dei siti (Web Push) non arrivano alle `WKWebView` delle altre app: per ora non si fanno.
-
-**Interfaccia e rifiniture:**
-- i suggerimenti al passaggio del mouse sui pulsanti, con il nome e la scorciatoia;
-- piccole animazioni: barra laterale che si apre, barra comandi, finestrelle;
-- il colore del sito nella barra (`themeColor`), un tema chiaro;
-- la lettura semplificata (reader), la traduzione delle pagine (il framework Translation di macOS), un riassunto della pagina sul Mac (Foundation Models di macOS 26);
-- «Boost» come in Arc: CSS e script propri per un sito;
-- le web app: un sito nel Dock come app a parte;
-- il primo avvio: importare preferiti, cronologia e password da Chrome, Safari o Arc, e scegliere Sail come predefinito;
-- l'accessibilità con VoiceOver dei controlli disegnati da GPUI.
-
-**Sistema e distribuzione:**
-- una firma stabile (un certificato proprio), così macOS non richiede fotocamera, microfono e posizione a ogni installazione; poi notarizzazione e aggiornamenti automatici;
-- i link `sail://` per Raycast, Alfred e i comandi rapidi, come fa Nook; le azioni di Comandi Rapidi (App Intents);
-- **Windows** con WebView2, dietro la stessa interfaccia del crate `webkit`.
-
-**Da rifare o cambiare:**
-- il cursore: oggi Sail ricostruisce i rettangoli del cursore a ogni movimento. La correzione giusta è in GPUI, che dovrebbe rimettere il cursore anche quando la sua scelta non cambia: da proporre a monte, poi togliere il giro di Sail;
-- `sync_extensions` nel `render`: meglio una notifica quando le schede cambiano davvero;
-- le prove: un canale di comandi per le prove (attivo solo con `SAIL_DEBUG`), per provare clic e tasti senza prendere lo schermo all'autore.
+- **Non si può, per ora:**
+  - le passkey: servono il permesso di Apple per i browser e l'account sviluppatore;
+  - le notifiche dei siti (Web Push): WebKit non le dà alle app come Sail;
+  - il riempimento delle password di Safari: non esiste nelle `WKWebView` delle altre app (Sail ha il suo, nel portachiavi);
+  - il «native messaging» delle estensioni: 1Password non si sblocca con la sua app;
+  - il riassunto con Apple Intelligence e la traduzione di macOS: i framework (Foundation Models, Translation) sono solo per Swift; servirebbe un piccolo aiutante in Swift;
+  - VoiceOver sui controlli disegnati da GPUI: GPUI non ha ancora l'accessibilità.
+- **Da fare più avanti:**
+  - trascinare un link dalla pagina nella barra laterale, e una scheda fuori dalla finestra: GPUI riceve solo file trascinati da fuori;
+  - notarizzazione e aggiornamenti automatici di Sail: servono l'account sviluppatore;
+  - la correzione del cursore dentro GPUI, da proporre a chi lo sviluppa; poi si tolgono i due giri di Sail (`refresh_cursor` e `keep_cursor_rects_off_pages`);
+  - script come quelli di YouTube e Twitch per altri siti: per gli altri conviene uBlock Origin Lite come estensione;
+  - **Windows** con WebView2.
 
 ### Punti aperti
 
