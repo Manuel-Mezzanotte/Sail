@@ -10,7 +10,7 @@ set -euo pipefail
 
 NAME="Sail Local"
 if security find-identity -v -p codesigning | grep -q "\"$NAME\""; then
-    echo "«$NAME» c'è già."
+    echo "«${NAME}» c'è già."
     exit 0
 fi
 
@@ -36,4 +36,4 @@ openssl pkcs12 -export -legacy -inkey "$work/key.pem" -in "$work/cert.pem" \
 security import "$work/identity.p12" -k ~/Library/Keychains/login.keychain-db \
     -P "$password" -T /usr/bin/codesign
 security add-trusted-cert -r trustRoot -p codeSign -k ~/Library/Keychains/login.keychain-db "$work/cert.pem"
-echo "«$NAME» è pronto: scripts/install.sh lo userà da ora."
+echo "«${NAME}» è pronto: scripts/install.sh lo userà da ora."
