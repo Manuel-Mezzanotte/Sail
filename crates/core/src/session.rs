@@ -39,7 +39,7 @@ pub struct SavedWindow {
     pub bounds: Option<[f32; 4]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedSpace {
     pub name: String,
     #[serde(default)]
@@ -47,6 +47,15 @@ pub struct SavedSpace {
     /// The tab selected in this space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected: Option<usize>,
+    /// The space's color, as `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// An emoji shown for the space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// A WebKit profile of its own (cookies, logins), a UUID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67,6 +76,7 @@ impl SavedWindow {
                 name: FIRST_SPACE.into(),
                 tabs: Vec::new(),
                 selected: None,
+                ..Default::default()
             }],
             current_space: 0,
             selected_favorite: None,
@@ -165,11 +175,13 @@ mod tests {
                             name: "Personale".into(),
                             tabs: vec![tab("https://a.it/"), tab("https://b.it/")],
                             selected: Some(1),
+                            ..Default::default()
                         },
                         SavedSpace {
                             name: "Lavoro".into(),
                             tabs: vec![],
                             selected: None,
+                            ..Default::default()
                         },
                     ],
                     current_space: 1,

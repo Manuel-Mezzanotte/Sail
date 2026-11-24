@@ -17,7 +17,7 @@ use sail_core::session::{SavedTab, SavedWindow, Session};
 use crate::browser::{self, Browser};
 use crate::paths;
 
-actions!(sail, [NewWindow]);
+actions!(sail, [NewWindow, NewPrivateWindow]);
 
 /// How often a changed session is written down.
 const SAVE_EVERY: Duration = Duration::from_secs(3);
@@ -52,6 +52,7 @@ fn session_path() -> std::path::PathBuf {
 pub fn init(cx: &mut App) {
     cx.set_global(Library::default());
     cx.on_action(|_: &NewWindow, cx| open_new_window(cx));
+    cx.on_action(|_: &NewPrivateWindow, cx| browser::open_private_window(cx));
     cx.on_app_quit(|cx| {
         save_all(cx);
         async {}
@@ -203,7 +204,15 @@ pub fn window_closing(browser: &WeakEntity<Browser>, cx: &mut App) {
         save_all(cx);
         return;
     }
-    let saved = browser.upgrade().map(|browser| browser.read(cx).window_session(cx));
+    // A private window leaves nothing: no reopening, no store.
+    let private = browser.upgrade().and_then(|browser| browser.read(cx).private.clone());
+    if let Some(private) = &private {
+        sail_webkit::forget_private_store(private);
+    }
+    let saved = browser
+        .upgrade()
+        .filter(|_| private.is_none())
+        .map(|browser| browser.read(cx).window_session(cx));
     let library = cx.global_mut::<Library>();
     library.browsers.retain(|other| other != browser);
     library.dirty = true;
@@ -307,6 +316,7 @@ pub fn save_all(cx: &mut App) {
         .collect();
     let windows = browsers
         .iter()
+        .filter(|browser| !browser.read(cx).is_private())
         .map(|browser| browser.read(cx).window_session(cx))
         .collect();
     let json = Session::new(favorites, windows).to_json();

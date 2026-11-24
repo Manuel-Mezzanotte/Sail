@@ -24,7 +24,8 @@ pub mod system;
 pub use downloads::{Download, downloads_dir, set_ask_where};
 #[cfg(target_os = "macos")]
 pub use mac::{
-    NewPage, WebView, focus_host, new_profile_id, opt_out_of_restoration, refresh_cursor, set_navigation_options,
+    NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
+    set_navigation_options,
 };
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
@@ -51,6 +52,8 @@ pub enum WebEvent {
     /// The picture-in-picture window's button that brings the video back to
     /// its page.
     PipReturn(TabId),
+    /// A link clicked with ⌥: a glance at it over the page.
+    Peek(String),
     /// A link asked for a new tab or window, or was clicked with ⌘.
     OpenTab { url: String, background: bool },
     /// The user clicked inside the page, so the page has the keyboard now.

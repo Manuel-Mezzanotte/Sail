@@ -5,13 +5,13 @@
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
-use crate::library::NewWindow;
+use crate::library::{NewPrivateWindow, NewWindow};
 use crate::settings::{self, Settings};
 use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, DuplicateTab, Find, FindNext, FindPrevious, FocusAddress,
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
     Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
-    ShowInspector, StopLoading, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
+    EndSplit, ShowArchive, ShowInspector, StopLoading, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
     TogglePictureInPicture, ToggleSidebar, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -41,6 +41,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-n", NewWindow, None),
+        KeyBinding::new("cmd-alt-n", NewPrivateWindow, None),
         KeyBinding::new("cmd-shift-w", CloseWindow, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-w", CloseTab, None),
@@ -120,6 +121,7 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("Nuova finestra", NewWindow),
+            MenuItem::action("Nuova finestra privata", NewPrivateWindow),
             MenuItem::action("Nuova scheda", NewTab),
             MenuItem::action("Apri indirizzo…", FocusAddress),
             MenuItem::action("Riapri scheda chiusa", ReopenClosedTab),
@@ -156,6 +158,8 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Mostra o nascondi la barra laterale", ToggleSidebar),
             MenuItem::action("Cronologia", ShowHistory),
+            MenuItem::action("Schede archiviate", ShowArchive),
+            MenuItem::action("Esci dalla vista affiancata", EndSplit),
             MenuItem::separator(),
             MenuItem::action("Dimensioni reali", ZoomReset),
             MenuItem::action("Ingrandisci", ZoomIn),

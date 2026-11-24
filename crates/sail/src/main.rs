@@ -4,6 +4,7 @@
 //! `WKWebView`, placed where the window leaves room for it.
 
 mod adblock;
+mod archive;
 mod browser;
 mod debug;
 mod downloads;
@@ -15,6 +16,7 @@ mod motion;
 mod overlay;
 mod palette;
 mod paths;
+mod peek;
 mod services;
 mod settings;
 mod settings_window;
@@ -61,6 +63,7 @@ fn main() {
         menus::init(cx);
         adblock::init(cx);
         services::init(cx);
+        archive::init(cx);
         downloads::init(cx);
         library::init(cx);
         library::open_session(addresses, cx);

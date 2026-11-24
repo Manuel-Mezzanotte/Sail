@@ -14,6 +14,34 @@ pub const POPOVER: u32 = 0x16223B;
 pub const SIDEBAR_WIDTH: f32 = 248.;
 /// Space around the page panel.
 pub const GAP: f32 = 8.;
+
+/// The colors a space can take, by name, as `#rrggbb`.
+pub const SPACE_COLORS: &[(&str, &str)] = &[
+    ("Blu", "#3B6DF0"),
+    ("Viola", "#8B5CF6"),
+    ("Rosa", "#EC4899"),
+    ("Rosso", "#EF4444"),
+    ("Arancio", "#F59E0B"),
+    ("Verde", "#10B981"),
+    ("Azzurro", "#06B6D4"),
+    ("Grigio", "#94A3B8"),
+];
+
+/// The icons a space can take.
+pub const SPACE_ICONS: &[&str] = &["🏠", "💼", "🎮", "🎵", "📚", "✈️", "🛒", "⭐", "🎬", "💡"];
+
+/// A `#rrggbb` color as GPUI's.
+pub fn hex(text: &str) -> Option<Rgba> {
+    let value = u32::from_str_radix(text.trim_start_matches('#'), 16).ok()?;
+    Some(color(value))
+}
+
+/// `base` with a share of `tint`, for a space's colored sidebar.
+pub fn tinted(base: u32, tint: Rgba, share: f32) -> Rgba {
+    let base = color(base);
+    let mix = |a: f32, b: f32| a + (b - a) * share;
+    Rgba { r: mix(base.r, tint.r), g: mix(base.g, tint.g), b: mix(base.b, tint.b), a: 1. }
+}
 /// The row with the traffic lights.
 pub const TOP_ROW: f32 = 44.;
 

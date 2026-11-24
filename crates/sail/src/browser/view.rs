@@ -39,16 +39,21 @@ impl Render for Browser {
         self.follow_page_in_view(window);
         let hidden = cx.global::<Settings>().sidebar_hidden;
         let width = self.sidebar_width_now(cx);
+        let tint = if self.is_private() {
+            style::hex("#6D5BA8")
+        } else {
+            self.current_space().color.as_deref().and_then(style::hex)
+        };
+        let (top, bottom) = match tint {
+            Some(tint) => (style::tinted(style::DESK_TOP, tint, 0.28), style::tinted(style::DESK_BOTTOM, tint, 0.12)),
+            None => (style::color(style::DESK_TOP), style::color(style::DESK_BOTTOM)),
+        };
         let root = div()
             .id("browser")
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(style::color(style::DESK_TOP), 0.),
-                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
-            ))
+            .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
             .text_color(style::text())
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))
@@ -88,6 +93,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_move_tab_to_space))
             .on_action(cx.listener(Self::on_set_site_permission))
             .on_action(cx.listener(Self::on_move_tab_to_new_window))
+            .on_action(cx.listener(Self::on_set_space_color))
+            .on_action(cx.listener(Self::on_set_space_icon))
+            .on_action(cx.listener(Self::on_toggle_space_profile))
+            .on_action(cx.listener(Self::on_split_with_tab))
+            .on_action(cx.listener(Self::on_end_split))
+            .on_action(cx.listener(Self::on_show_archive))
             .on_action(cx.listener(Self::on_reopen_closed_window))
             .on_action(cx.listener(Self::on_select_tab_number))
             .on_action(cx.listener(Self::on_reload_from_origin))
@@ -734,7 +745,11 @@ impl Browser {
                             this.start_rename(id, window, cx);
                         }
                     }))
-                    .child(space.name.clone())
+                    .child(match (&space.icon, self.is_private()) {
+                        (_, true) => format!("Finestra privata · {}", space.name),
+                        (Some(icon), false) => format!("{icon}  {}", space.name),
+                        (None, false) => space.name.clone(),
+                    })
                     .into_any_element(),
             })
             .when(can_delete, |header| {
@@ -916,6 +931,8 @@ impl Browser {
         let dots = self.spaces.iter().enumerate().map(|(index, space)| {
             let current = index == self.current;
             let space_id = space.id;
+            let emoji = space.icon.clone();
+            let lit = space.color.as_deref().and_then(style::hex).map(gpui::Hsla::from).unwrap_or(style::text());
             div()
                 .id(("space", space.id as usize))
                 .size(px(22.))
@@ -933,16 +950,28 @@ impl Browser {
                     this.drop_tab(dragged.id, DropTarget::Space(space_id), window, cx);
                 }))
                 .active(|dot| dot.bg(style::veil(0.12)))
-                .child(
-                    div().rounded_full().with_spring(
-                        ("dot", space_id as usize),
-                        SpringAnimation::new(motion::LIVELY).to(current),
-                        |dot, phase| {
-                            dot.size(px(6. + 2. * phase.0.max(0.)))
-                                .bg(phase.interpolate_clamped(style::faint(), style::text()))
-                        },
-                    ),
-                )
+                .child(match emoji {
+                    Some(emoji) => div()
+                        .text_size(px(13.))
+                        .child(emoji)
+                        .with_spring(
+                            ("dot", space_id as usize),
+                            SpringAnimation::new(motion::LIVELY).to(current),
+                            |icon, phase| icon.opacity(0.45 + 0.55 * phase.0.clamp(0., 1.)),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .rounded_full()
+                        .with_spring(
+                            ("dot", space_id as usize),
+                            SpringAnimation::new(motion::LIVELY).to(current),
+                            move |dot, phase| {
+                                dot.size(px(6. + 2. * phase.0.max(0.)))
+                                    .bg(phase.interpolate_clamped(style::faint(), lit))
+                            },
+                        )
+                        .into_any_element(),
+                })
         });
         let overall = cx.global::<Downloads>().overall();
         let downloads_button = div()
@@ -1321,6 +1350,7 @@ impl Browser {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
+        let beside = self.split.and_then(|id| self.tab(id)).and_then(|tab| tab.web.clone());
 
         div()
             .flex_1()
@@ -1383,9 +1413,26 @@ impl Browser {
                             .child(
                                 canvas(
                                     move |bounds, _, _| {
-                                        content.set(Some(bounds));
+                                        // Side by side: the page in view on the
+                                        // left, the other on the right.
+                                        let (left, right) = match &beside {
+                                            Some(_) => {
+                                                let half = (bounds.size.width - px(style::GAP)) / 2.;
+                                                let mut left = bounds;
+                                                left.size.width = half;
+                                                let mut right = bounds;
+                                                right.origin.x += half + px(style::GAP);
+                                                right.size.width = half;
+                                                (left, Some(right))
+                                            }
+                                            None => (bounds, None),
+                                        };
+                                        content.set(Some(left));
                                         if let Some(web) = web {
-                                            place(&web, bounds);
+                                            place(&web, left);
+                                        }
+                                        if let (Some(web), Some(right)) = (beside, right) {
+                                            place(&web, right);
                                         }
                                     },
                                     |_, _, _, _| {},

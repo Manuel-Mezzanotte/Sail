@@ -88,7 +88,9 @@ actions!(
         SharePage,
         ShowInspector,
         ViewSource,
-        ReopenClosedWindow
+        ReopenClosedWindow,
+        EndSplit,
+        ShowArchive
     ]
 );
 
@@ -145,6 +147,24 @@ pub struct StopCaptureById(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct MoveTabToNewWindow(pub TabId);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
+
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SetSpaceIcon(pub SpaceId, pub Option<String>);
+
+/// Gives a space cookies and logins of its own, or back to Sail's.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ToggleSpaceProfile(pub SpaceId);
+
+/// Shows this tab beside the one in view.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SplitWithTab(pub TabId);
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -222,6 +242,8 @@ pub enum PaletteMode {
     ThisTab,
     /// ⌘Y: the pages visited, the latest first.
     History,
+    /// The tabs gone to the archive.
+    Archive,
 }
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
@@ -383,6 +405,18 @@ pub struct Space {
     pub name: String,
     /// The tab last selected in this space.
     selected: Option<TabId>,
+    /// Its color (`#rrggbb`), which tints the sidebar.
+    pub color: Option<String>,
+    /// An emoji in place of its dot.
+    pub icon: Option<String>,
+    /// A WebKit profile of its own: cookies and logins apart.
+    pub profile: Option<String>,
+}
+
+impl Space {
+    fn named(id: SpaceId, name: String) -> Self {
+        Self { id, name, selected: None, color: None, icon: None, profile: None }
+    }
 }
 
 /// A closed tab, as ⌘⇧T reopens it: where it was, with its history.
@@ -397,6 +431,19 @@ pub struct Renaming {
     pub space: SpaceId,
     pub input: Entity<InputState>,
     _subscription: Subscription,
+}
+
+thread_local! {
+    /// The next window to open is private.
+    static NEXT_PRIVATE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A private window: its pages leave no cookies, history or session.
+pub fn open_private_window(cx: &mut App) {
+    NEXT_PRIVATE.with(|next| next.set(true));
+    let count = library::window_count(cx);
+    open_window(SavedWindow::empty(), Vec::new(), HashMap::new(), count, cx);
+    NEXT_PRIVATE.with(|next| next.set(false));
 }
 
 /// Opens a window as it was saved, plus a tab for each address. `states`
@@ -488,6 +535,12 @@ pub struct Browser {
     pub peek_motion: crate::motion::Motion,
     /// The tab closing goes elsewhere: not among the closed tabs.
     quiet_close: bool,
+    /// A private window's own WebKit store, which leaves nothing behind.
+    pub private: Option<String>,
+    /// The tab shown beside the one in view, split in two.
+    pub split: Option<TabId>,
+    /// A link opened over the page, to glance at (⌥-click).
+    pub peek: Option<Overlay>,
     /// Whether adblock was on when the rules were last applied.
     adblock_on: bool,
     /// The downloads panel at the bottom of the sidebar is open.
@@ -610,6 +663,11 @@ impl Browser {
             peeking: false,
             peek_motion: crate::motion::Motion::at(0.),
             quiet_close: false,
+            private: NEXT_PRIVATE
+                .with(|next| next.replace(false))
+                .then(|| format!("private:{}", sail_webkit::new_profile_id())),
+            split: None,
+            peek: None,
             adblock_on: cx.global::<Settings>().adblock,
             downloads_open: false,
             docked: None,
@@ -670,6 +728,20 @@ impl Browser {
                 cx.notify();
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
+            // `split`: the tab after the one in view goes beside it.
+            "split" => {
+                let order = self.visible_order();
+                let next = self.active.and_then(|active| order.iter().position(|id| *id == active));
+                if let Some(&other) = next.and_then(|index| order.get(index + 1).or_else(|| order.first())) {
+                    self.on_split_with_tab(&SplitWithTab(other), window, cx);
+                }
+            }
+            "peek" => self.open_peek(argument.clone(), window, cx),
+            "private" => open_private_window(cx),
+            "color" => {
+                let space = self.current_space().id;
+                self.on_set_space_color(&SetSpaceColor(space, Some(argument.clone())), window, cx);
+            }
             // `action sail::NewSpace`: any action without data.
             "action" => match cx.build_action(&argument, None) {
                 Ok(action) => {
@@ -682,8 +754,11 @@ impl Browser {
         }
         let active = self.active_tab();
         eprintln!(
-            "sail: state: {} tabs, active {:?} «{}» {:?}, sidebar hidden {}, downloads {}",
+            "sail: state: {} tabs, split {:?}, peek {}, private {}, active {:?} «{}» {:?}, sidebar hidden {}, downloads {}",
             self.tabs.len(),
+            self.split,
+            self.peek.is_some(),
+            self.private.is_some(),
             active.map(|tab| tab.id),
             active.map(|tab| tab.url.as_str()).unwrap_or(""),
             active.map(|tab| tab.media),
@@ -696,7 +771,11 @@ impl Browser {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(SLEEP_CHECK).await;
-                if this.update(cx, |this, cx| this.put_idle_tabs_to_sleep(cx)).is_err() {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.put_idle_tabs_to_sleep(cx);
+                    this.archive_old_tabs(window, cx);
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -769,9 +848,11 @@ impl Browser {
             }
             let space_selected = saved_space.selected.and_then(|index| tabs.get(index).copied());
             self.spaces.push(Space {
-                id: space,
-                name: saved_space.name.clone(),
                 selected: space_selected,
+                color: saved_space.color.clone(),
+                icon: saved_space.icon.clone(),
+                profile: saved_space.profile.clone(),
+                ..Space::named(space, saved_space.name.clone())
             });
             if index == saved.current_space && selected.is_none() {
                 selected = space_selected;
@@ -779,11 +860,7 @@ impl Browser {
         }
         if self.spaces.is_empty() {
             let id = self.next_id();
-            self.spaces.push(Space {
-                id,
-                name: sail_core::session::FIRST_SPACE.into(),
-                selected: None,
-            });
+            self.spaces.push(Space::named(id, sail_core::session::FIRST_SPACE.into()));
         }
         self.current = saved.current_space.min(self.spaces.len() - 1);
         if selected.is_some() {
@@ -885,6 +962,9 @@ impl Browser {
                             .selected
                             .and_then(|selected| tabs.iter().position(|tab| tab.id == selected)),
                         tabs: tabs.iter().map(|tab| tab.saved()).collect(),
+                        color: space.color.clone(),
+                        icon: space.icon.clone(),
+                        profile: space.profile.clone(),
                     }
                 })
                 .collect(),
@@ -922,11 +1002,11 @@ impl Browser {
     fn wake(&mut self, id: TabId, cx: &mut Context<Self>) {
         let host = self.host;
         let events = self.events.clone();
-        let profile = cx.global::<Settings>().profile.clone();
         let Some(tab) = self.tab(id) else { return };
         if tab.web.is_some() {
             return;
         }
+        let profile = self.profile_for(tab, cx);
         let blocking = blocks_ads(cx, &tab.url);
         let rules = if blocking { cx.global::<Adblock>().lists() } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
@@ -956,6 +1036,25 @@ impl Browser {
             tab.loading = true;
         }
         tab.web = Some(web);
+    }
+
+    /// Where a tab's cookies and logins live: the private window's own
+    /// store, the space's profile, or Sail's.
+    fn profile_for(&self, tab: &Tab, cx: &App) -> Option<String> {
+        if let Some(private) = &self.private {
+            return Some(private.clone());
+        }
+        let space = match tab.place {
+            Place::Space(space) => self.spaces.iter().find(|other| other.id == space),
+            Place::Favorite => None,
+        };
+        space
+            .and_then(|space| space.profile.clone())
+            .or_else(|| cx.global::<Settings>().profile.clone())
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private.is_some()
     }
 
     /// Closes a tab's page and keeps what is needed to reopen it.
@@ -1099,6 +1198,18 @@ impl Browser {
     /// Selects a tab, or none. The tab left behind may send its video to
     /// picture-in-picture.
     pub fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(split) = self.split
+            && id != self.active
+        {
+            if id == Some(split) {
+                // The page beside comes to the left, the other goes right.
+                self.split = self.active;
+                self.active = id;
+                self.changed(cx);
+                return;
+            }
+            self.end_split(cx);
+        }
         if let Some(previous) = self.active
             && Some(previous) != id
         {
@@ -1446,11 +1557,7 @@ impl Browser {
     fn new_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_id();
         let name = format!("Spazio {}", self.spaces.len() + 1);
-        self.spaces.push(Space {
-            id,
-            name,
-            selected: None,
-        });
+        self.spaces.push(Space::named(id, name));
         self.switch_space(self.spaces.len() - 1, window, cx);
         self.start_rename(id, window, cx);
     }
@@ -1579,7 +1686,9 @@ impl Browser {
                 let (url, title) = (tab.url.clone(), tab.title.clone());
                 if url != tab.recorded && !tab.loading {
                     tab.recorded = url.clone();
-                    HistoryStore::record(cx, &url, &title);
+                    if self.private.is_none() {
+                        HistoryStore::record(cx, &url, &title);
+                    }
                 } else if title != title_before && url == tab.recorded {
                     HistoryStore::set_title(cx, &url, &title);
                 }
@@ -1627,6 +1736,7 @@ impl Browser {
                 cx.activate(true);
                 window.activate_window();
             }
+            WebEvent::Peek(url) => self.open_peek(url, window, cx),
             WebEvent::OpenTab { url, background } => {
                 if background {
                     self.open_tab_behind(url, cx);
@@ -1814,7 +1924,7 @@ impl Browser {
         }
         let text = match mode {
             PaletteMode::ThisTab => self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default(),
-            PaletteMode::NewTab | PaletteMode::History => String::new(),
+            PaletteMode::NewTab | PaletteMode::History | PaletteMode::Archive => String::new(),
         };
         let browser = cx.entity().downgrade();
         let parent = self.window;
@@ -2254,13 +2364,34 @@ impl Browser {
         .separator()
         .menu(if favorite { "Addormenta" } else { "Chiudi scheda" }, Box::new(CloseTabById(id)))
         .menu_with_disabled("Sposta in una nuova finestra", favorite || !opened, Box::new(MoveTabToNewWindow(id)))
+        .menu_with_disabled(
+            if self.split == Some(id) { "Esci dalla vista affiancata" } else { "Affianca alla scheda in vista" },
+            self.active == Some(id) && self.split.is_none(),
+            if self.split == Some(id) { Box::new(EndSplit) } else { Box::new(SplitWithTab(id)) },
+        )
         .menu_with_disabled("Chiudi le altre schede", favorite, Box::new(CloseOtherTabsById(id)))
         .show(position, window, cx);
     }
 
     pub fn show_space_menu(&mut self, id: SpaceId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let menu = NativeMenu::new().menu("Rinomina spazio", Box::new(RenameSpace(id)));
+        let space = self.spaces.iter().find(|space| space.id == id);
+        let color = space.and_then(|space| space.color.clone());
+        let emoji = space.and_then(|space| space.icon.clone());
+        let own_profile = space.is_some_and(|space| space.profile.is_some());
+        let mut colors = NativeMenu::new().menu_with_check("Nessuno", color.is_none(), Box::new(SetSpaceColor(id, None)));
+        for (name, hex) in crate::style::SPACE_COLORS {
+            colors = colors.menu_with_check(*name, color.as_deref() == Some(*hex), Box::new(SetSpaceColor(id, Some((*hex).into()))));
+        }
+        let mut icons = NativeMenu::new().menu_with_check("Nessuna", emoji.is_none(), Box::new(SetSpaceIcon(id, None)));
+        for icon in crate::style::SPACE_ICONS {
+            icons = icons.menu_with_check(*icon, emoji.as_deref() == Some(*icon), Box::new(SetSpaceIcon(id, Some((*icon).into()))));
+        }
+        let menu = NativeMenu::new()
+            .menu("Rinomina spazio", Box::new(RenameSpace(id)))
+            .submenu("Colore", colors)
+            .submenu("Icona", icons)
+            .menu_with_check("Cookie e accessi separati", own_profile, Box::new(ToggleSpaceProfile(id)));
         let menu = if self.spaces.len() > 1 {
             menu.separator().menu("Elimina spazio", Box::new(DeleteSpace(id)))
         } else {

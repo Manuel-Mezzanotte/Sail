@@ -620,6 +620,10 @@ impl Delegate {
         let link = kind == WKNavigationType::LinkActivated;
         let flags = unsafe { action.modifierFlags() };
         let middle = unsafe { action.buttonNumber() } == 2;
+        if link && flags.contains(NSEventModifierFlags::Option) && !flags.contains(NSEventModifierFlags::Command) {
+            self.send(WebEvent::Peek(address));
+            return WKNavigationActionPolicy::Cancel;
+        }
         if link && (flags.contains(NSEventModifierFlags::Command) || middle) {
             let background = !flags.contains(NSEventModifierFlags::Shift);
             self.send(WebEvent::OpenTab { url: address, background });
@@ -1557,10 +1561,31 @@ fn add_user_scripts(
     }
 }
 
-/// The WebKit profile with this identifier, a UUID.
+thread_local! {
+    /// The stores of private windows, by name, which keep nothing on disk.
+    static PRIVATE_STORES: RefCell<HashMap<String, Retained<WKWebsiteDataStore>>> = RefCell::default();
+}
+
+/// The WebKit profile with this identifier, a UUID; `private:<name>` is a
+/// private window's store, in memory only, shared by its tabs.
 pub(crate) fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
+    if profile.starts_with("private:") {
+        let store = PRIVATE_STORES.with(|stores| {
+            stores
+                .borrow_mut()
+                .entry(profile.to_string())
+                .or_insert_with(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) })
+                .clone()
+        });
+        return Some(store);
+    }
     let uuid = NSUUID::from_string(&NSString::from_str(profile))?;
     Some(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) })
+}
+
+/// Lets a private window's store go once the window closed.
+pub fn forget_private_store(profile: &str) {
+    PRIVATE_STORES.with(|stores| stores.borrow_mut().remove(profile));
 }
 
 /// A new profile identifier.

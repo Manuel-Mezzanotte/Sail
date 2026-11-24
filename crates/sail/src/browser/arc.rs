@@ -7,11 +7,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{Context, Pixels, Point, Window, px};
+use gpui::{AppContext, Context, Pixels, Point, Window, px};
 use sail_core::TabId;
 use sail_core::session::{SavedSpace, SavedWindow};
 
-use super::{Browser, MoveTabToNewWindow, ReopenClosedWindow, open_window};
+use super::{
+    Browser, EndSplit, MoveTabToNewWindow, Place, ReopenClosedWindow, SetSpaceColor, SetSpaceIcon, ShowArchive,
+    SplitWithTab, ToggleSpaceProfile, open_window,
+};
 use crate::settings::Settings;
 
 /// How long the pointer rests on a tab before its preview shows.
@@ -111,6 +114,7 @@ impl Browser {
                 name: self.current_space().name.clone(),
                 tabs: vec![tab.saved()],
                 selected: Some(0),
+                ..Default::default()
             }],
             current_space: 0,
             selected_favorite: None,
@@ -125,5 +129,148 @@ impl Browser {
 
     pub(super) fn on_reopen_closed_window(&mut self, _: &ReopenClosedWindow, _: &mut Window, cx: &mut Context<Self>) {
         crate::library::reopen_closed_window(cx);
+    }
+}
+
+impl Browser {
+    // MARK: Spaces
+
+    pub(super) fn on_set_space_color(&mut self, action: &SetSpaceColor, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(space) = self.spaces.iter_mut().find(|space| space.id == action.0) {
+            space.color = action.1.clone();
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn on_set_space_icon(&mut self, action: &SetSpaceIcon, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(space) = self.spaces.iter_mut().find(|space| space.id == action.0) {
+            space.icon = action.1.clone();
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Cookies and logins of the space's own, or Sail's again: its pages
+    /// open afresh in the other store.
+    pub(super) fn on_toggle_space_profile(&mut self, action: &ToggleSpaceProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.spaces.iter_mut().find(|space| space.id == action.0) else { return };
+        space.profile = match space.profile {
+            Some(_) => None,
+            None => Some(sail_webkit::new_profile_id()),
+        };
+        let tabs: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.place == Place::Space(action.0) && tab.web.is_some())
+            .map(|tab| tab.id)
+            .collect();
+        let active = self.active;
+        for id in tabs {
+            if let Some(tab) = self.tab_mut(id) {
+                tab.saved_state = None;
+                tab.web = None;
+            }
+        }
+        if let Some(active) = active {
+            self.wake(active, cx);
+            self.activate(Some(active), window, cx);
+        }
+        self.dirty = true;
+        cx.notify();
+    }
+
+    // MARK: Two pages side by side
+
+    pub(super) fn on_split_with_tab(&mut self, action: &SplitWithTab, _: &mut Window, cx: &mut Context<Self>) {
+        let id = action.0;
+        if self.active == Some(id) || self.tab(id).is_none() {
+            return;
+        }
+        self.end_split(cx);
+        self.split = Some(id);
+        self.wake(id, cx);
+        if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+            web.set_visible(true);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_end_split(&mut self, _: &EndSplit, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_split(cx);
+    }
+
+    /// Back to one page: the one beside goes behind.
+    pub(super) fn end_split(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.split.take() else { return };
+        if self.active != Some(id)
+            && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
+        {
+            web.set_visible(false);
+        }
+        cx.notify();
+    }
+
+    // MARK: Peek
+
+    /// ⌥-click: the link in a card over the page.
+    pub fn open_peek(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(peek) = self.peek.take() {
+            peek.close(cx);
+        }
+        let browser = cx.entity().downgrade();
+        let parent = self.window;
+        let profile = self.active_tab().and_then(|tab| self.profile_for(tab, cx));
+        let rect = self.page_rect(window, cx);
+        self.peek = crate::overlay::open(window, self.host, rect, true, cx, move |window, cx| {
+            cx.new(|cx| crate::peek::Peek::new(browser, parent, url, profile, window, cx))
+        });
+    }
+
+    pub fn peek_closed(&mut self, cx: &mut Context<Self>) {
+        self.peek = None;
+        sail_webkit::focus_host(self.host);
+        cx.notify();
+    }
+
+    /// The glanced page, kept as a tab.
+    pub fn open_kept_peek(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Some(url), window, cx);
+        self.focus_page(window, cx);
+    }
+
+    // MARK: Archive
+
+    /// Tabs nobody opened for the chosen hours leave the sidebar for the
+    /// archive, where the command bar finds them («Schede archiviate»).
+    pub(super) fn archive_old_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hours) = cx.global::<Settings>().archive_after_hours else { return };
+        let after = Duration::from_secs(u64::from(hours) * 3600);
+        let old: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                matches!(tab.place, Place::Space(_))
+                    && tab.opened()
+                    && self.active != Some(tab.id)
+                    && self.docked != Some(tab.id)
+                    && self.split != Some(tab.id)
+                    && !tab.media.playing
+                    && tab.last_active.elapsed() >= after
+            })
+            .map(|tab| tab.id)
+            .collect();
+        for id in old {
+            if let Some(tab) = self.tab(id) {
+                crate::archive::add(&tab.url, &tab.title, cx);
+            }
+            self.quiet_close = true;
+            self.close_tab(id, window, cx);
+            self.quiet_close = false;
+        }
+    }
+
+    pub(super) fn on_show_archive(&mut self, _: &ShowArchive, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette(super::PaletteMode::Archive, window, cx);
     }
 }

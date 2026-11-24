@@ -60,6 +60,7 @@ pub enum Command {
     SiteAdblock,
     Sidebar,
     History,
+    Archive,
     Settings,
 }
 
@@ -80,6 +81,7 @@ impl Command {
         Command::SiteAdblock,
         Command::Sidebar,
         Command::History,
+        Command::Archive,
         Command::Settings,
     ];
 
@@ -100,6 +102,7 @@ impl Command {
             Command::SiteAdblock => "Adblock su questo sito: spegni o riaccendi",
             Command::Sidebar => "Mostra o nascondi la barra laterale",
             Command::History => "Cronologia",
+            Command::Archive => "Schede archiviate",
             Command::Settings => "Impostazioni",
         }
     }
@@ -120,6 +123,7 @@ impl Command {
             Command::SiteAdblock => "icons/shield.svg",
             Command::Sidebar => "icons/panel-left.svg",
             Command::History => "icons/clock.svg",
+            Command::Archive => "icons/archive.svg",
             Command::Settings => "icons/settings.svg",
         }
     }
@@ -143,6 +147,7 @@ impl Command {
             Command::SiteAdblock => Box::new(ToggleSiteAdblock),
             Command::Sidebar => Box::new(ToggleSidebar),
             Command::History => Box::new(ShowHistory),
+            Command::Archive => Box::new(crate::browser::ShowArchive),
             Command::Settings => Box::new(OpenSettings),
         }
     }
@@ -184,10 +189,10 @@ impl Palette {
     ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(if mode == PaletteMode::History {
-                    "Cerca nella cronologia"
-                } else {
-                    "Cerca, scrivi un indirizzo o un comando"
+                .placeholder(match mode {
+                    PaletteMode::History => "Cerca nella cronologia",
+                    PaletteMode::Archive => "Cerca nelle schede archiviate",
+                    _ => "Cerca, scrivi un indirizzo o un comando",
                 })
                 .default_value(text)
         });
@@ -241,6 +246,25 @@ impl Palette {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
         let tabs = &self.tabs;
         let mut choices = Vec::new();
+
+        if self.mode == PaletteMode::Archive {
+            let now = crate::services::now_seconds();
+            self.choices = cx
+                .global::<crate::archive::Archive>()
+                .0
+                .iter()
+                .filter(|tab| matches(&words, &tab.title, &tab.url))
+                .take(MOST_HISTORY)
+                .map(|tab| Choice::Page {
+                    title: if tab.title.is_empty() { pretty_url(&tab.url) } else { tab.title.clone() }.into(),
+                    when: Some(format!("archiviata {}", sail_core::history::ago(tab.at, now)).into()),
+                    url: tab.url.clone(),
+                })
+                .collect();
+            self.highlighted = 0;
+            cx.notify();
+            return;
+        }
 
         if self.mode == PaletteMode::History {
             let pages = if text.is_empty() {
@@ -325,6 +349,12 @@ impl Palette {
             self.close(true, window, cx);
             return;
         };
+        // A tab back from the archive leaves it.
+        if self.mode == PaletteMode::Archive
+            && let Choice::Page { url, .. } = &choice
+        {
+            crate::archive::remove(url, cx);
+        }
         // From the history a page opens in a new tab, leaving this one be.
         let (browser, new_tab) = (self.browser.clone(), self.mode != PaletteMode::ThisTab);
         self.close(false, window, cx);
