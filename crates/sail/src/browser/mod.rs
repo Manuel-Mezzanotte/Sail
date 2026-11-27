@@ -877,7 +877,7 @@ impl Browser {
             "blank" => self.open_tab(None, window, cx),
             // The new tab's backdrop: `sky`, `none`, or a picture's path.
             "backdrop" => match argument.as_str() {
-                "sky" | "none" | "image" => crate::backdrop::set(&argument, cx),
+                "sky" | "painting" | "none" | "image" => crate::backdrop::set(&argument, cx),
                 path => crate::backdrop::use_picture(std::path::PathBuf::from(path), cx),
             },
             // The launcher, as ⌘⇧Space opens it.

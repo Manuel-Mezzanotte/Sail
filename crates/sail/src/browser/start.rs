@@ -53,8 +53,8 @@ impl Browser {
         let backdrop = crate::backdrop::current(cx);
         PLAIN.with(|cell| cell.set(backdrop == Backdrop::Plain));
         let picture: Option<AnyElement> = match backdrop {
-            Backdrop::Sky => Some(
-                img(Sky::now(now).image(cx))
+            Backdrop::Sky | Backdrop::Painting => Some(
+                img(Sky::now(now).image(backdrop == Backdrop::Sky, cx))
                     .absolute()
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
@@ -158,7 +158,8 @@ impl Browser {
         let kind = settings.new_tab_background.clone();
         let has_picture = settings.new_tab_image.as_ref().is_some_and(|path| path.exists());
         let mut menu = NativeMenu::new()
-            .menu_with_check("Cielo dell'ora", kind == "sky", Box::new(super::SetBackdrop("sky".into())))
+            .menu_with_check("Cielo dell'ora in ASCII", kind == "sky", Box::new(super::SetBackdrop("sky".into())))
+            .menu_with_check("Cielo dell'ora dipinto", kind == "painting", Box::new(super::SetBackdrop("painting".into())))
             .menu_with_check("Nessuno sfondo", kind == "none", Box::new(super::SetBackdrop("none".into())));
         if has_picture {
             menu = menu.menu_with_check("La mia immagine", kind == "image", Box::new(super::SetBackdrop("image".into())));

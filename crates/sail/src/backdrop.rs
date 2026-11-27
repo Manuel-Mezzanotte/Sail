@@ -17,6 +17,8 @@ const LARGEST: u32 = 2400;
 pub enum Backdrop {
     /// The sky of the hour, woven of characters.
     Sky,
+    /// The sky of the hour as painted, without the characters.
+    Painting,
     /// Only the panel's color.
     Plain,
     /// The author's picture, as copied into Sail's data.
@@ -29,6 +31,7 @@ pub fn current(cx: &App) -> Backdrop {
     let settings = cx.global::<Settings>();
     match settings.new_tab_background.as_str() {
         "none" => Backdrop::Plain,
+        "painting" => Backdrop::Painting,
         "image" => match &settings.new_tab_image {
             Some(path) if path.exists() => Backdrop::Picture(path.clone()),
             _ => Backdrop::Sky,
@@ -37,7 +40,7 @@ pub fn current(cx: &App) -> Backdrop {
     }
 }
 
-/// `sky`, `none` or `image` (the picture chosen before).
+/// `sky`, `painting`, `none` or `image` (the picture chosen before).
 pub fn set(kind: &str, cx: &mut App) {
     let kind = kind.to_string();
     settings::update(cx, |settings| settings.new_tab_background = kind);

@@ -326,7 +326,7 @@ impl SettingsView {
             )
         });
         let has_picture = settings.new_tab_image.as_ref().is_some_and(|path| path.exists());
-        let backdrops = [("sky", "Cielo dell'ora"), ("none", "Nessuno"), ("image", "La mia immagine")]
+        let backdrops = [("sky", "Cielo in ASCII"), ("painting", "Cielo dipinto"), ("none", "Nessuno"), ("image", "La mia immagine")]
             .into_iter()
             .filter(|(id, _)| *id != "image" || has_picture)
             .map(|(id, label)| {
@@ -364,7 +364,7 @@ impl SettingsView {
                     ),
                     row(
                         "Sfondo della nuova scheda",
-                        Some("Il cielo dell'ora tessuto di caratteri, nessuno sfondo, o una tua immagine."),
+                        Some("Il cielo dell'ora tessuto di caratteri o dipinto, nessuno sfondo, o una tua immagine."),
                         div().flex().flex_wrap().gap(px(6.)).children(backdrops).child(
                             button("backdrop-choose", "Scegli un'immagine…", true, false, |_, _, cx| {
                                 crate::backdrop::choose_picture(cx)

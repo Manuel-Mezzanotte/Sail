@@ -1,5 +1,6 @@
 //! The new tab's skies: in the morning, at noon, at sunset and by night,
-//! as paintings woven from ASCII characters (`scripts/weave-sky.swift`).
+//! as paintings woven from ASCII characters (`scripts/weave-sky.swift`), or
+//! the paintings themselves.
 //! Built into the app and decoded only while a new tab shows one; the sky
 //! of an hour gone is let go.
 
@@ -53,27 +54,33 @@ impl Sky {
         }
     }
 
-    fn bytes(self) -> &'static [u8] {
-        match self {
-            Sky::Morning => include_bytes!("../../../assets/sky/morning.jpg"),
-            Sky::Noon => include_bytes!("../../../assets/sky/noon.jpg"),
-            Sky::Sunset => include_bytes!("../../../assets/sky/sunset.jpg"),
-            Sky::Night => include_bytes!("../../../assets/sky/night.jpg"),
+    /// The sky woven of characters, or the painting it was woven from.
+    fn bytes(self, woven: bool) -> &'static [u8] {
+        match (self, woven) {
+            (Sky::Morning, true) => include_bytes!("../../../assets/sky/morning.jpg"),
+            (Sky::Noon, true) => include_bytes!("../../../assets/sky/noon.jpg"),
+            (Sky::Sunset, true) => include_bytes!("../../../assets/sky/sunset.jpg"),
+            (Sky::Night, true) => include_bytes!("../../../assets/sky/night.jpg"),
+            (Sky::Morning, false) => include_bytes!("../../../assets/sky/paintings/morning.jpg"),
+            (Sky::Noon, false) => include_bytes!("../../../assets/sky/paintings/noon.jpg"),
+            (Sky::Sunset, false) => include_bytes!("../../../assets/sky/paintings/sunset.jpg"),
+            (Sky::Night, false) => include_bytes!("../../../assets/sky/paintings/night.jpg"),
         }
     }
 
     /// The picture, made once: the same image each frame, so GPUI decodes
     /// it once. When the hour brings another sky, the old one's decoded
     /// pixels (about 9 MB) are dropped.
-    pub fn image(self, cx: &mut App) -> Arc<Image> {
+    pub fn image(self, woven: bool, cx: &mut App) -> Arc<Image> {
         thread_local! {
-            static SHOWN: std::cell::RefCell<Option<(Sky, Arc<Image>)>> = const { std::cell::RefCell::new(None) };
+            static SHOWN: std::cell::RefCell<Option<((Sky, bool), Arc<Image>)>> = const { std::cell::RefCell::new(None) };
         }
+        let key = (self, woven);
         let (image, old) = SHOWN.with_borrow_mut(|shown| match shown {
-            Some((sky, image)) if *sky == self => (image.clone(), None),
+            Some((shown_key, image)) if *shown_key == key => (image.clone(), None),
             _ => {
-                let image = Arc::new(Image::from_bytes(ImageFormat::Jpeg, self.bytes().to_vec()));
-                let old = shown.replace((self, image.clone())).map(|(_, old)| old);
+                let image = Arc::new(Image::from_bytes(ImageFormat::Jpeg, self.bytes(woven).to_vec()));
+                let old = shown.replace((key, image.clone())).map(|(_, old)| old);
                 (image, old)
             }
         });
@@ -121,7 +128,8 @@ mod tests {
     #[test]
     fn skies_are_built_in() {
         for sky in [Sky::Morning, Sky::Noon, Sky::Sunset, Sky::Night] {
-            assert_eq!(&sky.bytes()[..2], &[0xFF, 0xD8]);
+            assert_eq!(&sky.bytes(true)[..2], &[0xFF, 0xD8]);
+            assert_eq!(&sky.bytes(false)[..2], &[0xFF, 0xD8]);
         }
     }
 }
