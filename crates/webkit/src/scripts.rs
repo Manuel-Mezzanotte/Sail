@@ -5,6 +5,9 @@
 /// The content world's name, and the message handler's.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const WORLD: &str = "Sail";
+
+/// Sail's developer tools in the page's world (see `devtools.js`).
+pub(crate) const DEVTOOLS: &str = include_str!("devtools.js");
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const HANDLER: &str = "sail";
 

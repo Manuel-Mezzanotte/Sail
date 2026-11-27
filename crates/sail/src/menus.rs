@@ -11,7 +11,7 @@ use crate::browser::{
     AddressEscape, CloseTab, CloseWindow, DuplicateTab, Find, FindNext, FindPrevious, FocusAddress,
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
     Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
-    AddToDock, EditBoost, EndSplit, ReaderMode, ShowArchive, ShowInspector, StopLoading, TranslatePage, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
+    AddToDock, EditBoost, EndSplit, ReaderMode, ShowArchive, ShowInspector, ShowWebKitInspector, StopLoading, TranslatePage, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
     TogglePictureInPicture, ToggleSidebar, GoHome, ShowDownloads, ShowActivities, ShowNotes, ShowTime, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
@@ -193,7 +193,8 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Aggiungi o togli dai preferiti", ToggleFavorite),
         ]),
         Menu::new("Sviluppo").items([
-            MenuItem::action("Ispettore web", ShowInspector),
+            MenuItem::action("Strumenti per sviluppatori", ShowInspector),
+            MenuItem::action("Ispettore di WebKit", ShowWebKitInspector),
             MenuItem::action("Mostra sorgente della pagina", ViewSource),
             MenuItem::separator(),
             MenuItem::action("Mostra registro della memoria", ShowMemoryLog),

@@ -146,6 +146,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_choose_backdrop_picture))
             .on_action(cx.listener(Self::on_go_home))
             .on_action(cx.listener(Self::on_hide_top_site))
+            .on_action(cx.listener(Self::on_show_webkit_inspector))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -179,6 +180,8 @@ impl Render for Browser {
                     cx.notify();
                 }),
             );
+        // Sail's developer tools, drawn before the page that makes room.
+        let devtools = self.render_devtools(cx);
         // 0 with the sidebar out, 1 with it away: the sidebar slides off to
         // the left while the slim bar comes down from the top, on a spring.
         let phase = self
@@ -241,7 +244,7 @@ impl Render for Browser {
                                 ),
                         )
                     })
-                    .child(self.render_page(phase, cx)),
+                    .child(self.render_page(phase, devtools, cx)),
             )
     }
 }
@@ -1484,7 +1487,7 @@ impl Browser {
             )
     }
 
-    fn render_page(&self, phase: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_page(&self, phase: f32, devtools: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
@@ -1516,11 +1519,14 @@ impl Browser {
                     // ⌘F: the find bar takes the top of the panel, the page
                     // the rest.
                     .children(self.find_bar())
+                    // The page, and Sail's developer tools at its right.
                     .child(
+                        div().flex_1().min_h_0().flex().flex_row().child(
                         div()
                             .relative()
                             .flex_1()
-                            .min_h_0()
+                            .min_w_0()
+                            .h_full()
                             // Nothing open: the sky of the hour, the name and
                             // how to start.
                             .when(!opened, |area| area.child(self.render_start(cx)))
@@ -1557,6 +1563,8 @@ impl Browser {
                                 .absolute()
                                 .size_full(),
                             ),
+                        )
+                        .children(devtools),
                     ),
             )
     }

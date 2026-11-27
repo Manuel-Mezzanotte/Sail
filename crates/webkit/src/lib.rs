@@ -71,8 +71,11 @@ pub enum WebEvent {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
-    /// The adblock stopped one of the page's requests, to this site.
-    Blocked { tab: TabId, host: String },
+    /// The adblock stopped one of the page's requests, to this site, at
+    /// this address.
+    Blocked { tab: TabId, host: String, url: String },
+    /// A batch from Sail's developer tools in the page, as JSON.
+    Devtools(TabId, String),
     /// The pointer moved onto a link (its address) or off every link.
     Hover(TabId, Option<String>),
     /// WebKit's inspector opened on this tab's page.
@@ -331,4 +334,17 @@ mod tests {
         assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
         assert_eq!(parse_message(3, "other"), None);
     }
+}
+
+/// A cookie of a site, for Sail's developer tools.
+#[derive(Clone, Debug)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    /// Seconds since 1970; `None` for a cookie of the session.
+    pub expires: Option<f64>,
+    pub secure: bool,
+    pub http_only: bool,
 }

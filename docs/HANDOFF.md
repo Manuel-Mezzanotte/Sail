@@ -470,6 +470,18 @@ Comandi di prova: `activity <testo>`, `note [file.md]`, `launcher`, `focus <minu
 
 Memoria (build release, una pagina): la nuova scheda col cielo nuovo 154 MB contro 149 di prima; i pannelli non tengono memoria. Sail resta nella solita oscillazione della grafica di GPUI (fino a circa 270 MB per qualche secondo, poi torna giù).
 
+### Gli strumenti per sviluppatori di Sail
+
+Dal 27 novembre, su richiesta dell'autore («il design dell'inspect fa schifo, rifallo da zero»), ⌥⌘I apre **gli strumenti di Sail**, disegnati con GPUI e agganciati a destra della pagina (`browser/devtools.rs`, larghi 470 punti). L'ispettore di WebKit resta nel menu Sviluppo («Ispettore di WebKit») e nel clic destro, con i colori di Sail (sezione sotto).
+
+- **Console:** i messaggi della pagina (`console.log/info/warn/error/debug`, gli errori e le promise rifiutate), con il file e la riga da cui vengono; filtri Tutto, Errori, Avvisi, Log; i conteggi di errori e avvisi sulla scheda; la riga in fondo esegue JavaScript nella pagina (un'espressione mostra il suo valore, altrimenti il codice gira come istruzioni) e un clic su un messaggio lo mostra intero con «Copia».
+- **Rete:** tutte le richieste della pagina, la pagina stessa in cima, con tipo colorato, nome, sito, stato, dimensione (o «cache» quando il browser non dice i byte trasferiti) e la barra del tempo; filtri per tipo e **Bloccate** (quelle fermate dall'adblock, che WebKit annuncia a Sail con l'indirizzo); in alto quante richieste, quanti byte, quante bloccate e il tempo totale; un clic mostra i dettagli, con «Copia indirizzo» e «Apri in una nuova scheda».
+- **Archivio:** i cookie del sito dal `WKHTTPCookieStore` (anche HttpOnly, con dominio, scadenza e Secure) e il local storage.
+
+**Come raccoglie i dati.** WebKit non dà la rete né la console a chi lo usa: lo fa `webkit/src/devtools.js` nel mondo della pagina, attivo solo mentre gli strumenti sono aperti e solo sulla scheda in vista (`WebView::set_devtools`). Sostituisce i metodi di `console`, ascolta gli errori, legge il resource timing del browser (`PerformanceObserver` con `buffered`, così vede anche le richieste di prima) e avvolge `fetch` e `XMLHttpRequest` per metodo e stato; manda tutto a gruppi ogni 200 ms al gestore `sailDevtools`, che esiste solo in quel momento. Limiti di WebKit: niente header né corpi delle risposte; stato e byte trasferiti solo per il proprio sito o per chi manda `Timing-Allow-Origin`. Tiene al massimo 2.000 messaggi e 3.000 richieste, in liste virtuali (`uniform_list`).
+
+Comando di prova: `devtools console|network|storage|<codice da eseguire>`.
+
 ### L'ispettore web con l'aspetto di Sail
 
 Dal 27 novembre l'ispettore di WebKit (menu Sviluppo, ⌥⌘I, o clic destro «Ispeziona elemento») ha i colori di Sail. Non è un ispettore nuovo: è quello di WebKit, che è una pagina HTML (`inspector-resource:///Main.html`, in `WebInspectorUI.framework`), con sopra un foglio di stile di Sail:

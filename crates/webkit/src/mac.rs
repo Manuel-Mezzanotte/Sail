@@ -23,7 +23,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Prot
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView, NSWorkspace};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPCookie, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect,
     NSSize, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
     NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
@@ -508,6 +508,13 @@ define_class!(
             let Some(text) = body.downcast_ref::<NSString>().map(|text| text.to_string()) else {
                 return;
             };
+            // The developer tools' batches, from the page's own world.
+            if unsafe { message.name() }.to_string() == DEVTOOLS_HANDLER {
+                if let Some(batch) = text.strip_prefix("devtools:") {
+                    self.send(WebEvent::Devtools(self.ivars().tab, batch.to_string()));
+                }
+                return;
+            }
             if let Some((frame, media)) = parse_media(&text) {
                 let info = unsafe { message.frameInfo() };
                 let main = unsafe { info.isMainFrame() };
@@ -556,9 +563,11 @@ define_class!(
                 return;
             }
             let host = unsafe { url.host() }.map(|host| host.to_string()).unwrap_or_default();
+            let address = unsafe { url.absoluteString() }.map(|address| address.to_string()).unwrap_or_default();
             self.send(WebEvent::Blocked {
                 tab: self.ivars().tab,
                 host,
+                url: address,
             });
         }
 
@@ -984,6 +993,8 @@ pub struct WebView {
     applied_zoom: Cell<f64>,
     /// Whether the ad-blocking scripts are in the page.
     scriptlets: Cell<bool>,
+    /// Whether Sail's developer tools listen to the page.
+    devtools: Cell<bool>,
     /// Made with an extension's configuration, for its pages.
     extension: Cell<bool>,
 }
@@ -1118,6 +1129,7 @@ impl WebView {
                 dock_scale: Cell::new(None),
                 applied_zoom: Cell::new(1.0),
                 scriptlets: Cell::new(true),
+                devtools: Cell::new(false),
                 extension: Cell::new(false),
             }
         }
@@ -1520,6 +1532,140 @@ impl WebView {
         }
     }
 
+    /// Sail's developer tools listen to this page, or stop: a script in
+    /// the page's own world sends the console and the requests, through a
+    /// handler that exists only meanwhile. The script stays until the
+    /// next page; without the handler it sends nothing.
+    pub fn set_devtools(&self, on: bool) {
+        if self.devtools.replace(on) == on {
+            return;
+        }
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let page = unsafe { WKContentWorld::pageWorld(mtm) };
+        let name = NSString::from_str(DEVTOOLS_HANDLER);
+        unsafe {
+            if on {
+                self.content.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*self.delegate),
+                    &page,
+                    &name,
+                );
+                let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(scripts::DEVTOOLS),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                    &page,
+                );
+                self.content.addUserScript(&script);
+                self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(scripts::DEVTOOLS),
+                    None,
+                    &page,
+                    None,
+                );
+            } else {
+                self.content.removeScriptMessageHandlerForName_contentWorld(&name, &page);
+                self.content.removeAllUserScripts();
+                add_user_scripts(&self.content, &self.world, self.scriptlets.get(), mtm);
+            }
+        }
+    }
+
+    pub fn devtools(&self) -> bool {
+        self.devtools.get()
+    }
+
+    /// Runs what was typed in the console, in the page's world: an
+    /// expression shows its value as the console would; statements run
+    /// as they are.
+    pub fn devtools_eval(&self, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let view = self.view.clone();
+        let raw = code.to_string();
+        let shown = format!("window.__sailShow ? window.__sailShow(({code}\n)) : String(({code}\n))");
+        let done = Rc::new(RefCell::new(Some(done)));
+        let run = move |script: &str, retry: Option<String>| {
+            let done = done.clone();
+            let view_again = view.clone();
+            let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                let error = unsafe { error.as_ref() }.map(|error| {
+                    let info = unsafe { error.userInfo() };
+                    let message = info
+                        .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+                        .and_then(|message| message.downcast::<NSString>().ok())
+                        .map(|message| message.to_string());
+                    message.unwrap_or_else(|| unsafe { error.localizedDescription() }.to_string())
+                });
+                // Not an expression: the same code as statements.
+                if let (Some(error), Some(raw)) = (&error, &retry)
+                    && error.contains("SyntaxError")
+                {
+                    let done = done.clone();
+                    let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                        let Some(done) = done.borrow_mut().take() else { return };
+                        done(eval_outcome(result, error));
+                    });
+                    unsafe {
+                        view_again.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                            &NSString::from_str(raw),
+                            None,
+                            &WKContentWorld::pageWorld(MainThreadMarker::from(&*view_again)),
+                            Some(&handler),
+                        )
+                    };
+                    return;
+                }
+                let Some(done) = done.borrow_mut().take() else { return };
+                done(match error {
+                    Some(error) => Err(error),
+                    None => eval_outcome(result, std::ptr::null_mut()),
+                });
+            });
+            unsafe {
+                view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(script),
+                    None,
+                    &WKContentWorld::pageWorld(mtm),
+                    Some(&handler),
+                )
+            };
+        };
+        run(&shown, Some(raw));
+    }
+
+    /// The cookies of this page's store whose domain matches `host`.
+    pub fn cookies(&self, host: &str, done: impl FnOnce(Vec<crate::Cookie>) + 'static) {
+        let host = host.trim_start_matches("www.").to_string();
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+            let Some(done) = done.borrow_mut().take() else { return };
+            let cookies = unsafe { cookies.as_ref() };
+            let list = cookies
+                .iter()
+                .filter_map(|cookie| {
+                    let domain = unsafe { cookie.domain() }.to_string();
+                    let bare = domain.trim_start_matches('.');
+                    let matches = host == bare || host.ends_with(&format!(".{bare}")) || bare.ends_with(&format!(".{host}"));
+                    matches.then(|| crate::Cookie {
+                        name: unsafe { cookie.name() }.to_string(),
+                        value: unsafe { cookie.value() }.to_string(),
+                        domain,
+                        path: unsafe { cookie.path() }.to_string(),
+                        expires: unsafe { cookie.expiresDate() }.map(|date| date.timeIntervalSince1970()),
+                        secure: unsafe { cookie.isSecure() },
+                        http_only: unsafe { cookie.isHTTPOnly() },
+                    })
+                })
+                .collect();
+            done(list);
+        });
+        unsafe {
+            let store = self.view.configuration().websiteDataStore().httpCookieStore();
+            store.getAllCookies(&handler);
+        }
+    }
+
     /// Gives WebKit's inspector of this page Sail's look: a style sheet
     /// laid over its own, the midnight one while Sail is `dark`. False
     /// while the inspector is not there (or WebKit does not say where its
@@ -1764,6 +1910,23 @@ fn add_user_scripts(
             content.addUserScript(&twitch);
         }
     }
+}
+
+/// The handler Sail's developer tools listen on, in the page's world.
+const DEVTOOLS_HANDLER: &str = "sailDevtools";
+
+/// What JavaScript gave back, as text: a string as it is, anything else
+/// as Foundation describes it.
+fn eval_outcome(result: *mut AnyObject, error: *mut NSError) -> Result<String, String> {
+    if let Some(error) = unsafe { error.as_ref() } {
+        return Err(unsafe { error.localizedDescription() }.to_string());
+    }
+    let Some(result) = (unsafe { result.as_ref() }) else { return Ok("undefined".into()) };
+    if let Some(text) = result.downcast_ref::<NSString>() {
+        return Ok(text.to_string());
+    }
+    let description: Retained<NSString> = unsafe { msg_send![result, description] };
+    Ok(description.to_string())
 }
 
 thread_local! {

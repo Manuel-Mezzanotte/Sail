@@ -10,6 +10,7 @@
 mod arc;
 mod compact;
 mod day_panel;
+mod devtools;
 mod folders;
 mod interface;
 mod start;
@@ -94,6 +95,7 @@ actions!(
         SaveAsPdf,
         SharePage,
         ShowInspector,
+        ShowWebKitInspector,
         ViewSource,
         ReopenClosedWindow,
         EndSplit,
@@ -635,6 +637,8 @@ pub struct Browser {
     notes: Vec<crate::notes::Note>,
     /// A note's editor, open over the page.
     note_editor: Option<Overlay>,
+    /// Sail's developer tools, at the right of the page.
+    devtools: Option<devtools::Devtools>,
     /// The window's title as last set, and the address last handed to
     /// Handoff.
     window_title: String,
@@ -785,6 +789,7 @@ impl Browser {
             day_subscriptions: Vec::new(),
             notes: crate::notes::list(),
             note_editor: None,
+            devtools: None,
             popover_closed: None,
             popover_kind: None,
             width_motion: crate::motion::Motion::at({
@@ -887,6 +892,13 @@ impl Browser {
                 "sky" | "painting" | "none" | "image" => crate::backdrop::set(&argument, cx),
                 path => crate::backdrop::use_picture(std::path::PathBuf::from(path), cx),
             },
+            // Sail's developer tools: a pane to show, or code for the console.
+            "devtools" => {
+                if self.devtools.is_none() {
+                    self.toggle_devtools(window, cx);
+                }
+                self.devtools_debug(&argument, cx);
+            }
             // The launcher, as ⌘⇧Space opens it.
             "launcher" => self.open_palette(PaletteMode::Launcher, window, cx),
             // A new note in its editor.
@@ -2100,8 +2112,10 @@ impl Browser {
             }
             WebEvent::Hover(id, url) => self.show_link(id, url),
             WebEvent::InspectorOpened(id) => self.style_inspector(id, cx),
-            WebEvent::Blocked { tab, host } => {
+            WebEvent::Devtools(id, batch) => self.devtools_batch(id, &batch, cx),
+            WebEvent::Blocked { tab, host, url } => {
                 crate::stats::blocked(cx);
+                self.devtools_blocked(tab, &url, cx);
                 if let Some(tab) = self.tab_mut(tab) {
                     tab.blocked += 1;
                     *tab.blocked_hosts.entry(host).or_default() += 1;

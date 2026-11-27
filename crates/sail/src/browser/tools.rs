@@ -157,7 +157,14 @@ impl Browser {
         sail_webkit::system::share(self.host, rect, &tab.url);
     }
 
-    pub(super) fn on_show_inspector(&mut self, _: &ShowInspector, _: &mut Window, cx: &mut Context<Self>) {
+    /// ⌥⌘I: Sail's own developer tools.
+    pub(super) fn on_show_inspector(&mut self, _: &ShowInspector, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_devtools(window, cx);
+    }
+
+    /// WebKit's inspector, with Sail's colors, for what Sail's tools do not
+    /// do yet.
+    pub(super) fn on_show_webkit_inspector(&mut self, _: &super::ShowWebKitInspector, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab().filter(|tab| tab.web.is_some()) {
             let id = tab.id;
             if let Some(web) = &tab.web {
