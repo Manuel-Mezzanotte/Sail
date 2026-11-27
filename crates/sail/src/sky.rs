@@ -10,6 +10,9 @@ use gpui::{App, Image, ImageFormat};
 
 use crate::clock::LocalTime;
 
+/// The sky shown, woven or painted, and its picture.
+type Shown = ((Sky, bool), Arc<Image>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sky {
     Morning,
@@ -73,7 +76,7 @@ impl Sky {
     /// pixels (about 9 MB) are dropped.
     pub fn image(self, woven: bool, cx: &mut App) -> Arc<Image> {
         thread_local! {
-            static SHOWN: std::cell::RefCell<Option<((Sky, bool), Arc<Image>)>> = const { std::cell::RefCell::new(None) };
+            static SHOWN: std::cell::RefCell<Option<Shown>> = const { std::cell::RefCell::new(None) };
         }
         let key = (self, woven);
         let (image, old) = SHOWN.with_borrow_mut(|shown| match shown {

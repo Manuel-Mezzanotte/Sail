@@ -254,7 +254,7 @@ impl Browser {
         let hidden = cx.global::<crate::settings::Settings>().hidden_top_sites.clone();
         let pages: Vec<_> = HistoryStore::most_visited(cx, MOST_SITES + hidden.len())
             .into_iter()
-            .filter(|page| !hidden.iter().any(|gone| *gone == page.url))
+            .filter(|page| !hidden.contains(&page.url))
             .take(MOST_SITES)
             .collect();
         if pages.is_empty() {
