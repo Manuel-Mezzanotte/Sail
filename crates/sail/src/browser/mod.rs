@@ -908,6 +908,13 @@ impl Browser {
                 }
                 self.devtools_debug(&argument, cx);
             }
+            // «Inspect Element» at a point of the page, as the right click.
+            "inspect" => {
+                let mut numbers = argument.split_whitespace().filter_map(|number| number.parse::<f64>().ok());
+                if let (Some(tab), Some(x), Some(y)) = (self.active, numbers.next(), numbers.next()) {
+                    self.inspect_at(tab, x, y, window, cx);
+                }
+            }
             // The launcher, as ⌘⇧Space opens it.
             "launcher" => self.open_palette(PaletteMode::Launcher, window, cx),
             // A new note in its editor.
@@ -2121,6 +2128,7 @@ impl Browser {
             }
             WebEvent::Hover(id, url) => self.show_link(id, url),
             WebEvent::InspectorOpened(id) => self.style_inspector(id, cx),
+            WebEvent::Inspect { tab, x, y } => self.inspect_at(tab, x, y, window, cx),
             WebEvent::Devtools(id, batch) => self.devtools_batch(id, &batch, cx),
             WebEvent::Blocked { tab, host, url } => {
                 crate::stats::blocked(cx);

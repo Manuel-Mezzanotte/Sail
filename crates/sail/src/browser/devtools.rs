@@ -269,6 +269,8 @@ pub struct Devtools {
     code_search: Entity<InputState>,
     console_query: String,
     network_query: String,
+    /// The page the tools last heard of: a new one starts its lists again.
+    page_url: String,
     pub width: f32,
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
@@ -387,6 +389,14 @@ impl Devtools {
                 }
                 Some("page") => {
                     // A new page: its requests and its tree start again.
+                    // The first word from a page the tools just met is not
+                    // one: what was read of it stays.
+                    let url = text(&item, "url");
+                    let first = self.page_url.is_empty();
+                    self.page_url = url;
+                    if first {
+                        continue;
+                    }
                     self.requests.clear();
                     self.selected_request = None;
                     self.tree.clear();
@@ -546,6 +556,7 @@ impl Browser {
             code_search,
             console_query: String::new(),
             network_query: String::new(),
+            page_url: String::new(),
             width,
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
@@ -582,6 +593,7 @@ impl Browser {
                 tools.selected_line = None;
                 tools.selected_request = None;
                 tools.tree.clear();
+                tools.page_url.clear();
                 tools.sources = sources::Sources::default();
                 tools.perf = performance::Perf::default();
                 tools.app = application::AppData::default();
@@ -603,7 +615,9 @@ impl Browser {
         match tools.take(batch) {
             Signal::Nothing => {}
             Signal::Ready => {
-                if tools.pane == Pane::Elements {
+                // A tree already there or on its way (an inspected element
+                // is being opened) stays.
+                if tools.pane == Pane::Elements && tools.tree.is_empty() && !tools.tree.loading {
                     self.load_tree(cx);
                 }
             }
@@ -1220,8 +1234,7 @@ fn network_row(index: usize, request: &Request, end: f64, selected: bool, cx: &m
         (String::new(), style::faint_text())
     };
     // Where it started and how long it took, on the page's whole time.
-    let left = (request.start / end).clamp(0., 1.) as f32;
-    let span = (request.duration / end).clamp(0.012, 1. - f64::from(left)) as f32;
+    let (left, span) = time_bar(request.start, request.duration, end);
     div()
         .id(("request", index))
         .w_full()
@@ -1558,6 +1571,15 @@ fn stat_tile(label: &'static str, value: String, note: impl Into<SharedString>, 
         .into_any_element()
 }
 
+/// Where a request's bar starts and how wide it is, as shares of the
+/// page's whole time; never past the end, and never too thin to see.
+fn time_bar(start: f64, duration: f64, end: f64) -> (f32, f32) {
+    let end = if end.is_finite() && end > 0. { end } else { 1. };
+    let span = (duration / end).clamp(0.012, 1.);
+    let left = (start / end).clamp(0., 1. - span);
+    (left as f32, span as f32)
+}
+
 /// `320 ms`, `1,24 s`.
 fn seconds(milliseconds: f64) -> String {
     if milliseconds < 1000. {
@@ -1580,6 +1602,11 @@ mod tests {
         assert_eq!(Kind::of("css", "https://a.it/font.woff2"), Kind::Font);
         assert_eq!(Kind::of("fetch", "https://a.it/api"), Kind::Fetch);
         assert_eq!(Kind::of("document", "https://a.it/"), Kind::Document);
+        // A request with no time, last of all, keeps a thin bar at the end.
+        let (left, span) = time_bar(500., 0., 500.);
+        assert!(left + span <= 1.0001 && span > 0.);
+        let (left, span) = time_bar(0., 0., 0.);
+        assert!(left >= 0. && span > 0.);
         assert_eq!(seconds(320.4), "320 ms");
         assert_eq!(seconds(1240.), "1,24 s");
         assert_eq!(short_source("https://a.it/js/app.js:12:5"), "app.js:12");

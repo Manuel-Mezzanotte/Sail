@@ -808,6 +808,12 @@ pub struct PageViewIvars {
     /// Clicks go through the page to the window: the docked video is moved
     /// and clicked as part of Sail's sidebar.
     passthrough: Cell<bool>,
+    /// The tab, and where Sail's events go: «Inspect Element» opens Sail's
+    /// own tools.
+    tab: TabId,
+    sink: Sink,
+    /// Where the right click was, in the page's CSS pixels.
+    menu_point: Cell<(f64, f64)>,
 }
 
 define_class!(
@@ -825,6 +831,28 @@ define_class!(
         fn will_open_menu(&self, menu: &objc2_app_kit::NSMenu, event: &objc2_app_kit::NSEvent) {
             let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
             adjust_page_menu(self, menu);
+            // Where the click was, as the page counts: its zoom undone.
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            let y = if self.isFlipped() { point.y } else { self.bounds().size.height - point.y };
+            let zoom = unsafe { self.pageZoom() * self.magnification() }.max(0.01);
+            self.ivars().menu_point.set((point.x / zoom, y / zoom));
+            // «Inspect Element» opens Sail's tools, not WebKit's inspector.
+            use objc2_app_kit::NSUserInterfaceItemIdentification;
+            for item in menu.itemArray().iter() {
+                if item.identifier().is_some_and(|identifier| identifier.to_string() == "WKMenuItemIdentifierInspectElement") {
+                    unsafe {
+                        item.setTarget(Some(self));
+                        item.setAction(Some(sel!(sailInspect:)));
+                    }
+                }
+            }
+        }
+
+        /// «Inspect Element» chosen: Sail's tools open on what was clicked.
+        #[unsafe(method(sailInspect:))]
+        fn sail_inspect(&self, _sender: *mut AnyObject) {
+            let (x, y) = self.ivars().menu_point.get();
+            (self.ivars().sink)(WebEvent::Inspect { tab: self.ivars().tab, x, y });
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
@@ -1070,7 +1098,7 @@ impl WebView {
         mtm: MainThreadMarker,
     ) -> Self {
         keep_cursor_rects_off_pages();
-        let delegate = Delegate::new(tab, sink, host.clone(), mtm);
+        let delegate = Delegate::new(tab, sink.clone(), host.clone(), mtm);
         unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
             // A page opened by another comes with its opener's
@@ -1087,6 +1115,9 @@ impl WebView {
 
             let view = PageView::alloc(mtm).set_ivars(PageViewIvars {
                 passthrough: Cell::new(false),
+                tab,
+                sink,
+                menu_point: Cell::new((0., 0.)),
             });
             let view: Retained<PageView> =
                 msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: config];

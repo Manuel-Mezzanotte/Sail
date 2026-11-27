@@ -136,6 +136,8 @@ pub enum DetailTab {
 /// What the tools know of the page's tree.
 #[derive(Default)]
 pub struct Tree {
+    /// The root is on its way.
+    pub loading: bool,
     root: Option<Node>,
     children: HashMap<Vec<usize>, Vec<Node>>,
     open: HashSet<Vec<usize>>,
@@ -188,6 +190,7 @@ impl Browser {
     pub(super) fn load_tree(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         tools.tree.clear();
+        tools.tree.loading = true;
         let Some(root) = self.page_call("__sailDomRoot()".into()) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = root.await else { return };
@@ -197,6 +200,7 @@ impl Browser {
                 .update(cx, |this, _| {
                     if let Some(tools) = &mut this.devtools {
                         tools.tree.root = Some(node);
+                        tools.tree.loading = false;
                         tools.tree.open.insert(Vec::new());
                     }
                     this.page_call("__sailDomChildren([])".into())
@@ -218,6 +222,38 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// «Inspect Element» at a point of the page: the tools open on the
+    /// elements, with the one there chosen.
+    pub(in crate::browser) fn inspect_at(&mut self, tab: sail_core::TabId, x: f64, y: f64, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.active != Some(tab) {
+            self.activate(Some(tab), window, cx);
+        }
+        let Some(web) = self.tab(tab).and_then(|tab| tab.web.clone()) else { return };
+        // The element is found before the tools open: they make the page
+        // narrower, and it moves.
+        web.set_devtools(true);
+        let (sender, found) = futures::channel::oneshot::channel();
+        web.devtools_eval(&format!("__sailDomPathAt({x}, {y})"), move |outcome| {
+            let _ = sender.send(outcome);
+        });
+        if self.devtools.is_none() {
+            self.toggle_devtools(window, cx);
+        }
+        if let Some(tools) = &mut self.devtools {
+            tools.pane = Pane::Elements;
+        }
+        if self.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty() && !tools.tree.loading) {
+            self.load_tree(cx);
+        }
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(text)) = found.await else { return };
+            let path: Option<Vec<usize>> = serde_json::from_str(&text).ok().flatten();
+            let _ = this.update(cx, |this, cx| this.reveal_node(path, cx));
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Opens a node, loading its children the first time.

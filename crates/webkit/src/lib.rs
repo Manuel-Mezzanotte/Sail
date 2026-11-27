@@ -78,6 +78,9 @@ pub enum WebEvent {
     Devtools(TabId, String),
     /// The pointer moved onto a link (its address) or off every link.
     Hover(TabId, Option<String>),
+    /// «Inspect Element» in the right-click menu, at this point of the
+    /// page (CSS pixels): Sail's tools open on that element.
+    Inspect { tab: TabId, x: f64, y: f64 },
     /// WebKit's inspector opened on this tab's page.
     InspectorOpened(TabId),
     /// A link or a response of this tab became a download.

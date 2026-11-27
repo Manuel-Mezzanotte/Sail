@@ -277,6 +277,7 @@
     };
 
     const hidden = (name, value) => Object.defineProperty(window, name, { value, enumerable: false });
+    hidden("__sailDomPathAt", (x, y) => JSON.stringify(pathOf(document.elementFromPoint(x, y))));
     hidden("__sailDomRoot", () => JSON.stringify(summary(document.documentElement, 0)));
     hidden("__sailDomChildren", (path) => {
         const node = at(path);
