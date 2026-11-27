@@ -175,6 +175,12 @@ pub struct MoveTabToNewWindow(pub TabId);
 #[action(namespace = sail, no_json)]
 pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
 
+/// Copies the network's chosen request: `url`, `curl`, `fetch`,
+/// `headers` or `response`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct CopyRequest(pub String);
+
 /// The page in the dark appearance, the light one, or as Sail is.
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -2129,6 +2135,7 @@ impl Browser {
             WebEvent::Hover(id, url) => self.show_link(id, url),
             WebEvent::InspectorOpened(id) => self.style_inspector(id, cx),
             WebEvent::Inspect { tab, x, y } => self.inspect_at(tab, x, y, window, cx),
+            WebEvent::Resource(tab, event) => self.devtools_resource(tab, event, cx),
             WebEvent::Devtools(id, batch) => self.devtools_batch(id, &batch, cx),
             WebEvent::Blocked { tab, host, url } => {
                 crate::stats::blocked(cx);

@@ -23,6 +23,7 @@ mod application;
 mod audit;
 mod device;
 mod elements;
+mod network;
 mod performance;
 mod security;
 mod sources;
@@ -141,19 +142,24 @@ pub enum Kind {
     Font,
     Fetch,
     Media,
+    Socket,
+    Manifest,
     Other,
 }
 
 impl Kind {
-    const FILTERS: [(Option<Kind>, &'static str); 8] = [
+    const FILTERS: [(Option<Kind>, &'static str); 11] = [
         (None, "Tutto"),
+        (Some(Kind::Fetch), "Fetch/XHR"),
         (Some(Kind::Document), "Documenti"),
         (Some(Kind::Script), "Script"),
         (Some(Kind::Style), "Stili"),
         (Some(Kind::Image), "Immagini"),
-        (Some(Kind::Fetch), "Fetch/XHR"),
         (Some(Kind::Font), "Font"),
         (Some(Kind::Media), "Media"),
+        (Some(Kind::Socket), "WS"),
+        (Some(Kind::Manifest), "Manifest"),
+        (Some(Kind::Other), "Altro"),
     ];
 
     /// From the browser's initiator and the address's extension.
@@ -182,6 +188,8 @@ impl Kind {
             Kind::Font => "font",
             Kind::Fetch => "fetch",
             Kind::Media => "media",
+            Kind::Socket => "ws",
+            Kind::Manifest => "manif",
             Kind::Other => "altro",
         }
     }
@@ -195,11 +203,16 @@ impl Kind {
             Kind::Font => 330.,
             Kind::Fetch => 190.,
             Kind::Media => 20.,
+            Kind::Socket => 100.,
+            Kind::Manifest => 250.,
             Kind::Other => 220.,
         };
         hsla(hue / 360., 0.70, 0.68, 1.)
     }
 }
+
+/// A redirect on a request's way: its status, from where, its headers.
+pub type Redirect = (u16, String, Vec<(String, String)>);
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -218,6 +231,29 @@ pub struct Request {
     pub content_type: String,
     pub blocked: bool,
     pub failed: bool,
+    /// WebKit's id of the load, when its network side told it.
+    pub id: Option<u64>,
+    /// When it left, in seconds since 1970 (WebKit's).
+    pub sent_at: f64,
+    pub cached: bool,
+    pub error: String,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
+    /// What was sent with it.
+    pub payload: Option<String>,
+    pub response: Option<network::Body>,
+    /// Queue, DNS, connection, TLS, waiting, download, in milliseconds.
+    pub phases: Option<[f64; 6]>,
+    /// The redirects on the way: status, from where, and their headers.
+    pub redirects: Vec<Redirect>,
+    /// A WebSocket's id in the page, and its messages.
+    pub socket: Option<u64>,
+    pub frames: Vec<network::Frame>,
+    /// The page's timing joined it; the page's own view of it (fetch, XHR).
+    pub timed: bool,
+    pub captured: bool,
+    /// `fetch` or `xhr`, for what scripts asked for.
+    pub via: String,
 }
 
 impl Request {
@@ -246,6 +282,21 @@ impl Request {
             content_type: String::new(),
             blocked: false,
             failed: false,
+            id: None,
+            sent_at: 0.,
+            cached: false,
+            error: String::new(),
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
+            payload: None,
+            response: None,
+            phases: None,
+            redirects: Vec::new(),
+            socket: None,
+            frames: Vec::new(),
+            timed: false,
+            captured: false,
+            via: String::new(),
         }
     }
 }
@@ -271,6 +322,21 @@ pub struct Devtools {
     network_query: String,
     /// The page the tools last heard of: a new one starts its lists again.
     page_url: String,
+    /// The network: the tab of a request in full, the order, the filters,
+    /// whether WebKit's network side speaks, when the page started (ms
+    /// since 1970), its site, and its two load times.
+    detail_tab: network::DetailTab,
+    sort: Option<(network::SortBy, bool)>,
+    third_party: bool,
+    preserve: bool,
+    native: bool,
+    origin_ms: f64,
+    site: String,
+    dcl: Option<f64>,
+    load: Option<f64>,
+    response_view: Option<network::ResponseView>,
+    pretty_response: bool,
+    json_open: std::collections::HashSet<String>,
     pub width: f32,
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
@@ -299,6 +365,8 @@ enum Signal {
     Picked(Option<Vec<usize>>),
     /// The page could not read a source: Sail reads it.
     Fetch(String, String),
+    /// The page could not read a response again: Sail reads it.
+    FetchBody(String),
 }
 
 fn now() -> String {
@@ -317,17 +385,6 @@ impl Devtools {
                 Some(Level::Log) => matches!(line.level, Level::Log | Level::Info | Level::Debug),
                 Some(level) => line.level == level,
             })
-            .map(|(index, _)| index)
-            .collect()
-    }
-
-    fn network_rows(&self) -> Vec<usize> {
-        self.requests
-            .iter()
-            .enumerate()
-            .filter(|(_, request)| !self.only_blocked || request.blocked)
-            .filter(|(_, request)| self.network_query.is_empty() || request.url.to_lowercase().contains(&self.network_query))
-            .filter(|(_, request)| self.kind.is_none_or(|kind| request.kind == kind))
             .map(|(index, _)| index)
             .collect()
     }
@@ -395,12 +452,21 @@ impl Devtools {
                     // one: what was read of it stays.
                     let url = text(&item, "url");
                     let first = self.page_url.is_empty();
+                    if self.origin_ms == 0. || !self.native {
+                        self.origin_ms = number(&item, "origin");
+                    }
+                    self.site = sail_core::sites::site_of(&url).unwrap_or_default();
                     self.page_url = url;
                     if first {
                         continue;
                     }
-                    self.requests.clear();
-                    self.selected_request = None;
+                    // WebKit's network side starts the list itself, when the
+                    // page's own request leaves.
+                    if !self.native && !self.preserve {
+                        self.requests.clear();
+                        self.selected_request = None;
+                        self.response_view = None;
+                    }
                     self.tree.clear();
                     if !self.lines.is_empty() {
                         self.push_line(Line { level: Level::Page, text: text(&item, "url"), source: String::new(), at: now(), repeat: 1 });
@@ -421,64 +487,17 @@ impl Devtools {
                         self.push_line(line);
                     }
                 }
-                Some("net") => {
-                    let url = text(&item, "url");
-                    let kind = Kind::of(&text(&item, "type"), &url);
-                    let first_document =
-                        kind == Kind::Document && self.requests.iter().all(|request| request.kind != Kind::Document);
-                    // The same address told by fetch first: the timing joins it.
-                    let known = self
-                        .requests
-                        .iter_mut()
-                        .rev()
-                        .take(200)
-                        .find(|request| request.url == url && request.duration == 0. && !request.blocked);
-                    let request = match known {
-                        Some(request) => request,
-                        // The page itself is told when it has loaded: it
-                        // goes first, where it started.
-                        None if first_document => {
-                            self.requests.insert(0, Request::new(&url, kind));
-                            self.selected_request = self.selected_request.map(|selected| selected + 1);
-                            &mut self.requests[0]
-                        }
-                        None => {
-                            self.push_request(Request::new(&url, kind));
-                            self.requests.last_mut().expect("just pushed")
-                        }
-                    };
-                    request.start = number(&item, "start");
-                    request.duration = number(&item, "dur");
-                    request.size = number(&item, "size") as u64;
-                    request.body = number(&item, "body") as u64;
-                    request.protocol = text(&item, "proto");
-                    let status = number(&item, "status") as u16;
-                    if status != 0 {
-                        request.status = status;
-                    }
-                    if request.method.is_empty() {
-                        request.method = "GET".into();
+                Some("net") => self.page_timing(&item),
+                Some("req") => self.page_request(&item),
+                Some("ws") => self.socket(&item),
+                Some("body") => {
+                    if let Some(url) = self.body_arrived(&item) {
+                        signal = Signal::FetchBody(url);
                     }
                 }
-                Some("req") => {
-                    let url = text(&item, "url");
-                    let known = self
-                        .requests
-                        .iter_mut()
-                        .rev()
-                        .take(200)
-                        .find(|request| request.url == url && request.content_type.is_empty() && !request.blocked);
-                    let request = match known {
-                        Some(request) => request,
-                        None => {
-                            self.push_request(Request::new(&url, Kind::Fetch));
-                            self.requests.last_mut().expect("just pushed")
-                        }
-                    };
-                    request.method = text(&item, "method");
-                    request.status = number(&item, "status") as u16;
-                    request.content_type = text(&item, "ctype");
-                    request.failed = item.get("error").is_some();
+                Some("navtiming") => {
+                    self.dcl = Some(number(&item, "dcl")).filter(|time| *time > 0.);
+                    self.load = Some(number(&item, "load")).filter(|time| *time > 0.);
                 }
                 _ => {}
             }
@@ -559,6 +578,18 @@ impl Browser {
             console_query: String::new(),
             network_query: String::new(),
             page_url: String::new(),
+            detail_tab: network::DetailTab::default(),
+            sort: None,
+            third_party: false,
+            preserve: false,
+            native: false,
+            origin_ms: 0.,
+            site: String::new(),
+            dcl: None,
+            load: None,
+            response_view: None,
+            pretty_response: true,
+            json_open: Default::default(),
             width,
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
@@ -626,6 +657,7 @@ impl Browser {
             }
             Signal::Picked(path) => self.reveal_node(path, cx),
             Signal::Fetch(key, url) => self.fetch_source(key, url, cx),
+            Signal::FetchBody(url) => self.fetch_body_natively(url, cx),
         }
         cx.notify();
     }
@@ -662,6 +694,31 @@ impl Browser {
                 self.load_pane(cx);
             }
             None if argument == "pick" => self.toggle_picker(cx),
+            // The network: the request with this word in its address, and a
+            // tab of it.
+            None if argument.starts_with("request ") => {
+                let word = argument["request ".len()..].trim().to_string();
+                if let Some(tools) = &mut self.devtools {
+                    tools.pane = Pane::Network;
+                    tools.selected_request = tools.requests.iter().rposition(|request| request.url.contains(&word));
+                    tools.response_view = None;
+                }
+            }
+            None if argument.starts_with("tab ") => {
+                use network::DetailTab;
+                let tab = match argument["tab ".len()..].trim() {
+                    "payload" => DetailTab::Payload,
+                    "preview" => DetailTab::Preview,
+                    "response" => DetailTab::Response,
+                    "timing" => DetailTab::Timing,
+                    "cookies" => DetailTab::Cookies,
+                    "messages" => DetailTab::Messages,
+                    _ => DetailTab::Headers,
+                };
+                if let Some(tools) = &mut self.devtools {
+                    tools.detail_tab = tab;
+                }
+            }
             // The elements' tree moved sideways by this many points.
             None if argument.starts_with("scroll-x ") => {
                 let x: f32 = argument["scroll-x ".len()..].trim().parse().unwrap_or(0.);
@@ -985,11 +1042,15 @@ impl Browser {
     }
 
     fn render_network(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // A request chosen: it takes the whole pane.
+        if let Some(index) = self.devtools.as_ref().and_then(|tools| tools.selected_request) {
+            return self.render_request_detail(index, cx);
+        }
         let tools = self.devtools.as_ref().expect("open");
         let rows = tools.network_rows();
         let kind = tools.kind;
         let only_blocked = tools.only_blocked;
-        let mut filters: Vec<AnyElement> = Kind::FILTERS
+        let filters: Vec<AnyElement> = Kind::FILTERS
             .iter()
             .map(|&(choice, label)| {
                 chip(SharedString::from(format!("kind-{label}")), label, !only_blocked && kind == choice)
@@ -1003,31 +1064,72 @@ impl Browser {
                     .into_any_element()
             })
             .collect();
-        let blocked = tools.requests.iter().filter(|request| request.blocked).count();
-        filters.push(
-            chip("kind-blocked", "Bloccate", only_blocked)
-                .on_click(cx.listener(|this, _, _, cx| {
+        let toggle = |id: &'static str, label: &'static str, on: bool, flip: fn(&mut Devtools)| {
+            chip(id, label, on)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(tools) = &mut this.devtools {
-                        tools.only_blocked = !tools.only_blocked;
-                        tools.kind = None;
+                        flip(tools);
                     }
                     cx.notify();
                 }))
-                .into_any_element(),
-        );
-        let loaded = tools.requests.iter().filter(|request| !request.blocked);
-        let total: u64 = loaded.clone().map(|request| request.size).sum();
-        let finished = loaded.map(|request| request.start + request.duration).fold(0., f64::max);
-        let summary = format!(
-            "{} richieste · {} · {} bloccate · {}",
-            tools.requests.len() - blocked,
-            format_size(total),
-            blocked,
-            seconds(finished)
-        );
-        let detail = tools.selected_request.and_then(|index| tools.requests.get(index)).cloned();
+                .into_any_element()
+        };
+        let options = vec![
+            toggle("net-blocked", "Bloccate", only_blocked, |tools| {
+                tools.only_blocked = !tools.only_blocked;
+                tools.kind = None;
+            }),
+            toggle("net-third", "Terze parti", tools.third_party, |tools| tools.third_party = !tools.third_party),
+            toggle("net-preserve", "Conserva il registro", tools.preserve, |tools| tools.preserve = !tools.preserve),
+            chip("net-har", "Esporta HAR", false).on_click(cx.listener(|this, _, _, _| this.export_har())).into_any_element(),
+        ];
+        let blocked = tools.requests.iter().filter(|request| request.blocked).count();
+        let loaded: Vec<&Request> = tools.requests.iter().filter(|request| !request.blocked).collect();
+        let transferred: u64 = loaded.iter().map(|request| request.size).sum();
+        let resources: u64 = loaded.iter().map(|request| request.body.max(request.size)).sum();
+        let finished = loaded.iter().map(|request| request.start + request.duration).fold(0., f64::max);
+        let mut summary = vec![
+            format!("{} richieste", loaded.len()),
+            format!("{} trasferiti", format_size(transferred)),
+            format!("{} di risorse", format_size(resources)),
+            format!("fine {}", seconds(finished)),
+        ];
+        if let Some(dcl) = tools.dcl {
+            summary.push(format!("DOMContentLoaded {}", seconds(dcl)));
+        }
+        if let Some(load) = tools.load {
+            summary.push(format!("caricamento {}", seconds(load)));
+        }
+        if blocked > 0 {
+            summary.push(format!("{blocked} bloccate"));
+        }
+        let shown = format!("{} di {} mostrate", rows.len(), tools.requests.len());
+        let sort = tools.sort;
         let count = rows.len();
         let scroll = tools.network_scroll.clone();
+        let heading = |id: &'static str, label: &'static str, by: network::SortBy, width: Option<f32>| {
+            let arrow = match sort {
+                Some((current, descending)) if current == by => if descending { " ↓" } else { " ↑" },
+                _ => "",
+            };
+            div()
+                .id(id)
+                .when_some(width, |cell, width| cell.w(px(width)).flex_none())
+                .when(width.is_none(), |cell| cell.flex_1())
+                .cursor_pointer()
+                .hover(|cell| cell.text_color(style::text()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(tools) = &mut this.devtools {
+                        tools.sort = match tools.sort {
+                            Some((current, false)) if current == by => Some((by, true)),
+                            Some((current, true)) if current == by => None,
+                            _ => Some((by, false)),
+                        };
+                    }
+                    cx.notify();
+                }))
+                .child(SharedString::from(format!("{label}{arrow}")))
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -1040,12 +1142,25 @@ impl Browser {
                     if let Some(tools) = &mut this.devtools {
                         tools.requests.clear();
                         tools.selected_request = None;
+                        tools.response_view = None;
                     }
                     cx.notify();
                 })),
             ))
-            .child(toolbar(filters, summary))
-            // The columns.
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(style::veil(0.06))
+                    .child(div().flex().flex_wrap().gap(px(3.)).children(filters))
+                    .child(div().flex().flex_wrap().gap(px(3.)).children(options)),
+            )
+            // The columns: a click sorts by one, again the other way.
             .child(
                 div()
                     .h(px(24.))
@@ -1060,13 +1175,13 @@ impl Browser {
                     .text_size(px(10.5))
                     .text_color(style::faint_text())
                     .child(div().w(px(38.)).flex_none().child("Tipo"))
-                    .child(div().flex_1().child("Nome"))
-                    .child(div().w(px(46.)).flex_none().child("Stato"))
-                    .child(div().w(px(70.)).flex_none().child("Dimensione"))
-                    .child(div().w(px(56.)).flex_none().child("Tempo")),
+                    .child(heading("sort-name", "Nome", network::SortBy::Name, None))
+                    .child(heading("sort-status", "Stato", network::SortBy::Status, Some(46.)))
+                    .child(heading("sort-size", "Dimensione", network::SortBy::Size, Some(70.)))
+                    .child(heading("sort-time", "Tempo", network::SortBy::Time, Some(56.))),
             )
             .child(if count == 0 {
-                empty("Nessuna richiesta. Ricarica la pagina (⌘R) per vederle tutte dall'inizio.")
+                empty("Nessuna richiesta. Ricarica la pagina (⌘R) per vederle tutte dall'inizio, con le loro intestazioni.")
             } else {
                 uniform_list(
                     "devtools-network",
@@ -1083,7 +1198,7 @@ impl Browser {
                         range
                             .filter_map(|position| rows.get(position).copied())
                             .filter_map(|index| tools.requests.get(index).map(|request| (index, request.clone())))
-                            .map(|(index, request)| network_row(index, &request, end, tools.selected_request == Some(index), cx))
+                            .map(|(index, request)| network_row(index, &request, end, false, cx))
                             .collect::<Vec<_>>()
                     }),
                 )
@@ -1092,62 +1207,23 @@ impl Browser {
                 .min_h_0()
                 .into_any_element()
             })
-            .children(detail.map(|request| {
-                let copied = request.url.clone();
-                let opened = request.url.clone();
-                let mut facts = vec![(
-                    "Stato",
-                    if request.blocked {
-                        "Bloccata dall'adblock".to_string()
-                    } else if request.failed {
-                        "Non riuscita".to_string()
-                    } else if request.status == 0 {
-                        "—".to_string()
-                    } else {
-                        request.status.to_string()
-                    },
-                )];
-                if !request.method.is_empty() {
-                    facts.push(("Metodo", request.method.clone()));
-                }
-                facts.push(("Tipo", if request.content_type.is_empty() { request.kind.label().to_string() } else { request.content_type.clone() }));
-                if !request.blocked {
-                    facts.push(("Dimensione", format!("{} trasferiti · {} decompressi", format_size(request.size), format_size(request.body))));
-                    facts.push(("Tempo", format!("da {} per {}", seconds(request.start), seconds(request.duration))));
-                }
-                if !request.protocol.is_empty() {
-                    facts.push(("Protocollo", request.protocol.clone()));
-                }
-                let mut lines: Vec<AnyElement> = vec![
-                    div()
-                        .font_family(MONO)
-                        .text_size(px(11.))
-                        .child(SharedString::from(request.url.clone()))
-                        .into_any_element(),
-                ];
-                lines.extend(facts.into_iter().map(|(name, value)| {
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .text_size(px(11.5))
-                        .child(div().w(px(78.)).flex_none().text_color(style::faint_text()).child(name))
-                        .child(div().flex_1().min_w_0().child(SharedString::from(value)))
-                        .into_any_element()
-                }));
-                details(
-                    lines,
-                    vec![
-                        action_link("copy-url", "Copia indirizzo", move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                        }),
-                        action_link(
-                            "open-url",
-                            "Apri in una nuova scheda",
-                            cx.listener(move |this, _, _, cx| this.open_tab_behind(opened.clone(), cx)),
-                        ),
-                    ],
-                )
-            }))
+            // What the page loaded, in all, as Chrome says it at the bottom.
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(style::veil(0.07))
+                    .bg(style::veil(0.03))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .text_size(px(10.5))
+                    .text_color(style::muted())
+                    .child(SharedString::from(summary.join(" · ")))
+                    .child(div().text_color(style::faint_text()).child(SharedString::from(shown))),
+            )
             .into_any_element()
     }
 }
@@ -1234,7 +1310,9 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
 }
 
 fn network_row(index: usize, request: &Request, end: f64, selected: bool, cx: &mut Context<Browser>) -> AnyElement {
-    let status: (String, Hsla) = if request.blocked {
+    let status: (String, Hsla) = if request.kind == Kind::Socket && request.status == 101 {
+        ("101".into(), hsla(150. / 360., 0.55, 0.62, 1.))
+    } else if request.blocked {
         ("bloccata".into(), style::danger())
     } else if request.failed || request.status >= 400 {
         (if request.status == 0 { "errore".into() } else { request.status.to_string() }, style::danger())
@@ -1263,7 +1341,8 @@ fn network_row(index: usize, request: &Request, end: f64, selected: bool, cx: &m
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(tools) = &mut this.devtools {
-                tools.selected_request = if tools.selected_request == Some(index) { None } else { Some(index) };
+                tools.selected_request = Some(index);
+                tools.response_view = None;
             }
             cx.notify();
         }))
@@ -1284,6 +1363,9 @@ fn network_row(index: usize, request: &Request, end: f64, selected: bool, cx: &m
                 .items_baseline()
                 .gap(px(6.))
                 .overflow_hidden()
+                .when(!request.method.is_empty() && request.method != "GET", |name| {
+                    name.child(small_badge(request.method.clone(), style::accent()))
+                })
                 .child(
                     div()
                         .flex_shrink_0()
@@ -1293,6 +1375,7 @@ fn network_row(index: usize, request: &Request, end: f64, selected: bool, cx: &m
                         .text_ellipsis()
                         .text_size(px(12.))
                         .when(request.blocked, |name| name.line_through())
+                        .when(request.failed || request.status >= 400, |name| name.text_color(style::danger()))
                         .child(SharedString::from(request.name.clone())),
                 )
                 .child(
@@ -1449,6 +1532,9 @@ fn action_link(
 /// What a request weighed: what came over the network, or what it is
 /// when it came from the cache (or a site that hides its timing).
 fn size_label(request: &Request) -> String {
+    if request.cached && !request.blocked {
+        return "cache".into();
+    }
     match (request.blocked, request.size, request.body) {
         (true, _, _) | (false, 0, 0) => "—".into(),
         (false, 0, body) => format!("{} cache", format_size(body)),
@@ -1517,7 +1603,7 @@ fn clear_button(id: &'static str, on_click: impl Fn(&gpui::ClickEvent, &mut Wind
 }
 
 /// A small colored word, as a label.
-fn small_badge(text: &'static str, color: Hsla) -> AnyElement {
+fn small_badge(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div()
         .flex_none()
         .px(px(5.))
@@ -1529,7 +1615,7 @@ fn small_badge(text: &'static str, color: Hsla) -> AnyElement {
         .text_size(px(9.5))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(color)
-        .child(text)
+        .child(text.into())
         .into_any_element()
 }
 

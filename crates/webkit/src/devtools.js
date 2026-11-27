@@ -67,7 +67,7 @@
         return "";
     };
 
-    push({ k: "page", url: location.href });
+    push({ k: "page", url: location.href, origin: performance.timeOrigin });
 
     // The page's vitals, watched from its start: the largest paint and how
     // much the layout shifted.
@@ -125,6 +125,16 @@
         body: timing.decodedBodySize || 0,
         status: timing.responseStatus || 0,
         proto: timing.nextHopProtocol || "",
+        // Queue, DNS, connection, TLS, waiting, download: only where the
+        // site allows the details (its own, or Timing-Allow-Origin).
+        phases: timing.requestStart > 0 ? [
+            Math.max(0, (timing.domainLookupStart || timing.fetchStart) - timing.startTime),
+            Math.max(0, timing.domainLookupEnd - timing.domainLookupStart),
+            Math.max(0, (timing.secureConnectionStart > 0 ? timing.secureConnectionStart : timing.connectEnd) - timing.connectStart),
+            timing.secureConnectionStart > 0 ? Math.max(0, timing.connectEnd - timing.secureConnectionStart) : 0,
+            Math.max(0, timing.responseStart - timing.requestStart),
+            Math.max(0, timing.responseEnd - timing.responseStart),
+        ] : null,
     });
     try {
         performance.setResourceTimingBufferSize(5000);
@@ -133,25 +143,66 @@
     } catch (error) {}
     const page = () => {
         const navigation = performance.getEntriesByType("navigation")[0];
-        if (navigation) push(entry(navigation));
+        if (navigation) {
+            push(entry(navigation));
+            push({ k: "navtiming", dcl: navigation.domContentLoadedEventEnd, load: navigation.loadEventEnd });
+        }
     };
     if (document.readyState === "complete") page();
     else addEventListener("load", () => setTimeout(page, 0));
 
-    // The method and status of what scripts ask for.
+    // What scripts ask for: the method, the headers they set, the body they
+    // send, and what comes back (its headers, and its text up to 1 MB).
+    const MOST_BODY = 1 << 20;
+    const bodyText = (body) => {
+        try {
+            if (body == null) return null;
+            if (typeof body === "string") return body.slice(0, MOST_BODY);
+            if (body instanceof URLSearchParams) return body.toString();
+            if (typeof FormData !== "undefined" && body instanceof FormData) {
+                return [...body.entries()].map(([key, value]) =>
+                    key + "=" + (typeof value === "string" ? value : "[file " + (value.name || "") + ", " + value.size + " byte]")).join("\n");
+            }
+            if (body instanceof Blob) return "[Blob " + (body.type || "") + ", " + body.size + " byte]";
+            if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return "[binario, " + body.byteLength + " byte]";
+            return String(body).slice(0, MOST_BODY);
+        } catch (error) { return null; }
+    };
+    const readable = (type) => !type || /json|text|xml|javascript|ecmascript|html|css|csv|x-www-form-urlencoded|graphql/i.test(type);
+    const headerPairs = (headers) => {
+        try {
+            if (!headers) return [];
+            if (headers instanceof Headers) return [...headers.entries()];
+            if (Array.isArray(headers)) return headers.map(([key, value]) => [String(key), String(value)]);
+            return Object.entries(headers).map(([key, value]) => [key, String(value)]);
+        } catch (error) { return []; }
+    };
     const nativeFetch = window.fetch;
     if (nativeFetch) {
         window.fetch = function (input, init) {
-            const url = String(input?.url || input);
-            const method = String(init?.method || input?.method || "GET").toUpperCase();
+            const isRequest = typeof Request !== "undefined" && input instanceof Request;
+            const url = String(isRequest ? input.url : input);
+            const method = String(init?.method || (isRequest ? input.method : "GET")).toUpperCase();
+            const sent = headerPairs(init?.headers || (isRequest ? input.headers : null));
+            const payload = bodyText(init?.body);
+            const started = performance.now();
             return nativeFetch.apply(this, arguments).then(
                 (response) => {
-                    push({ k: "req", url: response.url || url, method, status: response.status,
-                           ctype: response.headers.get("content-type") || "" });
+                    const type = response.headers.get("content-type") || "";
+                    const record = { k: "req", via: "fetch", url: response.url || url, method, status: response.status,
+                                     statusText: response.statusText, ctype: type, reqHeaders: sent, payload,
+                                     resHeaders: [...response.headers.entries()], start: started, dur: performance.now() - started };
+                    if (readable(type) && response.type !== "opaque") {
+                        response.clone().text().then(
+                            (text) => push({ ...record, body: text.slice(0, MOST_BODY), cut: text.length > MOST_BODY }),
+                            () => push(record));
+                    } else {
+                        push(record);
+                    }
                     return response;
                 },
                 (error) => {
-                    push({ k: "req", url, method, status: 0, error: String(error) });
+                    push({ k: "req", via: "fetch", url, method, status: 0, reqHeaders: sent, payload, error: String(error) });
                     throw error;
                 },
             );
@@ -159,21 +210,85 @@
     }
     const open = XMLHttpRequest.prototype.open;
     const send = XMLHttpRequest.prototype.send;
+    const setHeader = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.open = function (method, url) {
-        this.__sail = { method: String(method).toUpperCase(), url: String(url) };
+        this.__sail = { method: String(method).toUpperCase(), url: String(url), headers: [] };
         return open.apply(this, arguments);
     };
-    XMLHttpRequest.prototype.send = function () {
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+        this.__sail?.headers.push([String(name), String(value)]);
+        return setHeader.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
         const request = this;
+        const payload = bodyText(body);
+        const started = performance.now();
         request.addEventListener("loadend", () => {
-            if (!request.__sail) return;
+            const info = request.__sail;
+            if (!info) return;
             let url = request.responseURL;
-            try { url = url || new URL(request.__sail.url, location.href).href; } catch (error) {}
-            push({ k: "req", url, method: request.__sail.method, status: request.status,
-                   ctype: request.getResponseHeader("content-type") || "" });
+            try { url = url || new URL(info.url, location.href).href; } catch (error) {}
+            const type = request.getResponseHeader("content-type") || "";
+            const resHeaders = (request.getAllResponseHeaders() || "").trim().split(/[\r\n]+/).filter(Boolean)
+                .map((line) => { const at = line.indexOf(":"); return [line.slice(0, at).trim(), line.slice(at + 1).trim()]; });
+            let text = null;
+            try {
+                if (request.responseType === "" || request.responseType === "text") text = request.responseText;
+                else if (request.responseType === "json") text = JSON.stringify(request.response);
+            } catch (error) {}
+            push({ k: "req", via: "xhr", url, method: info.method, status: request.status, statusText: request.statusText,
+                   ctype: type, reqHeaders: info.headers, payload, resHeaders,
+                   body: text != null && readable(type) ? text.slice(0, MOST_BODY) : undefined,
+                   cut: text != null && text.length > MOST_BODY, start: started, dur: performance.now() - started,
+                   error: request.status === 0 ? "non riuscita" : undefined });
         });
         return send.apply(this, arguments);
     };
+
+    // WebSockets opened from now on: their messages, both ways.
+    const NativeSocket = window.WebSocket;
+    if (NativeSocket) {
+        let sockets = 0;
+        const preview = (data) => typeof data === "string" ? data.slice(0, 20000)
+            : "[binario, " + (data.byteLength ?? data.size ?? 0) + " byte]";
+        const Socket = function (url, protocols) {
+            const socket = protocols === undefined ? new NativeSocket(url) : new NativeSocket(url, protocols);
+            const id = ++sockets;
+            push({ k: "ws", id, ev: "new", url: socket.url });
+            socket.addEventListener("open", () => push({ k: "ws", id, ev: "open", protocol: socket.protocol }));
+            socket.addEventListener("message", (event) => push({ k: "ws", id, ev: "in", data: preview(event.data) }));
+            socket.addEventListener("close", (event) => push({ k: "ws", id, ev: "close", code: event.code, reason: event.reason }));
+            socket.addEventListener("error", () => push({ k: "ws", id, ev: "error" }));
+            const sendData = socket.send;
+            socket.send = function (data) {
+                push({ k: "ws", id, ev: "out", data: preview(data) });
+                return sendData.call(this, data);
+            };
+            return socket;
+        };
+        Socket.prototype = NativeSocket.prototype;
+        Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        window.WebSocket = Socket;
+    }
+
+    // A file of the page, read again from the browser's cache, for the
+    // network's response: text, or pictures as base64.
+    Object.defineProperty(window, "__sailFetchBody", { enumerable: false, value: (url) => {
+        nativeFetch.call(window, url, { cache: "force-cache", credentials: "include" }).then(async (response) => {
+            const type = response.headers.get("content-type") || "";
+            if (/^image\//i.test(type)) {
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (bytes.length > 8 * MOST_BODY) { push({ k: "body", url, mime: type, error: "immagine troppo grande" }); return; }
+                let binary = "";
+                for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000));
+                push({ k: "body", url, mime: type, b64: btoa(binary) });
+            } else {
+                const text = await response.text();
+                push({ k: "body", url, mime: type, text: text.slice(0, 2 * MOST_BODY) });
+            }
+        }).catch((error) => push({ k: "body", url, error: String(error) }));
+        return "";
+    } });
 
     // The elements: the tree, given a level at a time by path (the child
     // indices from <html>), the box over the one under the pointer, the

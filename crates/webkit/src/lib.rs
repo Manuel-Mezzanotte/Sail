@@ -29,7 +29,7 @@ pub use downloads::{Download, downloads_dir, set_ask_where};
 #[cfg(target_os = "macos")]
 pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
-    fetch_text, set_focus, set_navigation_options,
+    fetch_bytes, fetch_text, set_focus, set_navigation_options,
 };
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
@@ -81,6 +81,8 @@ pub enum WebEvent {
     /// «Inspect Element» in the right-click menu, at this point of the
     /// page (CSS pixels): Sail's tools open on that element.
     Inspect { tab: TabId, x: f64, y: f64 },
+    /// What WebKit tells Sail's tools of one of the page's requests.
+    Resource(TabId, ResourceEvent),
     /// WebKit's inspector opened on this tab's page.
     InspectorOpened(TabId),
     /// A link or a response of this tab became a download.
@@ -369,4 +371,29 @@ pub struct Certificate {
     /// Seconds since 1970.
     pub valid_from: Option<f64>,
     pub valid_until: Option<f64>,
+}
+
+/// A step of a request of the page, from WebKit's network side: every
+/// request, of every site, with its real headers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ResourceEvent {
+    Sent {
+        id: u64,
+        url: String,
+        method: String,
+        /// WebKit's kind: 0 manifest, 1 beacon, 2 CSP report, 3 document,
+        /// 4 image, 5 fetch, 6 font, 7 media, 8 object, 9 ping, 10 script,
+        /// 11 style sheet, 12 XMLHttpRequest, 13 XSLT, -1 other.
+        kind: isize,
+        /// The page itself, not a frame in it.
+        main_frame: bool,
+        headers: Vec<(String, String)>,
+        body: Option<String>,
+        cached: bool,
+        /// Seconds since 1970.
+        at: f64,
+    },
+    Redirected { id: u64, status: u16, url: String, headers: Vec<(String, String)> },
+    Response { id: u64, status: u16, headers: Vec<(String, String)>, mime: String, length: i64 },
+    Done { id: u64, error: Option<String>, at: f64 },
 }

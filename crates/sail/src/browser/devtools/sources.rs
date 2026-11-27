@@ -365,7 +365,7 @@ pub(super) fn kind_badge(kind: &str) -> (&'static str, Hsla) {
 
 /// Minified code, laid out: a line after each statement and brace, with
 /// indentation. Strings and comments are kept whole.
-fn lay_out(text: &str, kind: &str) -> String {
+pub(super) fn lay_out(text: &str, kind: &str) -> String {
     if kind == "html" {
         return text.replace("><", ">\n<");
     }
@@ -450,7 +450,7 @@ fn lay_out(text: &str, kind: &str) -> String {
 /// What carries over from a line to the next while coloring: a comment
 /// left open.
 #[derive(Default)]
-struct Highlight {
+pub(super) struct Highlight {
     in_comment: bool,
 }
 
@@ -462,7 +462,7 @@ const KEYWORDS: &[&str] = &[
 const LITERALS: &[&str] = &["true", "false", "null", "undefined", "NaN"];
 
 /// A line of code, numbered, in colors.
-fn code_line(number: usize, line: &str, kind: &str, gutter: f32, state: &mut Highlight) -> AnyElement {
+pub(super) fn code_line(number: usize, line: &str, kind: &str, gutter: f32, state: &mut Highlight) -> AnyElement {
     div()
         .w_full()
         .h(px(18.))

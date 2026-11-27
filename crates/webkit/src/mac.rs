@@ -23,7 +23,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Prot
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSEventModifierFlags, NSPrintInfo, NSResponder, NSView, NSWorkspace};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSError, NSHTTPCookie, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPCookie, NSHTTPURLResponse, NSURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect,
     NSSize, NSString, NSURL, NSURLAuthenticationChallenge, NSURLAuthenticationMethodDefault,
     NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
@@ -550,6 +550,54 @@ define_class!(
             _context: *mut c_void,
         ) {
             self.changed();
+        }
+
+        // WebKit's private resource-load delegate (`_WKResourceLoadDelegate`),
+        // set only while Sail's developer tools listen to the page.
+
+        #[unsafe(method(webView:resourceLoad:didSendRequest:))]
+        fn resource_sent(&self, _web_view: &WKWebView, info: &AnyObject, request: &NSURLRequest) {
+            let id: u64 = unsafe { msg_send![info, resourceLoadID] };
+            let kind: isize = unsafe { msg_send![info, resourceType] };
+            let cached: bool = unsafe { msg_send![info, loadedFromCache] };
+            let parent: *mut AnyObject = unsafe { msg_send![info, parentFrame] };
+            let at = load_time(info);
+            let url = unsafe { request.URL() }.and_then(|url| unsafe { url.absoluteString() }).map(|url| url.to_string()).unwrap_or_default();
+            let method = unsafe { request.HTTPMethod() }.map(|method| method.to_string()).unwrap_or_else(|| "GET".into());
+            let headers = request.allHTTPHeaderFields().map(|fields| string_pairs(&fields)).unwrap_or_default();
+            let body = request.HTTPBody().map(|data| {
+                let bytes = data.to_vec();
+                String::from_utf8_lossy(&bytes[..bytes.len().min(1 << 20)]).into_owned()
+            });
+            self.send(WebEvent::Resource(
+                self.ivars().tab,
+                crate::ResourceEvent::Sent { id, url, method, kind, main_frame: parent.is_null(), headers, body, cached, at },
+            ));
+        }
+
+        #[unsafe(method(webView:resourceLoad:didPerformHTTPRedirection:newRequest:))]
+        fn resource_redirected(&self, _web_view: &WKWebView, info: &AnyObject, response: &NSURLResponse, request: &NSURLRequest) {
+            let id: u64 = unsafe { msg_send![info, resourceLoadID] };
+            let (status, headers) = http_parts(response);
+            let url = unsafe { request.URL() }.and_then(|url| unsafe { url.absoluteString() }).map(|url| url.to_string()).unwrap_or_default();
+            self.send(WebEvent::Resource(self.ivars().tab, crate::ResourceEvent::Redirected { id, status, url, headers }));
+        }
+
+        #[unsafe(method(webView:resourceLoad:didReceiveResponse:))]
+        fn resource_response(&self, _web_view: &WKWebView, info: &AnyObject, response: &NSURLResponse) {
+            let id: u64 = unsafe { msg_send![info, resourceLoadID] };
+            let (status, headers) = http_parts(response);
+            let mime = unsafe { response.MIMEType() }.map(|mime| mime.to_string()).unwrap_or_default();
+            let length = unsafe { response.expectedContentLength() };
+            self.send(WebEvent::Resource(self.ivars().tab, crate::ResourceEvent::Response { id, status, headers, mime, length }));
+        }
+
+        #[unsafe(method(webView:resourceLoad:didCompleteWithError:response:))]
+        fn resource_done(&self, _web_view: &WKWebView, info: &AnyObject, error: Option<&NSError>, _response: Option<&NSURLResponse>) {
+            let id: u64 = unsafe { msg_send![info, resourceLoadID] };
+            let at = load_time(info);
+            let error = error.map(|error| unsafe { error.localizedDescription() }.to_string());
+            self.send(WebEvent::Resource(self.ivars().tab, crate::ResourceEvent::Done { id, error, at }));
         }
 
         /// WebKit's private navigation delegate call, as Safari counts the
@@ -1575,6 +1623,12 @@ impl WebView {
         let page = unsafe { WKContentWorld::pageWorld(mtm) };
         let name = NSString::from_str(DEVTOOLS_HANDLER);
         unsafe {
+            // Every request, with its real headers, while the tools listen.
+            let resource_delegate: *const Delegate = if on { &*self.delegate } else { std::ptr::null() };
+            let can_listen: bool = msg_send![&*self.view, respondsToSelector: sel!(_setResourceLoadDelegate:)];
+            if can_listen {
+                let _: () = msg_send![&*self.view, _setResourceLoadDelegate: resource_delegate];
+            }
             if on {
                 self.content.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*self.delegate),
@@ -2075,7 +2129,7 @@ pub fn fetch_text(address: &str, done: impl FnOnce(Result<String, String>) + Sen
         return;
     };
     let done = std::sync::Mutex::new(Some(done));
-    let handler = RcBlock::new(move |data: *mut NSData, _response: *mut objc2_foundation::NSURLResponse, error: *mut NSError| {
+    let handler = RcBlock::new(move |data: *mut NSData, _response: *mut NSURLResponse, error: *mut NSError| {
         let Some(done) = done.lock().ok().and_then(|mut done| done.take()) else { return };
         if let Some(error) = unsafe { error.as_ref() } {
             done(Err(unsafe { error.localizedDescription() }.to_string()));
@@ -2083,6 +2137,59 @@ pub fn fetch_text(address: &str, done: impl FnOnce(Result<String, String>) + Sen
         }
         let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec()).unwrap_or_default();
         done(Ok(String::from_utf8_lossy(&bytes).into_owned()));
+    });
+    unsafe {
+        let task = objc2_foundation::NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&url, &handler);
+        task.resume();
+    }
+}
+
+/// When a resource-load step happened, in seconds since 1970.
+fn load_time(info: &AnyObject) -> f64 {
+    let date: Option<Retained<objc2_foundation::NSDate>> = unsafe { msg_send![info, eventTimestamp] };
+    date.map(|date| date.timeIntervalSince1970()).unwrap_or_default()
+}
+
+/// A string dictionary as pairs, sorted by name.
+fn string_pairs(fields: &NSDictionary<NSString, NSString>) -> Vec<(String, String)> {
+    let (keys, values) = fields.to_vecs();
+    let mut pairs: Vec<(String, String)> = keys.iter().zip(values.iter()).map(|(key, value)| (key.to_string(), value.to_string())).collect();
+    pairs.sort_by_key(|pair| pair.0.to_lowercase());
+    pairs
+}
+
+/// The status and headers of an HTTP response (none for other kinds).
+fn http_parts(response: &NSURLResponse) -> (u16, Vec<(String, String)>) {
+    let Some(http) = response.downcast_ref::<NSHTTPURLResponse>() else { return (0, Vec::new()) };
+    let status = unsafe { http.statusCode() } as u16;
+    let fields = unsafe { http.allHeaderFields() };
+    let (keys, values) = fields.to_vecs();
+    let mut headers: Vec<(String, String)> = keys
+        .iter()
+        .zip(values.iter())
+        .filter_map(|(key, value)| Some((key.downcast_ref::<NSString>()?.to_string(), value.downcast_ref::<NSString>()?.to_string())))
+        .collect();
+    headers.sort_by_key(|pair| pair.0.to_lowercase());
+    (status, headers)
+}
+
+/// Reads an address's bytes outside the page, with its MIME type. `done`
+/// is called on another thread.
+pub fn fetch_bytes(address: &str, done: impl FnOnce(Result<(Vec<u8>, String), String>) + Send + 'static) {
+    let Some(url) = (unsafe { NSURL::URLWithString(&NSString::from_str(address)) }) else {
+        done(Err("indirizzo non valido".into()));
+        return;
+    };
+    let done = std::sync::Mutex::new(Some(done));
+    let handler = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
+        let Some(done) = done.lock().ok().and_then(|mut done| done.take()) else { return };
+        if let Some(error) = unsafe { error.as_ref() } {
+            done(Err(unsafe { error.localizedDescription() }.to_string()));
+            return;
+        }
+        let mime = unsafe { response.as_ref() }.and_then(|response| unsafe { response.MIMEType() }).map(|mime| mime.to_string()).unwrap_or_default();
+        let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec()).unwrap_or_default();
+        done(Ok((bytes, mime)));
     });
     unsafe {
         let task = objc2_foundation::NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&url, &handler);

@@ -149,6 +149,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_show_webkit_inspector))
             .on_action(cx.listener(Self::on_set_page_scheme))
             .on_action(cx.listener(Self::on_toggle_outlines))
+            .on_action(cx.listener(Self::on_copy_request))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
