@@ -112,7 +112,8 @@ actions!(
         ShowNotes,
         ShowTime,
         ChooseBackdropPicture,
-        GoHome
+        GoHome,
+        ToggleOutlines
     ]
 );
 
@@ -173,6 +174,11 @@ pub struct MoveTabToNewWindow(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
+
+/// The page in the dark appearance, the light one, or as Sail is.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SetPageScheme(pub Option<bool>);
 
 /// Takes a site off the new tab's most visited.
 #[derive(Action, Clone, PartialEq, Deserialize)]
@@ -639,6 +645,8 @@ pub struct Browser {
     note_editor: Option<Overlay>,
     /// Sail's developer tools, at the right of the page.
     devtools: Option<devtools::Devtools>,
+    /// Their edge is being dragged.
+    devtools_resizing: bool,
     /// The window's title as last set, and the address last handed to
     /// Handoff.
     window_title: String,
@@ -790,6 +798,7 @@ impl Browser {
             notes: crate::notes::list(),
             note_editor: None,
             devtools: None,
+            devtools_resizing: false,
             popover_closed: None,
             popover_kind: None,
             width_motion: crate::motion::Motion::at({

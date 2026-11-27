@@ -11,6 +11,7 @@ use gpui::{
     ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
     UniformListScrollHandle, Window, div, hsla, prelude::*, px, uniform_list,
 };
+use gpui_component::Sizable as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use sail_core::TabId;
 use sail_core::downloads::format_size;
@@ -18,24 +19,81 @@ use serde_json::Value;
 
 use super::Browser;
 
+mod application;
+mod audit;
+mod device;
 mod elements;
+mod performance;
+mod security;
+mod sources;
+
+pub(in crate::browser) use device::{DeviceView, device_frame};
 use crate::style;
 use crate::widgets::{icon, sized_icon, tip};
 
-/// The panel's width.
-pub const WIDTH: f32 = 470.;
+/// The panel's width at first, and the narrowest and widest it gets.
+pub const WIDTH: f32 = 540.;
+pub const NARROWEST: f32 = 400.;
 const ROW: f32 = 26.;
 /// What the tools keep at most.
 const MOST_LINES: usize = 2000;
 const MOST_REQUESTS: usize = 3000;
 const MONO: &str = "Menlo";
+/// The fields' text: 12 points, as the rest of the tools (the size is
+/// shrunk by 0.875 for the text).
+fn field_size() -> gpui_component::Size {
+    gpui_component::Size::Size(px(13.72))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
     Elements,
     Console,
     Network,
-    Storage,
+    Sources,
+    Performance,
+    Application,
+    Security,
+    Audit,
+}
+
+impl Pane {
+    const ALL: [Pane; 8] = [
+        Pane::Elements,
+        Pane::Console,
+        Pane::Network,
+        Pane::Sources,
+        Pane::Performance,
+        Pane::Application,
+        Pane::Security,
+        Pane::Audit,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Pane::Elements => "Elementi",
+            Pane::Console => "Console",
+            Pane::Network => "Rete",
+            Pane::Sources => "Sorgenti",
+            Pane::Performance => "Prestazioni",
+            Pane::Application => "Applicazione",
+            Pane::Security => "Sicurezza",
+            Pane::Audit => "Controlli",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Pane::Elements => "icons/code-xml.svg",
+            Pane::Console => "icons/terminal.svg",
+            Pane::Network => "icons/arrow-down-up.svg",
+            Pane::Sources => "icons/file-code.svg",
+            Pane::Performance => "icons/gauge.svg",
+            Pane::Application => "icons/database.svg",
+            Pane::Security => "icons/shield-check.svg",
+            Pane::Audit => "icons/list-checks.svg",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,6 +128,8 @@ pub struct Line {
     pub text: String,
     pub source: String,
     pub at: String,
+    /// The same message again right after: told once, with a count.
+    pub repeat: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -190,14 +250,6 @@ impl Request {
     }
 }
 
-/// A row of the site's storage.
-#[derive(Clone, Debug)]
-pub struct Stored {
-    pub name: String,
-    pub value: String,
-    pub detail: String,
-}
-
 pub struct Devtools {
     /// The tab the tools listen to: the one in view.
     pub tab: TabId,
@@ -210,13 +262,28 @@ pub struct Devtools {
     selected_line: Option<usize>,
     selected_request: Option<usize>,
     input: Entity<InputState>,
-    cookies: Vec<Stored>,
-    local: Vec<Stored>,
+    /// The fields that filter the console, the network and the sources.
+    console_search: Entity<InputState>,
+    network_search: Entity<InputState>,
+    sources_search: Entity<InputState>,
+    code_search: Entity<InputState>,
+    console_query: String,
+    network_query: String,
+    pub width: f32,
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
     elements_scroll: UniformListScrollHandle,
     tree: elements::Tree,
-    _subscription: Subscription,
+    sources: sources::Sources,
+    perf: performance::Perf,
+    app: application::AppData,
+    security: security::SecurityData,
+    audit: audit::Audit,
+    /// The device view, the page's appearance and its outlines.
+    pub device: Option<DeviceView>,
+    page_scheme: Option<bool>,
+    outlines: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// What a batch from the page asks of the tools beyond keeping it.
@@ -226,6 +293,8 @@ enum Signal {
     Ready,
     /// An element chosen with the picker, or none (Esc).
     Picked(Option<Vec<usize>>),
+    /// The page could not read a source: Sail reads it.
+    Fetch(String, String),
 }
 
 fn now() -> String {
@@ -238,6 +307,7 @@ impl Devtools {
         self.lines
             .iter()
             .enumerate()
+            .filter(|(_, line)| self.console_query.is_empty() || line.text.to_lowercase().contains(&self.console_query))
             .filter(|(_, line)| match self.level {
                 None => true,
                 Some(Level::Log) => matches!(line.level, Level::Log | Level::Info | Level::Debug),
@@ -252,12 +322,23 @@ impl Devtools {
             .iter()
             .enumerate()
             .filter(|(_, request)| !self.only_blocked || request.blocked)
+            .filter(|(_, request)| self.network_query.is_empty() || request.url.to_lowercase().contains(&self.network_query))
             .filter(|(_, request)| self.kind.is_none_or(|kind| request.kind == kind))
             .map(|(index, _)| index)
             .collect()
     }
 
     fn push_line(&mut self, line: Line) {
+        if let Some(last) = self.lines.last_mut()
+            && !matches!(line.level, Level::Input | Level::Result | Level::Page)
+            && last.level == line.level
+            && last.text == line.text
+            && last.source == line.source
+        {
+            last.repeat += 1;
+            last.at = line.at;
+            return;
+        }
         if self.lines.len() >= MOST_LINES {
             self.lines.remove(0);
             self.selected_line = self.selected_line.and_then(|selected| selected.checked_sub(1));
@@ -285,6 +366,20 @@ impl Devtools {
         for item in items {
             match item.get("k").and_then(Value::as_str) {
                 Some("ready") => signal = Signal::Ready,
+                Some("source") => {
+                    if let Some(url) = self.sources.take(text(&item, "key"), text(&item, "text"), text(&item, "error")) {
+                        signal = Signal::Fetch(text(&item, "key"), url);
+                    }
+                }
+                Some("fps") => {
+                    self.perf.fps = Some((number(&item, "fps") as u64, number(&item, "worst") as u64));
+                    self.perf.measuring = false;
+                }
+                Some("app") => {
+                    if let Some(data) = item.get("data") {
+                        self.app.take(data);
+                    }
+                }
                 Some("pick") => {
                     signal = Signal::Picked(item.get("path").and_then(Value::as_array).map(|path| {
                         path.iter().filter_map(Value::as_u64).map(|index| index as usize).collect()
@@ -296,7 +391,7 @@ impl Devtools {
                     self.selected_request = None;
                     self.tree.clear();
                     if !self.lines.is_empty() {
-                        self.push_line(Line { level: Level::Page, text: text(&item, "url"), source: String::new(), at: now() });
+                        self.push_line(Line { level: Level::Page, text: text(&item, "url"), source: String::new(), at: now(), repeat: 1 });
                     }
                 }
                 Some("console") => {
@@ -305,6 +400,7 @@ impl Devtools {
                         text: text(&item, "text"),
                         source: text(&item, "src"),
                         at: now(),
+                        repeat: 1,
                     };
                     // Code run from the console that throws is told twice:
                     // as its outcome, and by the page's error event.
@@ -383,6 +479,7 @@ impl Browser {
     /// ⌥⌘I: Sail's developer tools at the right of the page, or away.
     pub(super) fn toggle_devtools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tools) = self.devtools.take() {
+            self.reset_rendering(&tools);
             if let Some(web) = self.tab(tools.tab).and_then(|tab| tab.web.clone()) {
                 web.set_devtools(false);
             }
@@ -392,7 +489,7 @@ impl Browser {
         // With no tab yet the tools wait for the first one.
         let tab = self.active.unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Scrivi codice JavaScript e premi Invio"));
-        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
+        let mut subscriptions = vec![cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 let code = input.read(cx).value().to_string();
                 if !code.trim().is_empty() {
@@ -400,7 +497,38 @@ impl Browser {
                     this.run_console(code, cx);
                 }
             }
-        });
+        })];
+        let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let console_search = field("Filtra i messaggi", window, cx);
+        let network_search = field("Filtra per indirizzo", window, cx);
+        let sources_search = field("Filtra i file", window, cx);
+        let code_search = field("Cerca nel file", window, cx);
+        // Typing filters at once.
+        for (search, console) in [(&console_search, true), (&network_search, false)] {
+            subscriptions.push(cx.subscribe_in(search, window, move |this, input, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    let query = input.read(cx).value().to_lowercase();
+                    if let Some(tools) = &mut this.devtools {
+                        if console {
+                            tools.console_query = query;
+                        } else {
+                            tools.network_query = query;
+                        }
+                    }
+                    cx.notify();
+                }
+            }));
+        }
+        for search in [&sources_search, &code_search] {
+            subscriptions.push(cx.subscribe_in(search, window, |_, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    cx.notify();
+                }
+            }));
+        }
+        let width = cx.global::<crate::settings::Settings>().devtools_width.unwrap_or(WIDTH);
         self.devtools = Some(Devtools {
             tab,
             pane: Pane::Elements,
@@ -412,13 +540,26 @@ impl Browser {
             selected_line: None,
             selected_request: None,
             input,
-            cookies: Vec::new(),
-            local: Vec::new(),
+            console_search,
+            network_search,
+            sources_search,
+            code_search,
+            console_query: String::new(),
+            network_query: String::new(),
+            width,
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
             elements_scroll: UniformListScrollHandle::new(),
             tree: elements::Tree::default(),
-            _subscription: subscription,
+            sources: sources::Sources::default(),
+            perf: performance::Perf::default(),
+            app: application::AppData::default(),
+            security: security::SecurityData::default(),
+            audit: audit::Audit::default(),
+            device: None,
+            page_scheme: None,
+            outlines: false,
+            _subscriptions: subscriptions,
         });
         self.sync_devtools(cx);
         cx.notify();
@@ -440,15 +581,14 @@ impl Browser {
                 tools.requests.clear();
                 tools.selected_line = None;
                 tools.selected_request = None;
-                tools.cookies.clear();
-                tools.local.clear();
                 tools.tree.clear();
+                tools.sources = sources::Sources::default();
+                tools.perf = performance::Perf::default();
+                tools.app = application::AppData::default();
+                tools.security = security::SecurityData::default();
+                tools.audit = audit::Audit::default();
             }
-            match self.devtools.as_ref().map(|tools| tools.pane) {
-                Some(Pane::Storage) => self.refresh_storage(cx),
-                Some(Pane::Elements) => self.load_tree(cx),
-                _ => {}
-            }
+            self.load_pane(cx);
         }
         if let Some(web) = self.tab(active).and_then(|tab| tab.web.clone())
             && !web.devtools()
@@ -468,6 +608,7 @@ impl Browser {
                 }
             }
             Signal::Picked(path) => self.reveal_node(path, cx),
+            Signal::Fetch(key, url) => self.fetch_source(key, url, cx),
         }
         cx.notify();
     }
@@ -489,7 +630,11 @@ impl Browser {
             "elements" | "" => Some(Pane::Elements),
             "console" => Some(Pane::Console),
             "network" => Some(Pane::Network),
-            "storage" => Some(Pane::Storage),
+            "sources" => Some(Pane::Sources),
+            "performance" => Some(Pane::Performance),
+            "application" | "storage" => Some(Pane::Application),
+            "security" => Some(Pane::Security),
+            "audit" => Some(Pane::Audit),
             _ => None,
         };
         match pane {
@@ -497,14 +642,13 @@ impl Browser {
                 if let Some(tools) = &mut self.devtools {
                     tools.pane = pane;
                 }
-                if pane == Pane::Storage {
-                    self.refresh_storage(cx);
-                }
-                if pane == Pane::Elements && self.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty()) {
-                    self.load_tree(cx);
-                }
+                self.load_pane(cx);
             }
             None if argument == "pick" => self.toggle_picker(cx),
+            None if argument == "device" => self.toggle_device(cx),
+            None if argument == "fps" => {
+                let _ = self.page_call("__sailFps()".into());
+            }
             None => self.run_console(argument.to_string(), cx),
         }
         cx.notify();
@@ -514,7 +658,7 @@ impl Browser {
     fn run_console(&mut self, code: String, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         let tab = tools.tab;
-        tools.push_line(Line { level: Level::Input, text: code.clone(), source: String::new(), at: now() });
+        tools.push_line(Line { level: Level::Input, text: code.clone(), source: String::new(), at: now(), repeat: 1 });
         let Some(web) = self.tab(tab).and_then(|tab| tab.web.clone()) else { return };
         let (sender, receiver) = futures::channel::oneshot::channel();
         web.devtools_eval(&code, move |outcome| {
@@ -528,7 +672,7 @@ impl Browser {
                         Ok(text) => (Level::Result, text),
                         Err(error) => (Level::Error, error),
                     };
-                    tools.push_line(Line { level, text, source: String::new(), at: now() });
+                    tools.push_line(Line { level, text, source: String::new(), at: now(), repeat: 1 });
                     cx.notify();
                 }
             });
@@ -537,59 +681,30 @@ impl Browser {
         cx.notify();
     }
 
-    /// Reads the site's cookies and local storage again.
-    fn refresh_storage(&mut self, cx: &mut Context<Self>) {
+    /// Runs one of the tools' calls in the page and gives back what it
+    /// returned.
+    pub(super) fn page_call(&self, script: String) -> Option<futures::channel::oneshot::Receiver<Result<String, String>>> {
+        let tools = self.devtools.as_ref()?;
+        let web = self.tab(tools.tab)?.web.clone()?;
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        web.devtools_eval(&script, move |outcome| {
+            let _ = sender.send(outcome);
+        });
+        Some(receiver)
+    }
+
+    /// What the pane in view needs, read when it is first shown.
+    fn load_pane(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &self.devtools else { return };
-        let tab = tools.tab;
-        let Some(page) = self.tab(tab) else { return };
-        let Some(web) = page.web.clone() else { return };
-        let host = url::Url::parse(&page.url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
-        let (cookies_sent, cookies_got) = futures::channel::oneshot::channel();
-        web.cookies(&host, move |cookies| {
-            let _ = cookies_sent.send(cookies);
-        });
-        let (local_sent, local_got) = futures::channel::oneshot::channel();
-        web.devtools_eval("JSON.stringify(Object.entries(localStorage).slice(0, 300))", move |outcome| {
-            let _ = local_sent.send(outcome);
-        });
-        cx.spawn(async move |this, cx| {
-            let cookies = cookies_got.await.unwrap_or_default();
-            let local = local_got.await.ok().and_then(Result::ok).unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                let Some(tools) = this.devtools.as_mut().filter(|tools| tools.tab == tab) else { return };
-                tools.cookies = cookies
-                    .into_iter()
-                    .map(|cookie| {
-                        let mut flags = Vec::new();
-                        if cookie.http_only {
-                            flags.push("HttpOnly".to_string());
-                        }
-                        if cookie.secure {
-                            flags.push("Secure".to_string());
-                        }
-                        flags.push(match cookie.expires {
-                            Some(seconds) => {
-                                let at = crate::clock::at(seconds.max(0.) as u64);
-                                format!("scade il {}", sail_core::day::Date::new(at.year, at.month, at.day).short())
-                            }
-                            None => "di sessione".into(),
-                        });
-                        Stored {
-                            name: cookie.name,
-                            value: cookie.value,
-                            detail: format!("{}{} · {}", cookie.domain, cookie.path, flags.join(" · ")),
-                        }
-                    })
-                    .collect();
-                tools.local = serde_json::from_str::<Vec<(String, String)>>(&local)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(name, value)| Stored { name, value, detail: String::new() })
-                    .collect();
-                cx.notify();
-            });
-        })
-        .detach();
+        match tools.pane {
+            Pane::Elements if tools.tree.is_empty() => self.load_tree(cx),
+            Pane::Sources => self.load_sources(cx),
+            Pane::Performance => self.load_perf(cx),
+            Pane::Application => self.load_app(cx),
+            Pane::Security => self.load_security(cx),
+            Pane::Audit if !tools.audit.ran => self.load_audit(cx),
+            _ => {}
+        }
     }
 
     // MARK: Drawing
@@ -598,37 +713,38 @@ impl Browser {
         self.sync_devtools(cx);
         let tools = self.devtools.as_ref()?;
         let pane = tools.pane;
+        let width = tools.width;
+        let device_on = tools.device.is_some();
         let errors = tools.lines.iter().filter(|line| line.level == Level::Error).count();
         let warnings = tools.lines.iter().filter(|line| line.level == Level::Warn).count();
-        let tabs = [(Pane::Elements, "Elementi"), (Pane::Console, "Console"), (Pane::Network, "Rete"), (Pane::Storage, "Archivio")].map(|(id, label)| {
+        let (sources_search, code_search) = (tools.sources_search.clone(), tools.code_search.clone());
+        // The panes as icons; the one in view says its name.
+        let tabs = Pane::ALL.map(|id| {
             let chosen = pane == id;
             div()
-                .id(SharedString::from(format!("devtools-pane-{label}")))
-                .h(px(26.))
-                .px(px(11.))
+                .id(SharedString::from(format!("devtools-pane-{}", id.label())))
+                .h(px(28.))
+                .flex_none()
+                .px(px(if chosen { 10. } else { 7. }))
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .rounded(px(7.))
+                .rounded(px(8.))
                 .cursor_pointer()
-                .text_size(px(12.5))
-                .when(chosen, |tab| tab.bg(style::veil(0.10)).text_color(style::text()))
-                .when(!chosen, |tab| tab.text_color(style::muted()).hover(|tab| tab.bg(style::veil(0.05))))
+                .when(chosen, |tab| tab.bg(style::accent().opacity(0.18)))
+                .when(!chosen, |tab| tab.hover(|tab| tab.bg(style::veil(0.07))))
+                .tooltip(tip(id.label()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(tools) = &mut this.devtools {
                         tools.pane = id;
                     }
-                    if id == Pane::Storage {
-                        this.refresh_storage(cx);
-                    }
-                    if id == Pane::Elements && this.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty()) {
-                        this.load_tree(cx);
-                    }
+                    this.load_pane(cx);
                     cx.notify();
                 }))
-                .child(label)
+                .child(sized_icon(id.icon(), if chosen { style::accent() } else { style::muted() }, 14.))
+                .when(chosen, |tab| tab.child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).child(id.label())))
                 .when(id == Pane::Console && errors > 0, |tab| tab.child(badge(errors, style::danger())))
-                .when(id == Pane::Console && warnings > 0, |tab| {
+                .when(id == Pane::Console && warnings > 0 && chosen, |tab| {
                     tab.child(badge(warnings, hsla(40. / 360., 0.85, 0.60, 1.)))
                 })
         });
@@ -636,12 +752,17 @@ impl Browser {
             Pane::Elements => self.render_elements(cx),
             Pane::Console => self.render_console(cx),
             Pane::Network => self.render_network(cx),
-            Pane::Storage => self.render_storage(cx),
+            Pane::Sources => self.render_sources(sources_search, code_search, cx),
+            Pane::Performance => self.render_performance(cx),
+            Pane::Application => self.render_application(cx),
+            Pane::Security => self.render_security(cx),
+            Pane::Audit => self.render_audit(cx),
         };
         Some(
             div()
                 .id("devtools")
-                .w(px(WIDTH))
+                .relative()
+                .w(px(width))
                 .h_full()
                 .flex_none()
                 .flex()
@@ -653,35 +774,43 @@ impl Browser {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .h(px(42.))
+                        .h(px(44.))
                         .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(2.))
-                        .px(px(8.))
+                        .pl(px(10.))
+                        .pr(px(6.))
                         .border_b_1()
                         .border_color(style::veil(0.07))
-                        .children(tabs)
-                        .child(div().flex_1())
                         .child(
-                            tool_button("devtools-clear", "icons/trash.svg")
-                                .tooltip(tip("Svuota"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(tools) = &mut this.devtools {
-                                        match tools.pane {
-                                            Pane::Console => {
-                                                tools.lines.clear();
-                                                tools.selected_line = None;
-                                            }
-                                            Pane::Network => {
-                                                tools.requests.clear();
-                                                tools.selected_request = None;
-                                            }
-                                            Pane::Storage | Pane::Elements => {}
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
+                            div()
+                                .id("devtools-panes")
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(1.))
+                                .overflow_x_scroll()
+                                .children(tabs),
+                        )
+                        .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(style::veil(0.10)))
+                        .child(
+                            tool_button("devtools-device", "icons/smartphone.svg")
+                                .when(device_on, |button| button.bg(style::accent().opacity(0.18)))
+                                .tooltip(tip("Vista dispositivo"))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_device(cx))),
+                        )
+                        .child(
+                            tool_button("devtools-render", "icons/palette.svg")
+                                .tooltip(tip("Resa della pagina"))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.show_render_menu(event.position, window, cx);
+                                    }),
+                                ),
                         )
                         .child(
                             tool_button("devtools-close", "icons/x.svg")
@@ -690,8 +819,43 @@ impl Browser {
                         ),
                 )
                 .child(body)
+                // The left edge: dragged, the tools get wider or narrower.
+                .child(
+                    div()
+                        .id("devtools-edge")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(-3.))
+                        .w(px(6.))
+                        .cursor_col_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.devtools_resizing = true;
+                                cx.notify();
+                            }),
+                        ),
+                )
                 .into_any_element(),
         )
+    }
+
+    /// The edge dragged to `x`, in a window `width` wide.
+    pub(in crate::browser) fn drag_devtools_edge(&mut self, x: f32, width: f32, cx: &mut Context<Self>) {
+        if let Some(tools) = &mut self.devtools {
+            tools.width = (width - x - crate::style::GAP).clamp(NARROWEST, (width - 420.).max(NARROWEST));
+            cx.notify();
+        }
+    }
+
+    /// The drag ended: the width is kept for next time.
+    pub(in crate::browser) fn end_devtools_drag(&mut self, cx: &mut Context<Self>) {
+        self.devtools_resizing = false;
+        if let Some(width) = self.devtools.as_ref().map(|tools| tools.width) {
+            crate::settings::update(cx, |settings| settings.devtools_width = Some(width));
+        }
     }
 
     fn render_console(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -718,6 +882,17 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(search_bar(
+                &tools.console_search,
+                "Filtra i messaggi",
+                clear_button("console-clear", cx.listener(|this, _, _, cx| {
+                    if let Some(tools) = &mut this.devtools {
+                        tools.lines.clear();
+                        tools.selected_line = None;
+                    }
+                    cx.notify();
+                })),
+            ))
             .child(toolbar(filters.into_iter().map(IntoElement::into_any_element).collect(), format!("{} messaggi", tools.lines.len())))
             .child(if count == 0 {
                 empty("Nessun messaggio. I console.log della pagina e i suoi errori arrivano qui da quando gli strumenti sono aperti.")
@@ -777,7 +952,7 @@ impl Browser {
                             .flex_1()
                             .font_family(MONO)
                             .text_size(px(12.))
-                            .child(Input::new(&input).appearance(false).cleanable(false)),
+                            .child(Input::new(&input).appearance(false).cleanable(false).with_size(field_size())),
                     ),
             )
             .into_any_element()
@@ -832,7 +1007,38 @@ impl Browser {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(search_bar(
+                &tools.network_search,
+                "Filtra per indirizzo",
+                clear_button("network-clear", cx.listener(|this, _, _, cx| {
+                    if let Some(tools) = &mut this.devtools {
+                        tools.requests.clear();
+                        tools.selected_request = None;
+                    }
+                    cx.notify();
+                })),
+            ))
             .child(toolbar(filters, summary))
+            // The columns.
+            .child(
+                div()
+                    .h(px(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .border_b_1()
+                    .border_color(style::veil(0.06))
+                    .bg(style::veil(0.03))
+                    .text_size(px(10.5))
+                    .text_color(style::faint_text())
+                    .child(div().w(px(38.)).flex_none().child("Tipo"))
+                    .child(div().flex_1().child("Nome"))
+                    .child(div().w(px(46.)).flex_none().child("Stato"))
+                    .child(div().w(px(70.)).flex_none().child("Dimensione"))
+                    .child(div().w(px(56.)).flex_none().child("Tempo")),
+            )
             .child(if count == 0 {
                 empty("Nessuna richiesta. Ricarica la pagina (⌘R) per vederle tutte dall'inizio.")
             } else {
@@ -918,67 +1124,6 @@ impl Browser {
             }))
             .into_any_element()
     }
-
-    fn render_storage(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tools = self.devtools.as_ref().expect("open");
-        let section = |title: String, rows: &[Stored]| -> Vec<AnyElement> {
-            let mut out = vec![
-                div()
-                    .mt(px(12.))
-                    .mb(px(4.))
-                    .px(px(12.))
-                    .text_size(px(11.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(style::faint_text())
-                    .child(SharedString::from(title))
-                    .into_any_element(),
-            ];
-            if rows.is_empty() {
-                out.push(div().px(px(12.)).text_size(px(12.)).text_color(style::faint_text()).child("Niente.").into_any_element());
-            }
-            out.extend(rows.iter().map(|row| {
-                div()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .border_b_1()
-                    .border_color(style::veil(0.05))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .font_family(MONO)
-                            .text_size(px(11.5))
-                            .child(div().flex_none().max_w(px(170.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(style::accent()).child(SharedString::from(row.name.clone())))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(SharedString::from(row.value.chars().take(400).collect::<String>()))),
-                    )
-                    .when(!row.detail.is_empty(), |item| {
-                        item.child(div().text_size(px(10.5)).text_color(style::faint_text()).child(SharedString::from(row.detail.clone())))
-                    })
-                    .into_any_element()
-            }));
-            out
-        };
-        let mut children = section(format!("Cookie ({})", tools.cookies.len()), &tools.cookies);
-        children.extend(section(format!("Local storage ({})", tools.local.len()), &tools.local));
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(toolbar(
-                vec![
-                    chip("storage-refresh", "Aggiorna", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_storage(cx)))
-                        .into_any_element(),
-                ],
-                "Cookie del sito, anche HttpOnly".into(),
-            ))
-            .child(div().id("devtools-storage").flex_1().min_h_0().overflow_y_scroll().pb(px(12.)).children(children))
-            .into_any_element()
-    }
 }
 
 // MARK: Pieces
@@ -1016,6 +1161,23 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
             cx.notify();
         }))
         .child(div().w(px(10.)).flex_none().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(color).child(mark))
+        .when(line.repeat > 1, |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .min_w(px(18.))
+                    .h(px(16.))
+                    .px(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(style::veil(0.10))
+                    .text_size(px(10.))
+                    .text_color(style::muted())
+                    .child(SharedString::from(line.repeat.to_string())),
+            )
+        })
         .child(
             div()
                 .flex_1()
@@ -1290,6 +1452,110 @@ fn short_source(source: &str) -> String {
         Some(line) => format!("{file}:{line}"),
         None => file,
     }
+}
+
+/// A search field, with an icon.
+fn search_field(input: &Entity<InputState>, _placeholder: &'static str) -> AnyElement {
+    div()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .px(px(9.))
+        .rounded(px(8.))
+        .bg(style::veil(0.06))
+        .border_1()
+        .border_color(style::veil(0.06))
+        .text_size(px(12.))
+        .child(sized_icon("icons/search.svg", style::faint_text(), 12.))
+        .child(div().flex_1().child(Input::new(input).appearance(false).cleanable(true).with_size(field_size())))
+        .into_any_element()
+}
+
+/// The search field at the top of a pane, with a button after it.
+fn search_bar(input: &Entity<InputState>, placeholder: &'static str, trailing: AnyElement) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .pt(px(8.))
+        .pb(px(2.))
+        .child(div().flex_1().child(search_field(input, placeholder)))
+        .child(trailing)
+        .into_any_element()
+}
+
+fn clear_button(id: &'static str, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static) -> AnyElement {
+    tool_button(id, "icons/trash.svg").tooltip(tip("Svuota")).on_click(on_click).into_any_element()
+}
+
+/// A small colored word, as a label.
+fn small_badge(text: &'static str, color: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .h(px(16.))
+        .flex()
+        .items_center()
+        .rounded(px(4.))
+        .bg(color.opacity(0.16))
+        .text_size(px(9.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(text)
+        .into_any_element()
+}
+
+/// A rounded card with a title, for the panes made of sections.
+fn card(title: &'static str, children: Vec<AnyElement>) -> AnyElement {
+    div()
+        .flex_none()
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .rounded(px(12.))
+        .bg(style::veil(0.035))
+        .border_1()
+        .border_color(style::veil(0.06))
+        .child(
+            div()
+                .mb(px(4.))
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(style::faint_text())
+                .child(title.to_uppercase()),
+        )
+        .children(children)
+        .into_any_element()
+}
+
+/// A measure in a tile: its name, its value, and a word on it in color.
+fn stat_tile(label: &'static str, value: String, note: impl Into<SharedString>, color: Hsla) -> AnyElement {
+    div()
+        .min_w(px(140.))
+        .flex_1()
+        .p(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .rounded(px(9.))
+        .bg(style::veil(0.04))
+        .child(div().text_size(px(10.5)).text_color(style::faint_text()).child(label))
+        .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::LIGHT).child(SharedString::from(value)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(10.5))
+                .text_color(color)
+                .child(div().size(px(6.)).rounded_full().bg(color))
+                .child(note.into()),
+        )
+        .into_any_element()
 }
 
 /// `320 ms`, `1,24 s`.

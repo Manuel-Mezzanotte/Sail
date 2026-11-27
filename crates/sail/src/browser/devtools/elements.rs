@@ -184,22 +184,11 @@ fn js_path(path: &[usize]) -> String {
 }
 
 impl Browser {
-    /// Runs one of the tools' page calls and gives back what it returned.
-    fn dom_call(&self, script: String) -> Option<futures::channel::oneshot::Receiver<Result<String, String>>> {
-        let tools = self.devtools.as_ref()?;
-        let web = self.tab(tools.tab)?.web.clone()?;
-        let (sender, receiver) = futures::channel::oneshot::channel();
-        web.devtools_eval(&script, move |outcome| {
-            let _ = sender.send(outcome);
-        });
-        Some(receiver)
-    }
-
     /// The tree from the top: `<html>`, open, with `<body>` open too.
     pub(super) fn load_tree(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         tools.tree.clear();
-        let Some(root) = self.dom_call("__sailDomRoot()".into()) else { return };
+        let Some(root) = self.page_call("__sailDomRoot()".into()) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = root.await else { return };
             let Ok(value) = serde_json::from_str::<Value>(&text) else { return };
@@ -210,7 +199,7 @@ impl Browser {
                         tools.tree.root = Some(node);
                         tools.tree.open.insert(Vec::new());
                     }
-                    this.dom_call("__sailDomChildren([])".into())
+                    this.page_call("__sailDomChildren([])".into())
                 })
                 .ok()
                 .flatten();
@@ -239,7 +228,7 @@ impl Browser {
             cx.notify();
             return;
         }
-        let Some(children) = self.dom_call(format!("__sailDomChildren({})", js_path(&path))) else { return };
+        let Some(children) = self.page_call(format!("__sailDomChildren({})", js_path(&path))) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = children.await else { return };
             let nodes = parse_children(&text);
@@ -271,7 +260,7 @@ impl Browser {
         tools.tree.selected = Some(path.clone());
         tools.tree.detail = None;
         self.mark_node(Some(&path));
-        let Some(detail) = self.dom_call(format!("__sailDomNode({})", js_path(&path))) else { return };
+        let Some(detail) = self.page_call(format!("__sailDomNode({})", js_path(&path))) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = detail.await else { return };
             let detail = Detail::from(&text);
@@ -297,7 +286,7 @@ impl Browser {
             Some(path) => format!("__sailDomMark({})", js_path(path)),
             None => "__sailDomMark(null)".into(),
         };
-        let _ = self.dom_call(script);
+        let _ = self.page_call(script);
     }
 
     /// The picker: the next click in the page chooses an element.
@@ -305,7 +294,7 @@ impl Browser {
         let Some(tools) = &mut self.devtools else { return };
         tools.tree.picking = !tools.tree.picking;
         let on = tools.tree.picking;
-        let _ = self.dom_call(format!("__sailDomPick({on})"));
+        let _ = self.page_call(format!("__sailDomPick({on})"));
         cx.notify();
     }
 
@@ -330,7 +319,7 @@ impl Browser {
                         if tools.tree.children.contains_key(&prefix) {
                             None
                         } else {
-                            this.dom_call(format!("__sailDomChildren({})", js_path(&prefix)))
+                            this.page_call(format!("__sailDomChildren({})", js_path(&prefix)))
                         }
                     })
                     .ok()
@@ -601,7 +590,7 @@ fn render_detail(detail: &Detail, tab: DetailTab, path: Vec<usize>, cx: &mut Con
                     "show-node",
                     "Mostra",
                     cx.listener(move |this, _, _, _| {
-                        let _ = this.dom_call(format!("__sailDomShow({})", js_path(&path)));
+                        let _ = this.page_call(format!("__sailDomShow({})", js_path(&path)));
                     }),
                 )),
         )

@@ -74,6 +74,8 @@ pub struct Settings {
     pub theme: String,
     /// What the new tab shows behind it: `sky`, `none`, or `image`.
     pub new_tab_background: String,
+    /// How wide the developer tools are, as last dragged.
+    pub devtools_width: Option<f32>,
     /// The sites taken off the new tab, by address.
     pub hidden_top_sites: Vec<String>,
     /// The picture of the author's for the new tab, copied into Sail's data.
@@ -118,6 +120,7 @@ impl Default for Settings {
             new_tab_background: "sky".into(),
             new_tab_image: None,
             hidden_top_sites: Vec::new(),
+            devtools_width: None,
         }
     }
 }

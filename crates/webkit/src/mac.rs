@@ -1912,6 +1912,153 @@ fn add_user_scripts(
     }
 }
 
+// MARK: Developer tools, natively
+
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SecTrustCopyCertificateChain(trust: *const c_void) -> *const c_void;
+    fn SecTrustEvaluateWithError(trust: *const c_void, error: *mut *const c_void) -> bool;
+    fn SecCertificateCopySubjectSummary(certificate: *const c_void) -> *const c_void;
+    fn SecCertificateCopyNotValidAfterDate(certificate: *const c_void) -> *const c_void;
+    fn SecCertificateCopyNotValidBeforeDate(certificate: *const c_void) -> *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const c_void);
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
+    fn CFDateGetAbsoluteTime(date: *const c_void) -> f64;
+}
+
+/// Seconds between 1970 and 2001, where Core Foundation counts from.
+const SINCE_2001: f64 = 978_307_200.;
+
+/// A CFString as text, released after.
+unsafe fn cf_text(string: *const c_void) -> String {
+    if string.is_null() {
+        return String::new();
+    }
+    // SAFETY: CFString is toll-free bridged with NSString.
+    let text = unsafe { &*(string as *const NSString) }.to_string();
+    unsafe { CFRelease(string) };
+    text
+}
+
+/// A CFDate as seconds since 1970, released after.
+unsafe fn cf_date(date: *const c_void) -> Option<f64> {
+    if date.is_null() {
+        return None;
+    }
+    let seconds = unsafe { CFDateGetAbsoluteTime(date) } + SINCE_2001;
+    unsafe { CFRelease(date) };
+    Some(seconds)
+}
+
+impl WebView {
+    /// The connection of the page in view, for the tools' security pane.
+    pub fn security(&self) -> crate::Security {
+        let mut security = crate::Security {
+            only_secure: unsafe { self.view.hasOnlySecureContent() },
+            ..Default::default()
+        };
+        let trust: *const SecTrust = unsafe { msg_send![&*self.view, serverTrust] };
+        let trust = trust.cast::<c_void>();
+        if trust.is_null() {
+            return security;
+        }
+        unsafe {
+            security.trusted = SecTrustEvaluateWithError(trust, std::ptr::null_mut());
+            let chain = SecTrustCopyCertificateChain(trust);
+            if !chain.is_null() {
+                for index in 0..CFArrayGetCount(chain) {
+                    let certificate = CFArrayGetValueAtIndex(chain, index);
+                    security.chain.push(crate::Certificate {
+                        subject: cf_text(SecCertificateCopySubjectSummary(certificate)),
+                        valid_from: cf_date(SecCertificateCopyNotValidBeforeDate(certificate)),
+                        valid_until: cf_date(SecCertificateCopyNotValidAfterDate(certificate)),
+                    });
+                }
+                CFRelease(chain);
+            }
+        }
+        security
+    }
+
+    /// Deletes a cookie of this page's store, then calls `done`.
+    pub fn delete_cookie(&self, name: &str, domain: &str, path: &str, done: impl FnOnce() + 'static) {
+        let (name, domain, path) = (name.to_string(), domain.to_string(), path.to_string());
+        let store = unsafe { self.view.configuration().websiteDataStore().httpCookieStore() };
+        let store_again = store.clone();
+        let done = Rc::new(RefCell::new(Some(done)));
+        let handler = RcBlock::new(move |cookies: NonNull<NSArray<NSHTTPCookie>>| {
+            let cookies = unsafe { cookies.as_ref() };
+            let found = cookies.iter().find(|cookie| unsafe {
+                cookie.name().to_string() == name && cookie.domain().to_string() == domain && cookie.path().to_string() == path
+            });
+            let done = done.clone();
+            let finished = RcBlock::new(move || {
+                if let Some(done) = done.borrow_mut().take() {
+                    done();
+                }
+            });
+            match found {
+                Some(cookie) => unsafe { store_again.deleteCookie_completionHandler(&cookie, Some(&finished)) },
+                None => finished.call(()),
+            }
+        });
+        unsafe { store.getAllCookies(&handler) };
+    }
+
+    /// The page drawn smaller or larger without changing its layout width
+    /// by hand: the tools' device view lays it out at a phone's width.
+    pub fn set_magnification(&self, magnification: f64) {
+        unsafe {
+            if (self.view.magnification() - magnification).abs() > 0.001 {
+                self.view.setMagnification(magnification);
+            }
+        }
+    }
+
+    /// What the page is told the browser is; `None` for Sail's own.
+    pub fn set_user_agent(&self, agent: Option<&str>) {
+        unsafe { self.view.setCustomUserAgent(agent.map(NSString::from_str).as_deref()) };
+    }
+
+    /// The page in the dark or the light appearance, or as Sail is.
+    pub fn set_page_appearance(&self, dark: Option<bool>) {
+        use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+        let appearance = dark.and_then(|dark| {
+            NSAppearance::appearanceNamed(unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } })
+        });
+        self.view.setAppearance(appearance.as_deref());
+    }
+}
+
+/// Reads an address's text outside the page, where the page may not
+/// (another site that does not allow it). `done` is called on another
+/// thread.
+pub fn fetch_text(address: &str, done: impl FnOnce(Result<String, String>) + Send + 'static) {
+    let Some(url) = (unsafe { NSURL::URLWithString(&NSString::from_str(address)) }) else {
+        done(Err("indirizzo non valido".into()));
+        return;
+    };
+    let done = std::sync::Mutex::new(Some(done));
+    let handler = RcBlock::new(move |data: *mut NSData, _response: *mut objc2_foundation::NSURLResponse, error: *mut NSError| {
+        let Some(done) = done.lock().ok().and_then(|mut done| done.take()) else { return };
+        if let Some(error) = unsafe { error.as_ref() } {
+            done(Err(unsafe { error.localizedDescription() }.to_string()));
+            return;
+        }
+        let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec()).unwrap_or_default();
+        done(Ok(String::from_utf8_lossy(&bytes).into_owned()));
+    });
+    unsafe {
+        let task = objc2_foundation::NSURLSession::sharedSession().dataTaskWithURL_completionHandler(&url, &handler);
+        task.resume();
+    }
+}
+
 /// The handler Sail's developer tools listen on, in the page's world.
 const DEVTOOLS_HANDLER: &str = "sailDevtools";
 

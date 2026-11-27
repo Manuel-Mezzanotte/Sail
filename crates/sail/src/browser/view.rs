@@ -147,6 +147,8 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_go_home))
             .on_action(cx.listener(Self::on_hide_top_site))
             .on_action(cx.listener(Self::on_show_webkit_inspector))
+            .on_action(cx.listener(Self::on_set_page_scheme))
+            .on_action(cx.listener(Self::on_toggle_outlines))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -154,6 +156,12 @@ impl Render for Browser {
                 this.refresh_cursor(cx);
                 this.follow_edge(f32::from(event.position.x), cx);
                 let pressed = event.pressed_button == Some(MouseButton::Left);
+                // The developer tools' edge, dragged.
+                if this.devtools_resizing && pressed {
+                    let width = f32::from(window.viewport_size().width);
+                    this.drag_devtools_edge(f32::from(event.position.x), width, cx);
+                    return;
+                }
                 if this.resizing.is_some() && pressed {
                     let x = f32::from(event.position.x).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
                     this.resizing = Some(x);
@@ -167,6 +175,10 @@ impl Render for Browser {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if this.devtools_resizing {
+                        this.end_devtools_drag(cx);
+                        return;
+                    }
                     if let Some(width) = this.resizing.take() {
                         settings::update(cx, |settings| settings.sidebar_width = width);
                         cx.notify();
@@ -1492,6 +1504,8 @@ impl Browser {
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
         let beside = self.split.and_then(|id| self.tab(id)).and_then(|tab| tab.web.clone());
+        // The developer tools' device view: the page at a device's size.
+        let device = self.devtools.as_ref().and_then(|tools| tools.device);
 
         div()
             .flex_1()
@@ -1533,6 +1547,7 @@ impl Browser {
                             // A sleeping tab coming back: its last picture,
                             // until the page is drawn again.
                             .children(self.waking_picture())
+                            .children(self.render_device_bar(cx))
                             .child(
                                 canvas(
                                     move |bounds, _, _| {
@@ -1552,7 +1567,17 @@ impl Browser {
                                         };
                                         content.set(Some(left));
                                         if let Some(web) = web {
-                                            place(&web, left);
+                                            match device {
+                                                Some(view) => {
+                                                    let (frame, scale) = super::devtools::device_frame(view, left);
+                                                    place(&web, frame);
+                                                    web.set_magnification(scale);
+                                                }
+                                                None => {
+                                                    place(&web, left);
+                                                    web.set_magnification(1.);
+                                                }
+                                            }
                                         }
                                         if let (Some(web), Some(right)) = (beside, right) {
                                             place(&web, right);

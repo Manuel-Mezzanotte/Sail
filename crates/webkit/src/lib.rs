@@ -29,7 +29,7 @@ pub use downloads::{Download, downloads_dir, set_ask_where};
 #[cfg(target_os = "macos")]
 pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
-    set_focus, set_navigation_options,
+    fetch_text, set_focus, set_navigation_options,
 };
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
@@ -347,4 +347,23 @@ pub struct Cookie {
     pub expires: Option<f64>,
     pub secure: bool,
     pub http_only: bool,
+}
+
+/// The page's connection, for Sail's developer tools.
+#[derive(Clone, Debug, Default)]
+pub struct Security {
+    /// Every part of the page came over https.
+    pub only_secure: bool,
+    /// The certificate chain is trusted.
+    pub trusted: bool,
+    /// The site's certificate first, then who vouches for it.
+    pub chain: Vec<Certificate>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Certificate {
+    pub subject: String,
+    /// Seconds since 1970.
+    pub valid_from: Option<f64>,
+    pub valid_until: Option<f64>,
 }

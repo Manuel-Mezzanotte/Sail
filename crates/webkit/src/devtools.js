@@ -68,6 +68,28 @@
     };
 
     push({ k: "page", url: location.href });
+
+    // The page's vitals, watched from its start: the largest paint and how
+    // much the layout shifted.
+    const vitals = { lcp: null, lcpElement: "", cls: 0, inp: 0 };
+    try {
+        new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+                vitals.lcp = entry.renderTime || entry.loadTime || entry.startTime;
+                vitals.lcpElement = entry.element ? entry.element.tagName.toLowerCase() : "";
+            }
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+    } catch (error) {}
+    try {
+        new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) if (!entry.hadRecentInput) vitals.cls += entry.value;
+        }).observe({ type: "layout-shift", buffered: true });
+    } catch (error) {}
+    try {
+        new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) vitals.inp = Math.max(vitals.inp, entry.duration);
+        }).observe({ type: "event", buffered: true, durationThreshold: 16 });
+    } catch (error) {}
     // The page's tree is whole: the elements can be read.
     if (document.readyState === "loading") {
         addEventListener("DOMContentLoaded", () => push({ k: "ready" }));
@@ -302,5 +324,259 @@
             styles, attrs: [...node.attributes].map((attr) => [attr.name, attr.value.slice(0, 500)]),
             html: node.outerHTML.slice(0, 100000),
         });
+    });
+
+    // Sources: the page's scripts and style sheets, and their text.
+    const sources = () => {
+        const files = [];
+        const seen = new Set();
+        const add = (file) => { if (!seen.has(file.key)) { seen.add(file.key); files.push(file); } };
+        add({ key: "document", url: location.href, kind: "html", inline: false, size: document.documentElement.outerHTML.length });
+        [...document.scripts].forEach((script, index) => {
+            if (script.src) add({ key: script.src, url: script.src, kind: "js", inline: false, size: 0 });
+            else if (script.textContent.trim()) add({ key: "inline-script:" + index, url: "", kind: "js", inline: true, size: script.textContent.length });
+        });
+        [...document.querySelectorAll("style, link[rel~=stylesheet]")].forEach((sheet, index) => {
+            if (sheet.href) add({ key: sheet.href, url: sheet.href, kind: "css", inline: false, size: 0 });
+            else if (sheet.textContent.trim()) add({ key: "inline-style:" + index, url: "", kind: "css", inline: true, size: sheet.textContent.length });
+        });
+        performance.getEntriesByType("resource").forEach((entry) => {
+            const path = entry.name.split(/[?#]/)[0].toLowerCase();
+            const kind = path.endsWith(".css") ? "css" : (path.endsWith(".js") || path.endsWith(".mjs") || entry.initiatorType === "script") ? "js" : null;
+            if (kind) add({ key: entry.name, url: entry.name, kind, inline: false, size: entry.decodedBodySize || 0 });
+        });
+        return JSON.stringify(files);
+    };
+    const source = (key) => {
+        const send = (text, error) => push({ k: "source", key, text: text ? text.slice(0, 3000000) : "", error: error || "" });
+        if (key === "document") { send(document.documentElement.outerHTML); return ""; }
+        const inline = key.match(/^inline-(script|style):(\d+)$/);
+        if (inline) {
+            const list = inline[1] === "script" ? [...document.scripts] : [...document.querySelectorAll("style, link[rel~=stylesheet]")];
+            send(list[Number(inline[2])]?.textContent || "");
+            return "";
+        }
+        fetch(key, { cache: "force-cache" }).then((response) => response.text()).then((text) => send(text), (error) => send("", String(error)));
+        return "";
+    };
+
+    // Performance: the load's phases, the vitals, what the page is made of.
+    const perf = () => {
+        const navigation = performance.getEntriesByType("navigation")[0];
+        const paint = Object.fromEntries(performance.getEntriesByType("paint").map((entry) => [entry.name, entry.startTime]));
+        const kinds = {};
+        performance.getEntriesByType("resource").forEach((entry) => {
+            const path = entry.name.split(/[?#]/)[0].toLowerCase();
+            const extension = path.slice(path.lastIndexOf(".") + 1);
+            let kind = "altro";
+            if (["js", "mjs"].includes(extension) || entry.initiatorType === "script") kind = "script";
+            else if (extension === "css" || entry.initiatorType === "link") kind = "stili";
+            else if (["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico"].includes(extension) || entry.initiatorType === "img") kind = "immagini";
+            else if (["woff", "woff2", "ttf", "otf"].includes(extension)) kind = "font";
+            else if (["fetch", "xmlhttprequest", "beacon"].includes(entry.initiatorType)) kind = "fetch";
+            else if (["mp4", "webm", "m3u8", "mp3", "ts"].includes(extension)) kind = "media";
+            kinds[kind] = kinds[kind] || { count: 0, bytes: 0 };
+            kinds[kind].count += 1;
+            kinds[kind].bytes += entry.transferSize || entry.decodedBodySize || 0;
+        });
+        let nodes = 0, depth = 0, widest = 0;
+        const walk = (node, level) => {
+            nodes += 1;
+            depth = Math.max(depth, level);
+            widest = Math.max(widest, node.children.length);
+            for (const child of node.children) walk(child, level + 1);
+        };
+        walk(document.documentElement, 1);
+        const phase = (from, to) => navigation && navigation[to] && navigation[from] !== undefined ? Math.max(0, navigation[to] - navigation[from]) : 0;
+        return JSON.stringify({
+            nav: navigation ? {
+                redirect: phase("redirectStart", "redirectEnd"),
+                dns: phase("domainLookupStart", "domainLookupEnd"),
+                connect: phase("connectStart", "connectEnd"),
+                tls: navigation.secureConnectionStart > 0 ? phase("secureConnectionStart", "connectEnd") : 0,
+                wait: phase("requestStart", "responseStart"),
+                download: phase("responseStart", "responseEnd"),
+                dom: phase("responseEnd", "domInteractive"),
+                dcl: navigation.domContentLoadedEventEnd,
+                load: navigation.loadEventEnd || navigation.duration,
+                ttfb: navigation.responseStart,
+                transfer: navigation.transferSize, decoded: navigation.decodedBodySize,
+                protocol: navigation.nextHopProtocol || "", type: navigation.type,
+            } : null,
+            fcp: paint["first-contentful-paint"] ?? null,
+            fp: paint["first-paint"] ?? null,
+            lcp: vitals.lcp, lcpElement: vitals.lcpElement, cls: vitals.cls, inp: vitals.inp || null,
+            kinds, nodes, depth, widest,
+            viewport: [innerWidth, innerHeight, devicePixelRatio],
+            images: document.images.length, scripts: document.scripts.length,
+            frames: window.frames.length,
+        });
+    };
+    const fps = () => {
+        let frames = 0, worst = 0, last = performance.now();
+        const start = last;
+        const tick = (now) => {
+            frames += 1;
+            worst = Math.max(worst, now - last);
+            last = now;
+            if (now - start < 1500) requestAnimationFrame(tick);
+            else push({ k: "fps", fps: Math.round(frames * 1000 / (now - start)), worst: Math.round(worst) });
+        };
+        requestAnimationFrame(tick);
+        return "";
+    };
+
+    // Application: the site's storage, databases, caches and workers.
+    const application = () => {
+        const entries = (store) => { try { return Object.keys(store).slice(0, 500).map((key) => [key, String(store.getItem(key)).slice(0, 2000)]); } catch (error) { return []; } };
+        const data = {
+            local: entries(localStorage), session: entries(sessionStorage),
+            manifest: document.querySelector("link[rel=manifest]")?.href || "",
+            idb: [], caches: [], workers: [],
+        };
+        const tasks = [];
+        if (indexedDB.databases) tasks.push(indexedDB.databases().then((list) => { data.idb = list.map((db) => ({ name: db.name, version: db.version })); }, () => {}));
+        if (window.caches) tasks.push(caches.keys().then((names) => Promise.all(names.map((name) => caches.open(name).then((cache) => cache.keys()).then((keys) => ({ name, count: keys.length }))))).then((list) => { data.caches = list; }, () => {}));
+        if (navigator.serviceWorker) tasks.push(navigator.serviceWorker.getRegistrations().then((list) => {
+            data.workers = list.map((registration) => {
+                const worker = registration.active || registration.waiting || registration.installing;
+                return { scope: registration.scope, state: worker ? worker.state : "", script: worker ? worker.scriptURL : "" };
+            });
+        }, () => {}));
+        Promise.all(tasks).then(() => push({ k: "app", data }));
+        return "";
+    };
+    const forget = (kind, key) => {
+        const done = () => application();
+        try {
+            if (kind === "local") key === null ? localStorage.clear() : localStorage.removeItem(key);
+            else if (kind === "session") key === null ? sessionStorage.clear() : sessionStorage.removeItem(key);
+            else if (kind === "idb") { const request = indexedDB.deleteDatabase(key); request.onsuccess = request.onerror = request.onblocked = done; return ""; }
+            else if (kind === "cache") { caches.delete(key).then(done, done); return ""; }
+            else if (kind === "worker") {
+                navigator.serviceWorker.getRegistrations().then((list) => Promise.all(list.filter((registration) => registration.scope === key).map((registration) => registration.unregister()))).then(done, done);
+                return "";
+            }
+        } catch (error) {}
+        done();
+        return "";
+    };
+
+    // Security: what the page itself says.
+    const security = () => {
+        const page = location.protocol === "https:";
+        const insecure = (url) => url && url.startsWith("http:");
+        return JSON.stringify({
+            csp: document.querySelector("meta[http-equiv='Content-Security-Policy' i]")?.content || "",
+            referrer: document.querySelector("meta[name=referrer]")?.content || "",
+            insecureForms: [...document.forms].filter((form) => insecure(form.action)).length,
+            passwordOnHttp: !page && !!document.querySelector("input[type=password]"),
+            mixed: page ? performance.getEntriesByType("resource").filter((entry) => insecure(entry.name)).map((entry) => entry.name).slice(0, 50) : [],
+            iframes: [...document.querySelectorAll("iframe")].map((frame) => frame.src).filter(Boolean).slice(0, 30),
+            externalScripts: [...document.scripts].map((script) => script.src).filter((src) => src && new URL(src).hostname !== location.hostname).slice(0, 60),
+        });
+    };
+
+    // Checks, as a quick audit: accessibility, search engines, good habits.
+    const audit = () => {
+        const visible = (node) => { const rect = node.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility !== "hidden"; };
+        const named = (node) => (node.getAttribute("aria-label") || node.getAttribute("title") || node.textContent || "").trim()
+            || node.querySelector("img[alt]:not([alt=''])") || node.getAttribute("aria-labelledby");
+        const report = [];
+        const check = (group, id, title, failing, advice) => {
+            const list = failing.filter(Boolean);
+            report.push({ group, id, title, advice, count: list.length,
+                          examples: list.slice(0, 8).map((node) => ({ path: pathOf(node), label: selectorOf(node) })) });
+        };
+        const flag = (group, id, title, ok, advice) => report.push({ group, id, title, advice, count: ok ? 0 : 1, examples: [] });
+        const all = (selector) => [...document.querySelectorAll(selector)];
+
+        check("Accessibilità", "img-alt", "Immagini con un testo alternativo", all("img").filter((img) => !img.hasAttribute("alt") && visible(img)), "Ogni immagine ha bisogno di alt, vuoto se è decorativa.");
+        check("Accessibilità", "button-name", "Pulsanti con un nome", all("button, [role=button]").filter((node) => visible(node) && !named(node)), "Un pulsante senza testo né aria-label non si legge con VoiceOver.");
+        check("Accessibilità", "link-name", "Link con un testo", all("a[href]").filter((node) => visible(node) && !named(node)), "Un link vuoto non dice dove porta.");
+        check("Accessibilità", "label", "Campi con un'etichetta", all("input:not([type=hidden]):not([type=submit]):not([type=button]), select, textarea").filter((field) =>
+            visible(field) && !(field.id && document.querySelector("label[for='" + CSS.escape(field.id) + "']")) && !field.closest("label")
+            && !field.getAttribute("aria-label") && !field.getAttribute("aria-labelledby") && !field.getAttribute("placeholder")), "Collega ogni campo a un label o dagli aria-label.");
+        const ids = {};
+        all("[id]").forEach((node) => { ids[node.id] = (ids[node.id] || 0) + 1; });
+        check("Accessibilità", "duplicate-id", "Identificativi unici", all("[id]").filter((node) => ids[node.id] > 1), "Due elementi con lo stesso id confondono gli strumenti e i lettori di schermo.");
+        flag("Accessibilità", "lang", "La lingua della pagina è dichiarata", !!document.documentElement.lang, "Aggiungi lang a <html>, per esempio lang=\"it\".");
+        let level = 0;
+        check("Accessibilità", "headings", "Titoli in ordine", all("h1, h2, h3, h4, h5, h6").filter((heading) => {
+            const next = Number(heading.tagName[1]);
+            const skipped = level && next > level + 1;
+            level = next;
+            return skipped;
+        }), "Da un h2 non saltare a un h4: i titoli fanno da indice.");
+        const luminance = (rgb) => {
+            const [r, g, b] = rgb.map((value) => { value /= 255; return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const color = (text) => (text.match(/[\d.]+/g) || []).map(Number);
+        const background = (node) => {
+            while (node && node.nodeType === 1) {
+                const value = color(getComputedStyle(node).backgroundColor);
+                if (value.length >= 3 && (value.length < 4 || value[3] > 0.9)) return value;
+                if (getComputedStyle(node).backgroundImage !== "none") return null;
+                node = node.parentElement;
+            }
+            return [255, 255, 255];
+        };
+        const texts = all("p, span, a, li, td, label, button, h1, h2, h3, h4, small").filter((node) =>
+            visible(node) && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).slice(0, 600);
+        check("Accessibilità", "contrast", "Testo leggibile sul suo sfondo", texts.filter((node) => {
+            const back = background(node);
+            if (!back) return false;
+            const front = color(getComputedStyle(node).color);
+            if (front.length < 3) return false;
+            const [light, dark] = [luminance(front.slice(0, 3)), luminance(back.slice(0, 3))].sort((a, b) => b - a);
+            const ratio = (light + 0.05) / (dark + 0.05);
+            const size = parseFloat(getComputedStyle(node).fontSize);
+            return ratio < (size >= 24 ? 3 : 4.5);
+        }), "Il contrasto fra testo e sfondo è sotto 4,5:1 (3:1 per i testi grandi).");
+
+        flag("SEO", "title", "La pagina ha un titolo", document.title.trim().length > 0, "Aggiungi <title>.");
+        flag("SEO", "title-length", "Titolo di lunghezza giusta", document.title.length >= 10 && document.title.length <= 65, "Fra 10 e 65 caratteri si legge intero nei risultati.");
+        flag("SEO", "description", "C'è una descrizione", !!document.querySelector("meta[name=description]")?.content, "Aggiungi <meta name=\"description\">.");
+        flag("SEO", "viewport", "Pagina adatta ai telefoni", !!document.querySelector("meta[name=viewport]"), "Aggiungi <meta name=\"viewport\" content=\"width=device-width\">.");
+        flag("SEO", "h1", "Un solo titolo principale", all("h1").length === 1, "La pagina ha " + all("h1").length + " h1: ne serve uno.");
+        flag("SEO", "canonical", "Indirizzo canonico", !!document.querySelector("link[rel=canonical]"), "Aggiungi <link rel=\"canonical\">.");
+        flag("SEO", "indexable", "La pagina si può indicizzare", !/noindex/i.test(document.querySelector("meta[name=robots]")?.content || ""), "La pagina chiede ai motori di non indicizzarla (noindex).");
+
+        flag("Buone pratiche", "https", "Pagina su HTTPS", location.protocol === "https:", "Servi la pagina su HTTPS.");
+        flag("Buone pratiche", "doctype", "Dichiara <!doctype html>", !!document.doctype, "Senza doctype il browser va in modalità quirks.");
+        flag("Buone pratiche", "charset", "Dichiara la codifica", !!document.querySelector("meta[charset], meta[http-equiv='Content-Type' i]"), "Aggiungi <meta charset=\"utf-8\">.");
+        check("Buone pratiche", "image-size", "Immagini non più grandi del necessario", all("img").filter((img) => {
+            const rect = img.getBoundingClientRect();
+            return visible(img) && img.naturalWidth > rect.width * 2.5 * devicePixelRatio / 2 && img.naturalWidth > 600;
+        }), "Immagini molto più grandi di come si vedono: pesano senza motivo.");
+        check("Buone pratiche", "image-dimensions", "Immagini con larghezza e altezza", all("img").filter((img) => visible(img) && !img.getAttribute("width") && !img.getAttribute("height") && !img.style.aspectRatio), "Senza dimensioni la pagina salta mentre le immagini arrivano.");
+        check("Buone pratiche", "blank-links", "Link esterni con noopener", all("a[target=_blank]").filter((link) => !/noopener|noreferrer/.test(link.rel)), "target=_blank senza rel=noopener lascia alla pagina aperta un accesso a questa.");
+        flag("Buone pratiche", "dom-size", "Pagina di dimensioni ragionevoli", document.getElementsByTagName("*").length < 1500, "La pagina ha " + document.getElementsByTagName("*").length + " elementi: oltre 1500 rallenta.");
+        return JSON.stringify(report);
+    };
+
+    hidden("__sailSources", sources);
+    hidden("__sailSource", source);
+    hidden("__sailPerf", perf);
+    hidden("__sailFps", fps);
+    hidden("__sailApp", application);
+    hidden("__sailAppForget", forget);
+    hidden("__sailSecurity", security);
+    hidden("__sailAudit", audit);
+
+    // Rendering: lines around every element, to see the layout.
+    hidden("__sailOutlines", (on) => {
+        let style = document.getElementById("sail-devtools-outlines");
+        if (on && !style) {
+            style = document.createElement("style");
+            style.id = "sail-devtools-outlines";
+            style.setAttribute("data-sail-devtools", "");
+            style.textContent = "*:not([data-sail-devtools]){outline:1px solid rgba(255,80,160,.45)!important;outline-offset:-1px!important}";
+            document.documentElement.appendChild(style);
+        } else if (!on && style) {
+            style.remove();
+        }
+        return "";
     });
 })();
