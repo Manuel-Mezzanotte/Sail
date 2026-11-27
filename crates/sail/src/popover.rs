@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::browser::{
-    Browser, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ToggleCompactSidebar, ToggleSidebar,
+    Browser, ShowActivities, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ShowNotes, ShowTime, ToggleCompactSidebar, ToggleSidebar,
     ToggleSiteAdblock,
 };
 use crate::library::NewPrivateWindow;
@@ -63,6 +63,9 @@ struct Section {
 }
 
 const SECTIONS_TOP: &[Section] = &[
+    Section { icon: "icons/check.svg", label: "Attività", keys: "⇧⌘K", action: || Box::new(ShowActivities) },
+    Section { icon: "icons/file-text.svg", label: "Note", keys: "⇧⌘E", action: || Box::new(ShowNotes) },
+    Section { icon: "icons/moon.svg", label: "Tempo e concentrazione", keys: "⇧⌘U", action: || Box::new(ShowTime) },
     Section { icon: "icons/clock.svg", label: "Cronologia", keys: "⌘Y", action: || Box::new(ShowHistory) },
     Section {
         icon: "icons/arrow-down-to-line.svg",

@@ -69,6 +69,43 @@ thread_local! {
     /// Hosts whose invalid certificate the user chose to accept, until Sail
     /// closes.
     static TRUSTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// While the focus is on: the sites it keeps away, and until when.
+    static FOCUS: RefCell<Option<(Vec<String>, String)>> = const { RefCell::new(None) };
+}
+
+/// Starts or ends the focus: pages of these sites show a quiet page
+/// instead, until the time given (`16:20`).
+pub fn set_focus(focus: Option<(Vec<String>, String)>) {
+    FOCUS.with(|current| current.replace(focus));
+}
+
+/// The site the focus keeps away that `address` belongs to, with the time
+/// the focus ends.
+fn kept_away(address: &str) -> Option<(String, String)> {
+    let host = host_of(address)?;
+    FOCUS.with(|focus| {
+        let focus = focus.borrow();
+        let (sites, until) = focus.as_ref()?;
+        let site = sites.iter().find(|site| sail_core::day::host_matches(&host, site))?;
+        Some((site.clone(), until.clone()))
+    })
+}
+
+/// The page shown in place of a site the focus keeps away.
+fn focus_page(site: &str, until: &str) -> String {
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        "<!doctype html><html lang=it><meta charset=utf-8><meta name=color-scheme content=dark>\
+         <title>Concentrazione</title><style>\
+         body{{margin:0;height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 50% 35%,#1c2e55,#070b14 70%);\
+         color:#dfe6f5;font:15px/1.6 -apple-system,sans-serif;text-align:center}}\
+         h1{{font-weight:300;font-size:44px;letter-spacing:.32em;margin:0 0 8px;padding-left:.32em}}\
+         p{{margin:4px 0;opacity:.75}}b{{font-weight:600;opacity:1}}</style>\
+         <main><h1>FOCUS</h1><p><b>{site}</b> è in pausa fino alle <b>{until}</b>.</p>\
+         <p>Per riaprirlo prima, termina la concentrazione nel pannello del tempo (⇧⌘U).</p></main></html>",
+        site = escape(site),
+        until = escape(until),
+    )
 }
 
 /// Sets what Sail does to the links pages open: take the tracking
@@ -656,6 +693,16 @@ impl Delegate {
         // The page's own address, asked for with a plain GET: cleaned and
         // moved to https before it loads.
         let main_frame = unsafe { action.targetFrame() }.is_some_and(|frame| unsafe { frame.isMainFrame() });
+        // The focus keeps this site away: a quiet page instead.
+        if main_frame
+            && let Some((site, until)) = kept_away(&address)
+        {
+            // Under the site's address, so the tab keeps it and a reload
+            // after the focus opens the site again.
+            let base = unsafe { NSURL::URLWithString(&NSString::from_str(&address)) };
+            unsafe { web_view.loadHTMLString_baseURL(&NSString::from_str(&focus_page(&site, &until)), base.as_deref()) };
+            return WKNavigationActionPolicy::Cancel;
+        }
         let get = unsafe { action.request().HTTPMethod() }.is_none_or(|method| method.to_string() == "GET");
         let fresh = link || kind == WKNavigationType::Other;
         if main_frame && get && fresh {

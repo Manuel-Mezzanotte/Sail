@@ -175,6 +175,21 @@ fn follow_link(link: sail_core::links::SailLink, cx: &mut App) {
     cx.activate(true);
 }
 
+/// ⌘⇧Space from anywhere: Sail comes forward with its launcher, in the
+/// window in front (a new one if none is open).
+pub fn open_launcher(cx: &mut App) {
+    cx.activate(true);
+    if !has_windows(cx) {
+        open_new_window(cx);
+    }
+    let Some(browser) = front_browser(cx) else { return };
+    let handle = browser.read(cx).window_handle();
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        browser.update(cx, |browser, cx| browser.open_palette(crate::browser::PaletteMode::Launcher, window, cx));
+    });
+}
+
 /// The browser of the window in front, or of the last one opened.
 pub fn front_browser(cx: &App) -> Option<Entity<Browser>> {
     let browsers = cx.global::<Library>().alive(cx);

@@ -23,7 +23,7 @@ fn light(alpha: f32) -> Hsla {
 /// a thread of light along the edge.
 fn glass<E: Styled>(element: E) -> E {
     element
-        .bg(hsla(220. / 360., 0.35, 0.08, 0.26))
+        .bg(hsla(220. / 360., 0.35, 0.08, 0.34))
         .border_1()
         .border_color(light(0.16))
 }
@@ -43,7 +43,7 @@ impl Browser {
             .absolute()
             .size_full()
             .child(
-                img(sky.image())
+                img(sky.image(cx))
                     .absolute()
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
@@ -179,6 +179,11 @@ impl Browser {
             let tabs = if sleeping == 1 { "1 scheda dorme".to_string() } else { format!("{sleeping} schede dormono") };
             let text = if freed > 0 { format!("{tabs} · {} liberati", format_size(freed)) } else { tabs };
             chips.push(("icons/moon.svg", text));
+        }
+        let due = crate::day::due_now(cx);
+        if due > 0 {
+            let text = if due == 1 { "1 attività per oggi".to_string() } else { format!("{due} attività per oggi") };
+            chips.push(("icons/check.svg", text));
         }
         if downloading > 0 {
             let text = if downloading == 1 {

@@ -72,6 +72,12 @@ pub struct Settings {
     /// `dark` (Mezzanotte), `sky` (Cielo), `light`, or `system` to follow
     /// macOS between the dark and the light one.
     pub theme: String,
+    /// The sites the focus keeps away; `None` for Sail's list.
+    #[serde(default)]
+    pub focus_sites: Option<Vec<String>>,
+    /// The focus is on until then, in seconds since 1970.
+    #[serde(default)]
+    pub focus_until: Option<u64>,
     /// The window is glass: the desktop shows through the sidebar,
     /// blurred by macOS, and the command bar frosts the page under it.
     pub glass: bool,
@@ -101,6 +107,8 @@ impl Default for Settings {
             never_save_passwords: Vec::new(),
             theme: "dark".into(),
             glass: true,
+            focus_sites: None,
+            focus_until: None,
         }
     }
 }

@@ -75,6 +75,9 @@ pub fn open_over<V: Render + 'static>(
         focus,
         show: true,
         kind: WindowKind::PopUp,
+        // On the browser window's screen: GPUI places a new window on the
+        // main screen unless told, and the bounds are of its own screen.
+        display_id: parent.display(cx).map(|display| display.id()),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,

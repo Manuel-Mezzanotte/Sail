@@ -11,6 +11,8 @@ mod downloads;
 #[cfg(target_os = "macos")]
 pub mod extensions;
 #[cfg(target_os = "macos")]
+pub mod hotkey;
+#[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 pub mod overlays;
@@ -27,7 +29,7 @@ pub use downloads::{Download, downloads_dir, set_ask_where};
 #[cfg(target_os = "macos")]
 pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
-    set_navigation_options,
+    set_focus, set_navigation_options,
 };
 #[cfg(target_os = "macos")]
 pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};

@@ -29,6 +29,7 @@ use crate::widgets::{icon, pretty_url, site_icon};
 /// Rows the bar shows at most, and in the history.
 const MOST: usize = 9;
 const MOST_HISTORY: usize = 12;
+const MOST_LAUNCHER: usize = 12;
 
 /// What a row of the bar does.
 #[derive(Clone)]
@@ -40,6 +41,12 @@ pub enum Choice {
     /// Reopens a page from the history; `when` it was last visited.
     Page { url: String, title: SharedString, when: Option<SharedString> },
     Command(Command),
+    /// An activity of the list, with when it is due.
+    Activity { title: SharedString, when: Option<SharedString> },
+    /// A note, opened in its editor.
+    Note { path: std::path::PathBuf, title: SharedString, when: SharedString },
+    /// A downloaded file, opened.
+    Download { path: std::path::PathBuf, name: SharedString },
 }
 
 /// Sail's commands the bar can run, found by their name.
@@ -192,6 +199,7 @@ impl Palette {
                 .placeholder(match mode {
                     PaletteMode::History => "Cerca nella cronologia",
                     PaletteMode::Archive => "Cerca nelle schede archiviate",
+                    PaletteMode::Launcher => "Cerca in schede, attività, note, download e cronologia",
                     _ => "Cerca, scrivi un indirizzo o un comando",
                 })
                 .default_value(text)
@@ -261,6 +269,13 @@ impl Palette {
                     url: tab.url.clone(),
                 })
                 .collect();
+            self.highlighted = 0;
+            cx.notify();
+            return;
+        }
+
+        if self.mode == PaletteMode::Launcher {
+            self.choices = self.launcher_choices(&text, &words, cx);
             self.highlighted = 0;
             cx.notify();
             return;
@@ -342,6 +357,75 @@ impl Palette {
         self.choices = choices;
         self.highlighted = 0;
         cx.notify();
+    }
+
+    /// What the launcher finds: open tabs, activities, notes, downloads,
+    /// the history and the commands; with nothing typed, what is at hand.
+    fn launcher_choices(&self, text: &str, words: &[String], cx: &mut Context<Self>) -> Vec<Choice> {
+        let mut choices = Vec::new();
+        if !text.is_empty()
+            && let Some(url) = crate::settings::resolve(cx, text)
+        {
+            let search = url.starts_with(cx.global::<crate::settings::Settings>().engine().url);
+            let title = if search { format!("Cerca «{text}»") } else { format!("Apri {}", pretty_url(&url)) };
+            choices.push(Choice::Go { url, title: title.into(), search });
+        }
+        let few = if text.is_empty() { 3 } else { 4 };
+        for tab in self.tabs.iter().filter(|tab| matches(words, &tab.title, &tab.url)).take(few) {
+            choices.push(Choice::Tab { id: tab.id, title: tab.title.clone(), url: tab.url.clone() });
+        }
+        let now = crate::day::now();
+        let activities = crate::day::activities(cx);
+        let activities = activities
+            .iter()
+            .filter(|activity| !activity.done)
+            .filter(|activity| {
+                if text.is_empty() {
+                    matches!(activity.group(now), sail_core::day::Group::Overdue | sail_core::day::Group::Today)
+                } else {
+                    matches(words, &activity.text, "")
+                }
+            })
+            .take(3);
+        for activity in activities {
+            choices.push(Choice::Activity {
+                title: activity.text.clone().into(),
+                when: activity.due.map(|due| sail_core::day::due_label(due, now.date).into()),
+            });
+        }
+        for note in crate::notes::list().into_iter().filter(|note| matches(words, &note.title, &note.preview)).take(3) {
+            choices.push(Choice::Note {
+                when: crate::notes::when(note.modified).into(),
+                title: note.title.into(),
+                path: note.path,
+            });
+        }
+        if !text.is_empty() {
+            let found: Vec<(std::path::PathBuf, String)> = cx
+                .global::<crate::downloads::Downloads>()
+                .items
+                .iter()
+                .filter(|item| matches(words, &item.name, ""))
+                .filter_map(|item| Some((item.path.clone()?, item.name.clone())))
+                .take(3)
+                .collect();
+            for (path, name) in found {
+                choices.push(Choice::Download { path, name: name.into() });
+            }
+            let open: HashSet<&str> = self.tabs.iter().map(|tab| tab.url.as_str()).collect();
+            for page in HistoryStore::suggest(cx, text, 4) {
+                if open.contains(page.url.as_str()) {
+                    continue;
+                }
+                let title = if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() };
+                choices.push(Choice::Page { url: page.url, title: title.into(), when: None });
+            }
+            for command in Command::ALL.iter().filter(|command| matches(words, command.label(), "")).take(2) {
+                choices.push(Choice::Command(*command));
+            }
+        }
+        choices.truncate(MOST_LAUNCHER);
+        choices
     }
 
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,6 +516,24 @@ impl Palette {
                     command.label().into(),
                     None,
                     "Comando".into(),
+                ),
+                Choice::Activity { title, when } => (
+                    icon("icons/check.svg", style::muted()).into_any_element(),
+                    title.clone(),
+                    when.clone(),
+                    "Attività".into(),
+                ),
+                Choice::Note { title, when, .. } => (
+                    icon("icons/file-text.svg", style::muted()).into_any_element(),
+                    title.clone(),
+                    Some(when.clone()),
+                    "Nota".into(),
+                ),
+                Choice::Download { name, .. } => (
+                    icon("icons/arrow-down-to-line.svg", style::muted()).into_any_element(),
+                    name.clone(),
+                    None,
+                    "Download".into(),
                 ),
             };
         let highlighted = index == self.highlighted;

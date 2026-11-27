@@ -48,12 +48,14 @@ Fatta così: tre cieli dipinti da Sail stessa, il conteggio salvato giorno per g
 
 Fatta così: la barra compatta con ⇧⌘S (i preferiti tondi in basso), il tema Cielo accanto a Mezzanotte e Chiaro, le sezioni dal pulsante a griglia in fondo alla barra laterale (con i temi da scegliere), lo scudo nel campo dell'indirizzo che apre il pannello dell'adblock. Dettagli in `HANDOFF.md`, «Viste, temi e pannelli».
 
-## Fase 4 — I pannelli della giornata
+## Fase 4 — I pannelli della giornata *(fatta il 27 novembre)*
 
 1. Attività: scritte a parole, con il giorno capito dal testo, nella barra laterale.
 2. Note in Markdown, file tuoi in una cartella.
 3. Tempo per sito, oggi e nella settimana, e la modalità concentrazione che blocca i siti che distraggono.
 4. Il lanciatore da ⌘⇧Spazio, da tutto il Mac.
+
+Fatta così: attività a parole (⇧⌘K), note Markdown con anteprima (⇧⌘E), tempo per sito e concentrazione (⇧⌘U), lanciatore globale. Insieme, su richiesta dell'autore, i cieli della nuova scheda rifatti in quattro ore (mattino, mezzogiorno, tramonto, notte), come quadri tessuti di caratteri ASCII. Dettagli in `HANDOFF.md`, «I pannelli della giornata» e «La nuova scheda col cielo».
 
 ## Poi
 

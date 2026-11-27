@@ -5,6 +5,7 @@
 
 pub mod adblock;
 mod address;
+pub mod day;
 pub mod downloads;
 pub mod extensions;
 pub mod history;

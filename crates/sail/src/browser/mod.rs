@@ -9,6 +9,7 @@
 
 mod arc;
 mod compact;
+mod day_panel;
 mod folders;
 mod interface;
 mod start;
@@ -103,7 +104,10 @@ actions!(
         ToggleCompactSidebar,
         ShowDownloads,
         ShowSections,
-        ShowAdblock
+        ShowAdblock,
+        ShowActivities,
+        ShowNotes,
+        ShowTime
     ]
 );
 
@@ -283,6 +287,8 @@ pub enum PaletteMode {
     History,
     /// The tabs gone to the archive.
     Archive,
+    /// ⌘⇧Space from anywhere: tabs, activities, notes, downloads, history.
+    Launcher,
 }
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
@@ -302,6 +308,8 @@ pub struct RevealDownload(pub u64);
 pub struct ForgetDownload(pub u64);
 
 /// A woken page shows this long after it finished loading, time to draw.
+/// How often the time on the site in view is counted.
+const SITE_TIME_TICK: Duration = Duration::from_secs(5);
 /// How often the new tab's clock and counts are drawn again.
 const START_REFRESH: Duration = Duration::from_secs(15);
 const WAKE_PICTURE_SETTLE: Duration = Duration::from_millis(250);
@@ -606,6 +614,14 @@ pub struct Browser {
     /// The sidebar's width, on a spring between the full one and the
     /// compact one.
     pub width_motion: crate::motion::Motion,
+    /// The day's panel shown in the sidebar instead of the tabs.
+    pub day_panel: Option<day_panel::DayPanel>,
+    day_inputs: Option<day_panel::DayInputs>,
+    day_subscriptions: Vec<Subscription>,
+    /// The notes, as last read from their folder.
+    notes: Vec<crate::notes::Note>,
+    /// A note's editor, open over the page.
+    note_editor: Option<Overlay>,
     /// The window's title as last set, and the address last handed to
     /// Handoff.
     window_title: String,
@@ -751,6 +767,11 @@ impl Browser {
             sections_bounds: Rc::default(),
             shield_bounds: Rc::default(),
             popover: None,
+            day_panel: None,
+            day_inputs: None,
+            day_subscriptions: Vec::new(),
+            notes: Vec::new(),
+            note_editor: None,
             popover_closed: None,
             popover_kind: None,
             width_motion: crate::motion::Motion::at({
@@ -848,6 +869,22 @@ impl Browser {
             }
             // An empty tab in view: the new tab's page.
             "blank" => self.open_tab(None, window, cx),
+            // The launcher, as ⌘⇧Space opens it.
+            "launcher" => self.open_palette(PaletteMode::Launcher, window, cx),
+            // A new note in its editor.
+            "note" => {
+                let path = if argument.is_empty() { crate::notes::create() } else { crate::notes::folder().join(&argument) };
+                self.open_note(path, window, cx);
+            }
+            // An activity written in words, as typed in its panel.
+            "activity" => {
+                crate::day::add_activity(&argument, cx);
+            }
+            // The focus for these minutes, as its panel starts it.
+            "focus" => {
+                crate::day::start_focus(argument.parse().unwrap_or(25), cx);
+                self.keep_focus_sites_away(cx);
+            }
             // The command bar, to watch its window come and go.
             "palette" => self.open_palette(PaletteMode::NewTab, window, cx),
             "close-palette" => {
@@ -906,6 +943,19 @@ impl Browser {
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.put_idle_tabs_to_sleep(cx);
                     this.archive_old_tabs(window, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // The time on the site in view, for the time panel.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SITE_TIME_TICK).await;
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.count_site_time(SITE_TIME_TICK.as_secs(), window, cx);
                 });
                 if alive.is_err() {
                     break;
@@ -2210,7 +2260,7 @@ impl Browser {
         }
         let text = match mode {
             PaletteMode::ThisTab => self.active_tab().map(|tab| tab.url.clone()).unwrap_or_default(),
-            PaletteMode::NewTab | PaletteMode::History | PaletteMode::Archive => String::new(),
+            PaletteMode::NewTab | PaletteMode::History | PaletteMode::Archive | PaletteMode::Launcher => String::new(),
         };
         let browser = cx.entity().downgrade();
         let parent = self.window;
@@ -2273,6 +2323,13 @@ impl Browser {
                 self.focus_page(window, cx);
                 window.dispatch_action(command.action(), cx);
             }
+            Choice::Activity { .. } => {
+                if self.day_panel != Some(day_panel::DayPanel::Activities) {
+                    self.toggle_day_panel(day_panel::DayPanel::Activities, window, cx);
+                }
+            }
+            Choice::Note { path, .. } => self.open_note(path, window, cx),
+            Choice::Download { path, .. } => downloads::open(&path),
         }
     }
 
@@ -2642,7 +2699,21 @@ impl Browser {
         } else {
             self.downloads_open = !self.downloads_open;
         }
+        self.day_panel = None;
         cx.notify();
+    }
+
+    /// ⇧⌘K, ⇧⌘E, ⇧⌘U: the activities, the notes, the time.
+    pub(super) fn on_show_activities(&mut self, _: &ShowActivities, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_day_panel(day_panel::DayPanel::Activities, window, cx);
+    }
+
+    pub(super) fn on_show_notes(&mut self, _: &ShowNotes, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_day_panel(day_panel::DayPanel::Notes, window, cx);
+    }
+
+    pub(super) fn on_show_time(&mut self, _: &ShowTime, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_day_panel(day_panel::DayPanel::Time, window, cx);
     }
 
     // MARK: Panels

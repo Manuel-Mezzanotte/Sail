@@ -139,6 +139,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_show_downloads))
             .on_action(cx.listener(Self::on_show_sections))
             .on_action(cx.listener(Self::on_show_adblock))
+            .on_action(cx.listener(Self::on_show_activities))
+            .on_action(cx.listener(Self::on_show_notes))
+            .on_action(cx.listener(Self::on_show_time))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -398,6 +401,8 @@ impl Browser {
             .children(self.render_extensions(true, cx))
             .child(if self.downloads_open {
                 self.render_downloads(cx).into_any_element()
+            } else if let Some(panel) = self.day_panel {
+                self.render_day_panel(panel, cx)
             } else {
                 div()
                     .id("sidebar-scroll")
@@ -1086,6 +1091,7 @@ impl Browser {
             .hover(|button| button.bg(style::veil(0.07)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.downloads_open = !this.downloads_open;
+                this.day_panel = None;
                 cx.notify();
             }))
             .child(icon(

@@ -7,6 +7,7 @@ mod adblock;
 mod archive;
 mod browser;
 mod clock;
+mod day;
 mod debug;
 mod downloads;
 mod extensions;
@@ -17,6 +18,7 @@ mod memory_log;
 mod menus;
 mod motion;
 mod overlay;
+mod notes;
 mod palette;
 mod popover;
 mod passwords;
@@ -75,11 +77,25 @@ fn main() {
         library::init(cx);
         memory_log::init(cx);
         stats::init(cx);
+        day::init(cx);
         library::open_session(addresses, cx);
         debug::init(cx);
         cx.spawn(async move |cx| {
             while let Some(urls) = incoming_links.next().await {
                 cx.update(|cx| library::open_addresses(urls, cx));
+            }
+        })
+        .detach();
+        // ⌘⇧Space from any app: Sail's launcher.
+        let (pressed, mut presses) = futures::channel::mpsc::unbounded::<()>();
+        if !sail_webkit::hotkey::register_launcher(move || {
+            let _ = pressed.unbounded_send(());
+        }) {
+            eprintln!("sail: ⌘⇧Spazio è già usato da un'altra app: niente lanciatore");
+        }
+        cx.spawn(async move |cx| {
+            while presses.next().await.is_some() {
+                cx.update(library::open_launcher);
             }
         })
         .detach();

@@ -44,8 +44,14 @@ const MONTHS: [&str; 12] = [
 pub fn now() -> LocalTime {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
+        .map(|elapsed| elapsed.as_secs())
         .unwrap_or_default();
+    at(seconds)
+}
+
+/// A moment given in seconds since 1970, in the Mac's time zone.
+pub fn at(seconds: u64) -> LocalTime {
+    let seconds = seconds as i64;
     let mut tm = Tm {
         sec: 0,
         min: 0,

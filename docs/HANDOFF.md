@@ -424,7 +424,7 @@ Costo misurato: nessuno (Sail 147 MB con il vetro, 146 senza, una pagina). Le fo
 ### La nuova scheda col cielo
 
 Dal 27 novembre, fase 2 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Una scheda senza indirizzo mostra (`browser/start.rs`):
-- **un cielo**, di giorno, al tramonto o di notte secondo l'ora e il mese (`sky.rs`, `Sky::at`: tramonto all'ora dell'alba e del tramonto, che d'inverno vengono prima). Le tre immagini sono in `assets/sky/` (1600×1000, ~125 KB l'una), dipinte da `scripts/render-sky.swift` (rumore frattale con le nuvole sui lati e in basso, stelle di notte: nulla di scaricato) e messe dentro il programma con `include_bytes!`. Ogni immagine si crea una volta sola, così GPUI la decodifica una volta. Per provarle: `SAIL_SKY=day|dusk|night`;
+- **un cielo** del mattino, di mezzogiorno, del tramonto o della notte secondo l'ora e il mese (`sky.rs`, `Sky::at`: mattino dall'ora prima dell'alba a due ore dopo, tramonto dall'ora prima del tramonto a quella dopo). Dal 27 novembre i cieli sono **quadri tessuti di caratteri ASCII**, nello stile chiesto dall'autore: i quattro dipinti di base (`assets/sky/paintings/`, paesaggi romantici di cielo su un lago italiano) li ha fatti il generatore di immagini di Figma, su sua scelta; `scripts/weave-sky.swift` li riduce a una tinta sola (tre toni dello stesso colore per ogni ora) e li copre di una griglia di caratteri monospazio (6×10 punti), più fitti dove il quadro è scuro. Le immagini finali sono in `assets/sky/` (2000×1125, circa 1 MB l'una) e stanno dentro il programma con `include_bytes!`; si decodifica solo il cielo in vista e quello dell'ora passata viene lasciato (`Image::remove_asset`). Per provarli: `SAIL_SKY=morning|noon|sunset|night`. Per rifarli: `swiftc -O scripts/weave-sky.swift -o /tmp/weave-sky && /tmp/weave-sky assets/sky/paintings assets/sky`;
 - **«SAIL»** spaziato, l'ora e la data in italiano (`clock.rs`, ora locale con `localtime_r`), la ricerca a pillola che apre la barra dei comandi, i siti più visitati in riquadri di vetro;
 - **i gettoni in basso:** le pubblicità e i tracker bloccati oggi, le schede che dormono con la memoria liberata, i download in corso (gli ultimi due solo se ci sono).
 
@@ -447,6 +447,22 @@ Dal 27 novembre, fase 3 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md):
 I due pannelli sono finestre sovrapposte (`overlay::open_over`, senza sfocatura perché sono piccole e disegnano la loro scheda con l'ombra) che si chiudono appena perdono la tastiera o con Esc. Il pannello riceve una copia dei conteggi (`AdblockSummary`) e la rilegge quando il browser cambia: leggere il browser mentre lo apre lo farebbe cadere. Un clic sul pulsante che ha appena chiuso il suo pannello non lo riapre (`popover_closed`, 300 ms). Comandi di prova: `action sail::ShowSections`, `action sail::ShowAdblock`, `action sail::ToggleCompactSidebar`.
 
 Memoria misurata (build release, una pagina): un pannello aperto costa circa 20 MB finché resta aperto; quattro passaggi fra barra intera e compatta non aggiungono nulla. Sail in sé oscilla fra 160 e 250 MB da un avvio all'altro, come già visto.
+
+### I pannelli della giornata
+
+Dal 27 novembre, fase 4 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Tre pannelli prendono il posto delle schede nella barra laterale (`browser/day_panel.rs`, `Browser::day_panel`), dalle sezioni o con le scorciatoie; con la barra compatta o nascosta la riaprono intera:
+- **Attività (⇧⌘K):** si scrivono a parole e Sail capisce il giorno e l'ora (`core/src/day.rs`, `parse_activity`): «domani alle 10 chiamare Marco», «dentista lunedì alle 9:30», «stasera film», «tra 2 ore richiamare», «regalo per il 5 dicembre», «cena alle 8 di sera», «2/12 alle 7.45». Le parole della data escono dal testo. Gruppi: Scadute, Oggi, Domani, Più avanti, Senza data, Fatte (con «Svuota»). Salvate in `activities.json` (`day.rs`). La nuova scheda ha il gettone «N attività per oggi». Nessuna notifica di sistema per ora.
+- **Note (⇧⌘E):** file Markdown nella cartella `notes` dei dati di Sail (`notes.rs`). L'editor si apre sopra la pagina (una finestra sovrapposta, come la barra dei comandi), salva da solo 0,6 s dopo l'ultimo tasto, ha l'anteprima Markdown (⇧⌘P), «Mostra nel Finder» e «Sposta nel Cestino». Una nota lasciata vuota non resta. Si chiude con Esc o cliccando fuori.
+- **Tempo (⇧⌘U):** il tempo di oggi nel browser, la settimana a barre e i siti di oggi. Si conta ogni 5 secondi il sito della scheda in vista, se la finestra è davanti o se la pagina suona; mai nelle finestre private. Salvato in `site-time.json`, tenuto 35 giorni.
+- **Concentrazione:** 25 min, 50 min o 1 h 30. Finché dura, i siti della lista (YouTube, Instagram, Facebook, X, TikTok, Reddit, Twitch, modificabile nel pannello) mostrano la pagina «FOCUS» di Sail. WebKit la carica nel controllo della navigazione (`mac.rs`, `set_focus`, `kept_away`) sotto l'indirizzo del sito, così la scheda lo conserva e dopo basta ricaricare. All'avvio della concentrazione le schede già aperte su quei siti si ricaricano in tutte le finestre. Finisce da sola all'ora (`Settings::focus_until`).
+
+**Il lanciatore (⌘⇧Spazio da qualsiasi app):** `webkit/src/hotkey.rs` registra la scorciatoia globale con i tasti rapidi di Carbon (nessun permesso di accessibilità). Sail viene davanti con la barra dei comandi in modalità `Launcher`: schede aperte, attività, note, download, cronologia e comandi. Se un'altra app ha già la scorciatoia, Sail lo scrive nel log e va avanti senza.
+
+**Finestre sovrapposte sugli altri schermi:** dal 27 novembre `overlay::open_over` passa a GPUI lo schermo della finestra (`display_id`). Prima barra dei comandi, Peek, pannelli ed editor si aprivano spostati quando Sail era su uno schermo che non è il principale: GPUI misura una finestra rispetto al suo schermo ma ne apre una nuova sul principale se non gli si dice quale.
+
+Comandi di prova: `activity <testo>`, `note [file.md]`, `launcher`, `focus <minuti>`, `action sail::ShowActivities|ShowNotes|ShowTime`.
+
+Memoria (build release, una pagina): la nuova scheda col cielo nuovo 154 MB contro 149 di prima; i pannelli non tengono memoria. Sail resta nella solita oscillazione della grafica di GPUI (fino a circa 270 MB per qualche secondo, poi torna giù).
 
 ### Colori e misure
 
