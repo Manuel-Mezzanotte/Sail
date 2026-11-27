@@ -135,6 +135,10 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_pause_download))
             .on_action(cx.listener(Self::on_resume_download))
             .on_action(cx.listener(Self::on_clear_site_data))
+            .on_action(cx.listener(Self::on_toggle_compact_sidebar))
+            .on_action(cx.listener(Self::on_show_downloads))
+            .on_action(cx.listener(Self::on_show_sections))
+            .on_action(cx.listener(Self::on_show_adblock))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -174,7 +178,15 @@ impl Render for Browser {
             .sidebar_motion
             .follow(if hidden { 1. } else { 0. }, motion::SMOOTH, window)
             .clamp(0., 1.);
-        let full = self.sidebar_width(cx);
+        // The width moves on a spring between the whole sidebar and the
+        // compact one; dragging the edge follows the pointer.
+        let target = self.sidebar_width(cx);
+        if self.resizing.is_some() {
+            self.width_motion = crate::motion::Motion::at(target);
+        }
+        let full = self.width_motion.follow(target, motion::SMOOTH, window);
+        let whole = self.resizing.unwrap_or_else(|| cx.global::<Settings>().sidebar_width());
+        let compact_now = full < super::compact::COMPACT_SWAP;
         // Out for a moment at the window's edge, while hidden.
         let peek = self
             .peek_motion
@@ -214,7 +226,11 @@ impl Render for Browser {
                                         .h_full()
                                         .ml(px(-full * (1. - out)))
                                         .opacity(1. - (1. - out) * 0.6)
-                                        .child(self.render_sidebar(full, cx)),
+                                        .child(if compact_now {
+                                            self.render_compact_sidebar(cx).into_any_element()
+                                        } else {
+                                            self.render_sidebar(whole, cx).into_any_element()
+                                        }),
                                 ),
                         )
                     })
@@ -552,6 +568,13 @@ impl Browser {
         // The color the site gives itself tints the field, as in Safari.
         let site_color = tab.and_then(|tab| tab.theme).map(|[r, g, b, _]| gpui::Rgba { r, g, b, a: 0.28 });
         let bounds = self.address_bounds.clone();
+        let shield = self.shield_bounds.clone();
+        let shield_on = tab.is_some_and(|tab| super::blocks_ads(cx, &tab.url));
+        let blocked = tab.map(|tab| tab.blocked).unwrap_or_default();
+        // No shield drawn, nothing to open the adblock's panel under.
+        if !(site && shield_on) {
+            shield.set(None);
+        }
         div()
             .id("address")
             .relative()
@@ -638,6 +661,45 @@ impl Browser {
                             this.on_toggle_pip(&TogglePictureInPicture, window, cx);
                         }))
                         .with_animation("pip-in", motion::entrance(), |button, delta| button.opacity(delta)),
+                )
+            })
+            // What the adblock stopped here: a click shows it.
+            .when(site && shield_on, |bar| {
+                let bounds = shield.clone();
+                bar.child(
+                    div()
+                        .id("adblock")
+                        .relative()
+                        .flex_none()
+                        .h(px(22.))
+                        .min_w(px(22.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(3.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|button| button.bg(style::veil(0.10)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.on_show_adblock(&super::ShowAdblock, window, cx);
+                        }))
+                        .child(sized_icon("icons/shield.svg", if blocked > 0 { style::accent() } else { style::faint() }, 14.))
+                        .when(blocked > 0, |button| {
+                            button.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(style::muted())
+                                    .child(SharedString::from(if blocked > 999 { "999+".to_string() } else { blocked.to_string() })),
+                            )
+                        })
+                        .child(
+                            canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
+                                .absolute()
+                                .size_full(),
+                        ),
                 )
             })
             // The site's own settings: adblock, permissions, zoom, data.
@@ -1038,6 +1100,27 @@ impl Browser {
                     .bg(style::veil(0.12))
                     .child(div().h_full().rounded_full().w(px(16. * fraction)).bg(style::accent()))
             }));
+        // The sections: history, downloads, themes, settings.
+        let sections = self.sections_bounds.clone();
+        let sections_button = div()
+            .id("sections")
+            .relative()
+            .size(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(self.popover_is(crate::popover::PopoverKind::Sections), |button| button.bg(style::veil(0.10)))
+            .hover(|button| button.bg(style::veil(0.07)))
+            .tooltip(tip("Sezioni"))
+            .on_click(cx.listener(|this, _, window, cx| this.on_show_sections(&super::ShowSections, window, cx)))
+            .child(icon("icons/layout-grid.svg", style::muted()))
+            .child(
+                canvas(move |area, _, _| sections.set(Some(area)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
         div()
             .h(px(44.))
             .flex_none()
@@ -1046,6 +1129,7 @@ impl Browser {
             .px(px(12.))
             .gap(px(4.))
             .child(downloads_button)
+            .child(sections_button)
             .child(div().flex_1())
             .children(dots)
             .child(div().flex_1())

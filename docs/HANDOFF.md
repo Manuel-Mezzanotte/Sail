@@ -436,6 +436,18 @@ Ora e gettoni si ridisegnano ogni 15 secondi, solo mentre la nuova scheda è in 
 
 Costo misurato: la nuova scheda porta Sail da 147 a 149 MB. Comando di prova `blank` (apre una scheda vuota) in `debug-commands`.
 
+### Viste, temi e pannelli
+
+Dal 27 novembre, fase 3 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md):
+- **la barra laterale compatta** (⇧⌘S, menu Vista o le sezioni; `Settings::sidebar_compact`, `browser/compact.rs`): larga 86 punti, solo icone. In alto il pulsante che la riallarga e la ricerca, poi le schede dello spazio come icone dei siti (accese quella in vista, sbiadite quelle che dormono, un puntino per il suono), i preferiti tondi in basso, le sezioni e i download. Niente suggerimenti a comparsa: cadrebbero sotto la pagina; sulle schede compare l'anteprima già usata nella barra intera. La larghezza va su una molla (`Browser::width_motion`); sotto i 150 punti si vede la versione compatta (`COMPACT_SWAP`). Il video agganciato non ci sta: con la barra compatta va nel PiP di sistema. ⇧⌘J riapre la barra intera con i download;
+- **i temi** Mezzanotte (`dark`), Cielo (`sky`: lo scuro con i blu del cielo, `style::is_sky`), Chiaro e «come il sistema», nelle impostazioni e nelle sezioni;
+- **le sezioni** (il pulsante a griglia in fondo alla barra laterale; `popover.rs`): cronologia, download, schede archiviate, pubblicità bloccate, barra compatta, nascondi la barra, i tre temi come piccoli cieli da scegliere, finestra privata, impostazioni;
+- **il pannello dell'adblock**: lo scudo nel campo dell'indirizzo, con il numero dei blocchi della pagina, apre il conteggio, i domini bloccati (i più bloccati prima, fino a 8) e l'interruttore per il sito.
+
+I due pannelli sono finestre sovrapposte (`overlay::open_over`, senza sfocatura perché sono piccole e disegnano la loro scheda con l'ombra) che si chiudono appena perdono la tastiera o con Esc. Il pannello riceve una copia dei conteggi (`AdblockSummary`) e la rilegge quando il browser cambia: leggere il browser mentre lo apre lo farebbe cadere. Un clic sul pulsante che ha appena chiuso il suo pannello non lo riapre (`popover_closed`, 300 ms). Comandi di prova: `action sail::ShowSections`, `action sail::ShowAdblock`, `action sail::ToggleCompactSidebar`.
+
+Memoria misurata (build release, una pagina): un pannello aperto costa circa 20 MB finché resta aperto; quattro passaggi fra barra intera e compatta non aggiungono nulla. Sail in sé oscilla fra 160 e 250 MB da un avvio all'altro, come già visto.
+
 ### Colori e misure
 
 In `crates/sail/src/style.rs`: il blu notte del marchio (sfondo da `#0F1B33` a `#070B14`, pannello `#0B1426`, riquadri sospesi `#16223B`), barra laterale larga 248 punti, 8 punti di margine attorno alla pagina, riga dei pulsanti della finestra alta 44 punti. L'autore ama i fondi continui con sfumature e poca roba in vista.

@@ -314,7 +314,7 @@ impl SettingsView {
             .into_any_element()
         };
 
-        let themes = [("dark", "Scuro"), ("light", "Chiaro"), ("system", "Come il sistema")].map(|(id, label)| {
+        let themes = [("dark", "Mezzanotte"), ("sky", "Cielo"), ("light", "Chiaro"), ("system", "Come il sistema")].map(|(id, label)| {
             chip(
                 SharedString::from(format!("theme-{id}")),
                 label,

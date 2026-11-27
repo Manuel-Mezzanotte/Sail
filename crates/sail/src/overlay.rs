@@ -50,6 +50,21 @@ pub fn open<V: Render + 'static>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Option<Overlay> {
+    open_over(parent, parent_host, rect, focus, crate::style::is_glass(), cx, build)
+}
+
+/// Like `open`; `frosted` blurs what is under the whole window, which only
+/// suits an overlay covering the page: a small panel draws its own card on
+/// a clear window.
+pub fn open_over<V: Render + 'static>(
+    parent: &Window,
+    parent_host: NonNull<c_void>,
+    rect: Bounds<Pixels>,
+    focus: bool,
+    frosted: bool,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Option<Overlay> {
     let bounds = Bounds {
         origin: parent.bounds().origin + rect.origin,
         size: rect.size,
@@ -64,7 +79,7 @@ pub fn open<V: Render + 'static>(
         is_resizable: false,
         is_minimizable: false,
         // With glass the page under an overlay is frosted by macOS.
-        window_background: if crate::style::is_glass() {
+        window_background: if frosted {
             WindowBackgroundAppearance::Blurred
         } else {
             WindowBackgroundAppearance::Transparent

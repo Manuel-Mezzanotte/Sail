@@ -8,6 +8,7 @@
 //! back through a channel this view reads.
 
 mod arc;
+mod compact;
 mod folders;
 mod interface;
 mod start;
@@ -98,7 +99,11 @@ actions!(
         ReaderMode,
         TranslatePage,
         EditBoost,
-        AddToDock
+        AddToDock,
+        ToggleCompactSidebar,
+        ShowDownloads,
+        ShowSections,
+        ShowAdblock
     ]
 );
 
@@ -588,6 +593,19 @@ pub struct Browser {
     pub extension_buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Where the address field was drawn, for what opens from it.
     pub address_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the sections button and the adblock's shield were drawn, for
+    /// the panels that open from them.
+    pub sections_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub shield_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The panel open over the window: the sections, the adblock; and
+    /// which one closed last, when, so the click that closed it by leaving
+    /// it does not open it again.
+    pub popover: Option<Overlay>,
+    popover_closed: Option<(crate::popover::PopoverKind, Instant)>,
+    popover_kind: Option<crate::popover::PopoverKind>,
+    /// The sidebar's width, on a spring between the full one and the
+    /// compact one.
+    pub width_motion: crate::motion::Motion,
     /// The window's title as last set, and the address last handed to
     /// Handoff.
     window_title: String,
@@ -730,6 +748,15 @@ impl Browser {
             sidebar_motion: crate::motion::Motion::at(if cx.global::<Settings>().sidebar_hidden { 1. } else { 0. }),
             extension_buttons: Rc::default(),
             address_bounds: Rc::default(),
+            sections_bounds: Rc::default(),
+            shield_bounds: Rc::default(),
+            popover: None,
+            popover_closed: None,
+            popover_kind: None,
+            width_motion: crate::motion::Motion::at({
+                let settings = cx.global::<Settings>();
+                if settings.sidebar_compact { compact::COMPACT_WIDTH } else { settings.sidebar_width() }
+            }),
             window_title: String::new(),
             handoff: None,
             previews: HashMap::new(),
@@ -1594,6 +1621,7 @@ impl Browser {
         if hide
             && cx.global::<Settings>().pip_in_sidebar
             && !cx.global::<Settings>().sidebar_hidden
+            && !cx.global::<Settings>().sidebar_compact
             && self.docked.is_none()
             && self.auto_pip.entered().is_none()
             && media.watching
@@ -1729,6 +1757,10 @@ impl Browser {
         let web = tab.web.clone();
         let blocks = cx.global::<SiteStore>().0.blocks_ads(&site);
         sites::update(cx, |sites| sites.set_blocks_ads(&site, !blocks));
+        if let Some(tab) = self.tab_mut(id) {
+            tab.blocked = 0;
+            tab.blocked_hosts.clear();
+        }
         self.apply_rules(cx);
         if let Some(web) = web {
             web.reload();
@@ -2459,7 +2491,11 @@ impl Browser {
 
     /// The sidebar's width when it is out, hidden or not.
     pub fn sidebar_width(&self, cx: &App) -> f32 {
-        self.resizing.unwrap_or_else(|| cx.global::<Settings>().sidebar_width())
+        let settings = cx.global::<Settings>();
+        if settings.sidebar_compact {
+            return compact::COMPACT_WIDTH;
+        }
+        self.resizing.unwrap_or_else(|| settings.sidebar_width())
     }
 
     // MARK: The site's settings
@@ -2575,6 +2611,141 @@ impl Browser {
         }
         crate::settings::update(cx, |settings| settings.sidebar_hidden = hiding);
         cx.notify();
+    }
+
+    /// ⇧⌘S: the sidebar with only icons, or whole again.
+    pub(super) fn on_toggle_compact_sidebar(&mut self, _: &ToggleCompactSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        let compact = !cx.global::<Settings>().sidebar_compact;
+        // A video docked in the sidebar would not fit.
+        if compact && self.docked.is_some() {
+            self.pop_out_docked(window, cx);
+        }
+        if compact {
+            self.downloads_open = false;
+        }
+        crate::settings::update(cx, |settings| {
+            settings.sidebar_compact = compact;
+            settings.sidebar_hidden = false;
+        });
+        cx.notify();
+    }
+
+    /// ⇧⌘J: the downloads in the sidebar, whole for them.
+    pub(super) fn on_show_downloads(&mut self, _: &ShowDownloads, _: &mut Window, cx: &mut Context<Self>) {
+        let settings = cx.global::<Settings>();
+        if settings.sidebar_compact || settings.sidebar_hidden {
+            crate::settings::update(cx, |settings| {
+                settings.sidebar_compact = false;
+                settings.sidebar_hidden = false;
+            });
+            self.downloads_open = true;
+        } else {
+            self.downloads_open = !self.downloads_open;
+        }
+        cx.notify();
+    }
+
+    // MARK: Panels
+
+    /// The sections: history, downloads, themes, settings. From the button
+    /// at the bottom of the sidebar.
+    pub(super) fn on_show_sections(&mut self, _: &ShowSections, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::popover::{PopoverKind, SECTIONS_WIDTH, sections_height};
+        self.open_popover(PopoverKind::Sections, SECTIONS_WIDTH, sections_height(), 0, window, cx);
+    }
+
+    /// What the adblock stopped on the page in view, and from where.
+    pub(super) fn on_show_adblock(&mut self, _: &ShowAdblock, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::popover::{ADBLOCK_WIDTH, MOST_HOSTS, PopoverKind, adblock_height};
+        let hosts = self.adblock_summary(cx).hosts.len().min(MOST_HOSTS);
+        self.open_popover(PopoverKind::Adblock, ADBLOCK_WIDTH, adblock_height(hosts), hosts, window, cx);
+    }
+
+    fn open_popover(
+        &mut self,
+        kind: crate::popover::PopoverKind,
+        width: f32,
+        height: f32,
+        room: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::popover::{MARGIN, Popover, PopoverKind};
+        if let Some(open) = self.popover.take() {
+            open.close(cx);
+        }
+        if self
+            .popover_closed
+            .is_some_and(|(closed, at)| closed == kind && at.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        let settings = cx.global::<Settings>();
+        let beside = settings.sidebar_compact && !settings.sidebar_hidden;
+        let viewport = window.viewport_size();
+        let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
+        // From the shield in the address field: under it, its right edge
+        // on the shield's. From the sections button, or anything in the
+        // compact sidebar: beside it, or above it.
+        let shield = self.shield_bounds.get().filter(|_| kind == PopoverKind::Adblock && !beside);
+        let anchor = shield.or_else(|| self.sections_bounds.get());
+        let (x, y) = match (anchor, shield.is_some()) {
+            (Some(area), true) => (f32::from(area.right()) - width + 6., f32::from(area.bottom()) + 6.),
+            (Some(area), false) if beside => (f32::from(area.right()) + 10., f32::from(area.bottom()) - height),
+            (Some(area), false) => (f32::from(area.left()) - 4., f32::from(area.top()) - height - 8.),
+            (None, _) => (self.sidebar_width_now(cx) + 16., 16.),
+        };
+        let x = x.clamp(8., (vw - width - 8.).max(8.));
+        let y = y.clamp(8., (vh - height - 8.).max(8.));
+        let rect = Bounds {
+            origin: point(px(x - MARGIN), px(y - MARGIN)),
+            size: gpui::size(px(width + 2. * MARGIN), px(height + 2. * MARGIN)),
+        };
+        let browser = cx.entity().downgrade();
+        let parent = self.window;
+        let summary = self.adblock_summary(cx);
+        self.popover_kind = Some(kind);
+        self.popover = overlay::open_over(window, self.host, rect, true, false, cx, move |window, cx| {
+            cx.new(|cx| Popover::new(browser, parent, kind, room, summary, window, cx))
+        });
+        cx.notify();
+    }
+
+    /// Whether this panel is open.
+    pub fn popover_is(&self, kind: crate::popover::PopoverKind) -> bool {
+        self.popover.is_some() && self.popover_kind == Some(kind)
+    }
+
+    /// A panel closed.
+    pub fn popover_closed(&mut self, kind: crate::popover::PopoverKind, cx: &mut Context<Self>) {
+        self.popover = None;
+        self.popover_closed = Some((kind, Instant::now()));
+        cx.notify();
+    }
+
+    /// A row of a panel: its action, where this window has its keys.
+    pub fn run_menu_action(&mut self, action: Box<dyn gpui::Action>, window: &mut Window, cx: &mut Context<Self>) {
+        // A row may open another panel: this one is gone already.
+        self.popover_closed = None;
+        window.focus(&self.focus, cx);
+        window.dispatch_action(action, cx);
+    }
+
+    /// What the adblock did on the page in view.
+    pub fn adblock_summary(&self, cx: &App) -> crate::popover::AdblockSummary {
+        let tab = self.active_tab().filter(|tab| tab.opened());
+        let site = tab.and_then(|tab| site_of(&tab.url));
+        let mut hosts: Vec<(String, u32)> = tab
+            .map(|tab| tab.blocked_hosts.iter().map(|(host, count)| (host.clone(), *count)).collect())
+            .unwrap_or_default();
+        hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        crate::popover::AdblockSummary {
+            on: tab.is_some_and(|tab| blocks_ads(cx, &tab.url)),
+            enabled: cx.global::<Settings>().adblock,
+            blocked: tab.map(|tab| tab.blocked).unwrap_or_default(),
+            hosts,
+            site,
+        }
     }
 
     /// ⌘Y: the command bar with the pages visited.
@@ -3071,7 +3242,7 @@ impl Focusable for Browser {
 
 /// Whether the page at `url` gets the blocking rules: adblock is on, and
 /// not turned off for its site.
-fn blocks_ads(cx: &App, url: &str) -> bool {
+pub(super) fn blocks_ads(cx: &App, url: &str) -> bool {
     cx.global::<Settings>().adblock
         && site_of(url).is_none_or(|site| cx.global::<SiteStore>().0.blocks_ads(&site))
 }

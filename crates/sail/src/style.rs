@@ -48,6 +48,8 @@ pub const TOP_ROW: f32 = 44.;
 thread_local! {
     /// The light theme is on.
     static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The sky theme is on: the dark one, tinted light blue.
+    static SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The window is glass (see `Settings::glass`).
     static GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
@@ -64,7 +66,13 @@ pub fn is_glass() -> bool {
 /// top and the bottom of the window: enough to keep the text readable,
 /// little enough to see the light through.
 pub fn glass_cover() -> (f32, f32) {
-    if is_light() { (0.55, 0.68) } else { (0.62, 0.80) }
+    if is_light() {
+        (0.55, 0.68)
+    } else if is_sky() {
+        (0.58, 0.74)
+    } else {
+        (0.62, 0.80)
+    }
 }
 
 /// How the window's background is drawn: glass, or the plain color.
@@ -85,6 +93,15 @@ pub fn is_light() -> bool {
     LIGHT.with(std::cell::Cell::get)
 }
 
+/// Switches the sky theme on or off; it only changes the dark theme.
+pub fn set_sky(sky: bool) {
+    SKY.with(|cell| cell.set(sky));
+}
+
+pub fn is_sky() -> bool {
+    !is_light() && SKY.with(std::cell::Cell::get)
+}
+
 pub fn color(hex: u32) -> Rgba {
     if is_light() {
         // The light theme's own shades for the window's surfaces.
@@ -95,6 +112,17 @@ pub fn color(hex: u32) -> Rgba {
             other => other,
         };
         return rgb(light);
+    }
+    if is_sky() {
+        // The sky's blues, the day's on top and the evening's below.
+        let sky = match hex {
+            DESK_TOP => 0x2C64A6,
+            DESK_BOTTOM => 0x173F73,
+            PANEL => 0x0F2A4D,
+            POPOVER => 0x1D4373,
+            other => other,
+        };
+        return rgb(sky);
     }
     rgb(hex)
 }

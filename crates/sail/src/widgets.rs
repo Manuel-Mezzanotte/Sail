@@ -105,6 +105,19 @@ pub(crate) fn pretty_url(url: &str) -> String {
     short.to_string()
 }
 
+/// `12.345`, as Italians write it.
+pub(crate) fn thousands(count: u64) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::pretty_url;

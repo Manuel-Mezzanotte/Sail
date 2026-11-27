@@ -39,12 +39,14 @@ L'ordine l'ha scelto l'autore; l'intelligenza artificiale (assistente nella barr
 
 Fatta così: tre cieli dipinti da Sail stessa, il conteggio salvato giorno per giorno, la memoria letta nel momento in cui una scheda si addormenta. Costo: circa 2 MB. I dettagli sono in `HANDOFF.md`, «La nuova scheda col cielo».
 
-## Fase 3 — Viste e temi
+## Fase 3 — Viste e temi *(fatta il 27 novembre)*
 
 1. La barra laterale ridotta a sole icone (⌘⇧S o dal menu), con i preferiti in basso come icone tonde.
 2. I temi: Mezzanotte, Chiaro, Cielo (il vetro con una tinta azzurra).
 3. Il menu con tutte le sezioni e le loro scorciatoie, aperto da un pulsante nella barra laterale.
 4. Il pannello dell'adblock con il conteggio e i domini bloccati.
+
+Fatta così: la barra compatta con ⇧⌘S (i preferiti tondi in basso), il tema Cielo accanto a Mezzanotte e Chiaro, le sezioni dal pulsante a griglia in fondo alla barra laterale (con i temi da scegliere), lo scudo nel campo dell'indirizzo che apre il pannello dell'adblock. Dettagli in `HANDOFF.md`, «Viste, temi e pannelli».
 
 ## Fase 4 — I pannelli della giornata
 

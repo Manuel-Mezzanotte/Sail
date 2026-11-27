@@ -46,6 +46,9 @@ pub struct Settings {
     pub sidebar_width: f32,
     /// The sidebar is hidden (⌘S): a slim bar on top takes its place.
     pub sidebar_hidden: bool,
+    /// The sidebar shows only icons: the tabs' and the favorites'.
+    #[serde(default)]
+    pub sidebar_compact: bool,
     /// Links lose `utm_*`, `fbclid`, `gclid` and the like before loading.
     pub strip_tracking: bool,
     /// Plain http addresses are tried with https first.
@@ -66,7 +69,8 @@ pub struct Settings {
     pub save_passwords: bool,
     /// Sites where Sail never offers to keep a password.
     pub never_save_passwords: Vec<String>,
-    /// `dark`, `light`, or `system` to follow macOS.
+    /// `dark` (Mezzanotte), `sky` (Cielo), `light`, or `system` to follow
+    /// macOS between the dark and the light one.
     pub theme: String,
     /// The window is glass: the desktop shows through the sidebar,
     /// blurred by macOS, and the command bar frosts the page under it.
@@ -85,6 +89,7 @@ impl Default for Settings {
             memory_log: true,
             sidebar_width: crate::style::SIDEBAR_WIDTH,
             sidebar_hidden: false,
+            sidebar_compact: false,
             strip_tracking: true,
             upgrade_https: true,
             ask_download_location: false,
@@ -147,6 +152,7 @@ fn apply(settings: &Settings) {
         _ => false,
     };
     crate::style::set_light(light);
+    crate::style::set_sky(settings.theme == "sky");
     crate::style::set_glass(settings.glass);
     sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
     sail_webkit::set_ask_where(settings.ask_download_location);

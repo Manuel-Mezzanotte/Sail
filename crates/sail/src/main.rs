@@ -18,6 +18,7 @@ mod menus;
 mod motion;
 mod overlay;
 mod palette;
+mod popover;
 mod passwords;
 mod paths;
 mod peek;

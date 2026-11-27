@@ -11,7 +11,7 @@ use super::{Browser, NewTab};
 use crate::downloads::Downloads;
 use crate::services::{Favicons, HistoryStore};
 use crate::sky::Sky;
-use crate::widgets::{big_site_icon, pretty_url, sized_icon};
+use crate::widgets::{big_site_icon, pretty_url, sized_icon, thousands};
 use crate::{clock, motion, stats};
 
 /// White, for the words over the sky.
@@ -213,22 +213,9 @@ impl Browser {
     }
 }
 
-/// `12.345`, as Italians write it.
-fn thousands(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::thousands;
+    use crate::widgets::thousands;
 
     #[test]
     fn groups_thousands_with_dots() {
