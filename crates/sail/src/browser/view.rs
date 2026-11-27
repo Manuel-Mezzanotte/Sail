@@ -469,6 +469,20 @@ impl Browser {
     }
 
     /// Back, forward and reload, for the page shown.
+    /// The last picture of the tab in view while it wakes up.
+    fn waking_picture(&self) -> Option<AnyElement> {
+        let id = self.waking.filter(|id| self.active == Some(*id))?;
+        let png = self.preview_of(id)?;
+        Some(
+            img(Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())))
+                .absolute()
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover)
+                .opacity(0.85)
+                .into_any_element(),
+        )
+    }
+
     fn render_page_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let tab = self.active_tab();
         let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
@@ -1422,6 +1436,9 @@ impl Browser {
                                     )
                                     .children(self.render_top_sites(cx))
                             })
+                            // A sleeping tab coming back: its last picture,
+                            // until the page is drawn again.
+                            .children(self.waking_picture())
                             .child(
                                 canvas(
                                     move |bounds, _, _| {

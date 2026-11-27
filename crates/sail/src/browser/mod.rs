@@ -35,7 +35,8 @@ use gpui_component::native_menu::NativeMenu;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::sites::{Permission, site_of, step_zoom};
-use sail_core::{AutoPip, MediaState, TabId, may_sleep_after, new_tab_id};
+use sail_core::sleep::{AwakeTab, Where, tabs_to_sleep};
+use sail_core::{AutoPip, MediaState, TabId, new_tab_id};
 use sail_webkit::overlays::StatusBubble;
 use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
 use serde::Deserialize;
@@ -294,6 +295,10 @@ pub struct RevealDownload(pub u64);
 #[action(namespace = sail, no_json)]
 pub struct ForgetDownload(pub u64);
 
+/// A woken page shows this long after it finished loading, time to draw.
+const WAKE_PICTURE_SETTLE: Duration = Duration::from_millis(250);
+/// And at the latest this long after waking, whatever happens.
+const WAKE_PICTURE_AT_MOST: Duration = Duration::from_secs(4);
 /// How long the video's move to picture-in-picture is given before its
 /// page is hidden: hiding it at once would cut WebKit's animation short.
 const PIP_SETTLE: Duration = Duration::from_millis(700);
@@ -576,6 +581,9 @@ pub struct Browser {
     handoff: Option<String>,
     /// Pictures of the tabs' pages as last left, for their previews.
     previews: HashMap<TabId, Rc<Vec<u8>>>,
+    /// A sleeping tab coming back: its last picture shows in the panel
+    /// until WebKit has drawn the page again.
+    pub waking: Option<TabId>,
     preview: Option<sail_webkit::overlays::TabPreview>,
     previewed: Option<TabId>,
     preview_task: Option<Task<()>>,
@@ -710,6 +718,7 @@ impl Browser {
             window_title: String::new(),
             handoff: None,
             previews: HashMap::new(),
+            waking: None,
             preview: None,
             previewed: None,
             preview_task: None,
@@ -782,6 +791,18 @@ impl Browser {
                 cx.notify();
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
+            // Every tab but the one in view sleeps now.
+            "sleep-others" => {
+                let others: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.web.is_some() && self.active != Some(tab.id))
+                    .map(|tab| tab.id)
+                    .collect();
+                for id in others {
+                    self.sleep(id);
+                }
+            }
             // The command bar, to watch its window come and go.
             "palette" => self.open_palette(PaletteMode::NewTab, window, cx),
             "close-palette" => {
@@ -1096,6 +1117,7 @@ impl Browser {
         }
         let profile = self.profile_for(tab, cx);
         let blocking = blocks_ads(cx, &tab.url);
+        let picture = tab.opened() && self.previews.contains_key(&id);
         let rules = if blocking { adblock_lists(cx) } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
@@ -1124,6 +1146,27 @@ impl Browser {
             tab.loading = true;
         }
         tab.web = Some(web);
+        if picture {
+            self.waking = Some(id);
+            // Whatever WebKit says, the page shows after a few seconds.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(WAKE_PICTURE_AT_MOST).await;
+                let _ = this.update(cx, |browser, cx| browser.reveal_woken(id, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// The woken page is drawn: it takes the place of its picture.
+    fn reveal_woken(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if self.waking != Some(id) {
+            return;
+        }
+        self.waking = None;
+        if self.active == Some(id) {
+            self.show_active();
+        }
+        cx.notify();
     }
 
     /// Where a tab's cookies and logins live: the private window's own
@@ -1161,27 +1204,47 @@ impl Browser {
         tab.media = MediaState::default();
     }
 
+    /// This window's tabs, for the memory log.
+    pub fn memory_tabs(&self) -> Vec<crate::memory_log::TabSample> {
+        self.tabs
+            .iter()
+            .map(|tab| crate::memory_log::TabSample {
+                site: url::Url::parse(&tab.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(|host| host.trim_start_matches("www.").to_string()))
+                    .unwrap_or_default(),
+                awake: tab.web.is_some(),
+                shown: self.active == Some(tab.id) || self.split == Some(tab.id) || self.docked == Some(tab.id),
+                favorite: tab.place == Place::Favorite,
+                playing: tab.media.audible,
+                pid: tab.web.as_ref().and_then(|web| web.process_id()),
+            })
+            .collect()
+    }
+
     fn put_idle_tabs_to_sleep(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let mut rule = cx.global::<Settings>().sleep_rule();
         // Memory running short shortens the wait, whatever was chosen.
-        let after = sail_core::sleep_wait(
-            cx.global::<Settings>().sleep_after(),
-            sail_webkit::system::memory_pressure(),
-        );
-        let sleepy: Vec<TabId> = self
+        rule.after = sail_core::sleep_wait(rule.after, sail_webkit::system::memory_pressure());
+        let space = self.current_space().id;
+        let awake: Vec<AwakeTab> = self
             .tabs
             .iter()
-            .filter(|tab| {
-                tab.web.is_some()
-                    && may_sleep_after(
-                        now.duration_since(tab.last_active),
-                        self.active == Some(tab.id),
-                        tab.media,
-                        after,
-                    )
+            .filter(|tab| tab.web.is_some())
+            .map(|tab| AwakeTab {
+                id: tab.id,
+                idle: now.duration_since(tab.last_active),
+                shown: self.active == Some(tab.id) || self.split == Some(tab.id) || self.docked == Some(tab.id),
+                media: tab.media,
+                place: match tab.place {
+                    Place::Favorite => Where::Favorite,
+                    Place::Space(id) if id == space => Where::ThisSpace,
+                    Place::Space(_) => Where::OtherSpace,
+                },
             })
-            .map(|tab| tab.id)
             .collect();
+        let sleepy = tabs_to_sleep(&awake, rule);
         if sleepy.is_empty() {
             return;
         }
@@ -1286,6 +1349,10 @@ impl Browser {
     /// Selects a tab, or none. The tab left behind may send its video to
     /// picture-in-picture.
     pub fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        // Leaving a tab still waking: its picture has no more use.
+        if self.waking.is_some() && self.waking != id {
+            self.waking = None;
+        }
         if let Some(split) = self.split
             && id != self.active
         {
@@ -1452,7 +1519,8 @@ impl Browser {
         if let Some(bounds) = bounds {
             place(&web, bounds);
         }
-        web.set_visible(tab.opened());
+        // A woken page stays hidden behind its picture until drawn.
+        web.set_visible(tab.opened() && self.waking != Some(id));
         if self.auto_pip.on_return(id) {
             web.set_picture_in_picture(false);
         }
@@ -1779,6 +1847,21 @@ impl Browser {
         }
         match event {
             WebEvent::Changed(id) => {
+                // The woken page finished loading: a moment for WebKit to
+                // draw it, then it replaces the picture. (Committed is too
+                // early: the page is still blank then.)
+                if self.waking == Some(id)
+                    && self
+                        .tab(id)
+                        .and_then(|tab| tab.web.as_ref())
+                        .is_some_and(|web| web.has_page() && !web.is_loading())
+                {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(WAKE_PICTURE_SETTLE).await;
+                        let _ = this.update(cx, |browser, cx| browser.reveal_woken(id, cx));
+                    })
+                    .detach();
+                }
                 let Some(tab) = self.tab_mut(id) else { return };
                 let title_before = tab.title.clone();
                 tab.refresh();

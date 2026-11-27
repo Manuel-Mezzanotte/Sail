@@ -16,6 +16,8 @@ pub const SIDEBAR_MAX: f32 = 420.;
 /// The waits before an idle tab sleeps the settings offer, in minutes;
 /// `None` is never.
 pub const SLEEP_CHOICES: &[Option<u32>] = &[Some(5), Some(15), Some(30), Some(60), None];
+/// The choices for the most tabs awake at once; `None`, no limit.
+pub const AWAKE_CHOICES: &[Option<u32>] = &[Some(2), Some(4), Some(6), Some(10), None];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +36,12 @@ pub struct Settings {
     pub adblock: bool,
     /// Minutes before an idle tab sleeps; `None` never.
     pub sleep_after_minutes: Option<u32>,
+    /// The most tabs awake at once in a window; beyond them the least
+    /// recently used sleep. `None`, no limit.
+    pub max_awake_tabs: Option<u32>,
+    /// Every 15 minutes Sail writes down how much memory it uses, in
+    /// `memory/` inside the data folder.
+    pub memory_log: bool,
     /// The sidebar's width in points, dragged from its edge.
     pub sidebar_width: f32,
     /// The sidebar is hidden (⌘S): a slim bar on top takes its place.
@@ -70,6 +78,8 @@ impl Default for Settings {
             search_engine: "google".into(),
             adblock: true,
             sleep_after_minutes: Some(15),
+            max_awake_tabs: Some(sail_core::sleep::MAX_AWAKE as u32),
+            memory_log: true,
             sidebar_width: crate::style::SIDEBAR_WIDTH,
             sidebar_hidden: false,
             strip_tracking: true,
@@ -94,6 +104,14 @@ impl Settings {
     /// The sidebar's width, kept within what its contents need.
     pub fn sidebar_width(&self) -> f32 {
         self.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+    }
+
+    /// How eagerly tabs sleep, before memory pressure is counted.
+    pub fn sleep_rule(&self) -> sail_core::sleep::SleepRule {
+        sail_core::sleep::SleepRule {
+            after: self.sleep_after(),
+            max_awake: self.max_awake_tabs.map(|max| max.max(1) as usize),
+        }
     }
 
     pub fn sleep_after(&self) -> Option<Duration> {

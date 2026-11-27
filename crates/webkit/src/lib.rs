@@ -15,6 +15,8 @@ mod mac;
 #[cfg(target_os = "macos")]
 pub mod overlays;
 #[cfg(target_os = "macos")]
+pub mod processes;
+#[cfg(target_os = "macos")]
 mod rules;
 mod scripts;
 #[cfg(target_os = "macos")]

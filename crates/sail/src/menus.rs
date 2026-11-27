@@ -15,7 +15,7 @@ use crate::browser::{
     TogglePictureInPicture, ToggleSidebar, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
-actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About]);
+actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About, ShowMemoryLog, LogMemoryNow]);
 
 pub fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -28,6 +28,8 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &OpenSettings, cx| crate::settings_window::open(cx));
     cx.on_action(|_: &About, _| sail_webkit::system::show_about_panel());
+    cx.on_action(|_: &ShowMemoryLog, _| crate::memory_log::show());
+    cx.on_action(|_: &LogMemoryNow, cx| crate::memory_log::sample_now(cx));
     cx.on_action(|_: &Minimize, cx| {
         if let Some(window) = cx.active_window() {
             let _ = window.update(cx, |_, window, _| window.minimize_window());
@@ -183,6 +185,9 @@ fn set_menus(cx: &mut App) {
         Menu::new("Sviluppo").items([
             MenuItem::action("Ispettore web", ShowInspector),
             MenuItem::action("Mostra sorgente della pagina", ViewSource),
+            MenuItem::separator(),
+            MenuItem::action("Mostra registro della memoria", ShowMemoryLog),
+            MenuItem::action("Registra la memoria adesso", LogMemoryNow),
         ]),
         Menu::new("Finestra").items([
             MenuItem::action("Contrai", Minimize),

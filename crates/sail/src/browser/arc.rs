@@ -41,6 +41,11 @@ impl Browser {
         .detach();
     }
 
+    /// The picture of a tab's page as last left.
+    pub fn preview_of(&self, id: TabId) -> Option<Rc<Vec<u8>>> {
+        self.previews.get(&id).cloned()
+    }
+
     /// The pointer came onto a tab, or left it: its preview shows after a
     /// moment beside the sidebar, and goes as the pointer leaves.
     pub fn hover_tab(&mut self, id: TabId, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {

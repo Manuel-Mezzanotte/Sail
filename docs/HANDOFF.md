@@ -343,7 +343,16 @@ La sessione (`core/src/session.rs`) sta in `session.json`. Contiene i preferiti 
 
 ### Le schede addormentate
 
-Ogni 30 secondi Sail cerca le schede che possono dormire (`may_sleep` in `core/src/lib.rs`): non quella in vista, nulla che suona né in PiP, ferme da **15 minuti** (`SLEEP_AFTER`). Addormentare una scheda vuol dire salvare il suo `interactionState` e **chiudere la sua `WKWebView`**, liberando il processo della pagina. Quando la si sceglie, Sail crea una vista nuova e le ridà lo stato salvato: WebKit ricarica la pagina dov'era. Nella barra laterale le schede addormentate hanno il testo più chiaro, i preferiti addormentati sono più trasparenti.
+Una pagina è il costo più grosso di Sail (da 40 a 700 MB, misurato il 27 novembre), quindi le schede dormono presto. Ogni 30 secondi la regola di `core/src/sleep.rs` (`tabs_to_sleep`, con i test) sceglie fra le schede sveglie:
+- una scheda ferma da **15 minuti** (`sleep_after_minutes`, scelta nelle impostazioni), meno se macOS segnala memoria scarsa (`sleep_wait`);
+- un **preferito** lasciato da **5 minuti** e una scheda di **un altro spazio** da **2**, se l'attesa scelta è più lunga;
+- un **tetto di schede sveglie** per finestra (`max_awake_tabs`, di serie **4**): oltre, dormono quelle usate meno di recente, purché lasciate da almeno 30 secondi, così andare avanti e indietro fra poche schede non le ricarica.
+
+Non dormono mai la scheda in vista, quella accanto nella vista divisa, il video agganciato, e tutto ciò che suona o è in PiP; contano comunque nel tetto. Con «Mai» non dorme nessuna scheda. Le scelte sono nelle impostazioni, sezione Schede.
+
+Addormentare una scheda vuol dire salvare il suo `interactionState` e **chiudere la sua `WKWebView`**, liberando il processo della pagina. Quando la si sceglie, Sail crea una vista nuova e le ridà lo stato salvato: WebKit ricarica la pagina dov'era. Nella barra laterale le schede addormentate hanno il testo più chiaro, i preferiti addormentati sono più trasparenti.
+
+**L'anteprima al risveglio:** quando si lascia una scheda Sail ne tiene una foto piccola (`keep_preview`, la stessa delle anteprime al passaggio del mouse). Una scheda che si risveglia resta nascosta (`waking`) e al suo posto si vede quella foto, appena attenuata, finché la pagina **ha finito di caricare**, più 250 ms per disegnarla, e comunque non oltre 4 secondi. La conferma della pagina da parte di WebKit (`didCommit`) arriva troppo presto: la pagina è ancora bianca.
 
 ### La cronologia e i suggerimenti
 
@@ -439,7 +448,17 @@ Sail non è un processo solo: ogni pagina gira in un processo `com.apple.WebKit.
 Cosa si è visto il 27 novembre:
 - la parte grossa sono le pagine, ed è memoria dei siti («WebKit Malloc»): Gmail e YouTube stanno sui 450–700 MB l'uno, come in WebKit nudo;
 - il processo di Sail sta fra 150 e 260 MB con una finestra: circa 100 MB di grafica di GPUI vanno e vengono da un avvio all'altro, senza un motivo trovato. La barra dei comandi non perde memoria: dopo 20 aperture resta viva una sola superficie Metal;
-- la Sail dell'autore, accesa da due giorni e mezzo, era a 442 MB, con altri 490 MB di superfici grafiche (IOSurface) nella memoria compressa. In prove di pochi minuti non si riproduce: va osservata nel tempo.
+- la Sail dell'autore, accesa da due giorni e mezzo, era a 442 MB. Aveva anche 490 MB di superfici grafiche, ma nella colonna **«Reclaimable»** di `footprint` (le colonne sono Dirty, Clean, Reclaimable): memoria che macOS può riprendersi quando vuole, che Monitoraggio Attività non conta. Non è una perdita. La crescita da 150–260 a 442 MB invece va osservata nel tempo, con il registro della memoria.
+
+### Il registro della memoria
+
+`memory_log.rs`: ogni **15 minuti** (il primo dopo un minuto) Sail scrive quanta memoria usa, in `memory/` dentro la cartella dei dati:
+- `memory-log.csv`: una riga per campione, da aprire in Numbers. Contiene ora, minuti di accensione, totale, Sail, pagine, GPU, rete; la memoria di Sail per tipo (grafica, IOSurface e IOSurface recuperabile, malloc, malloc di WebKit); finestre, schede sveglie e addormentate, pressione sulla memoria e la pagina più pesante;
+- `memory-AAAA-MM-GG.jsonl`: lo stesso, con ogni processo e ogni scheda (sito senza indirizzo completo, sveglia o no, MB del suo processo). Un file al giorno.
+
+I processi vengono da `webkit/src/processes.rs` (`app_processes`, come `scripts/memory.swift`); la memoria di ogni scheda dal processo della sua pagina, che WebKit dice con il metodo privato `_webProcessIdentifier`, usato solo dove esiste. La divisione per tipo viene da `/usr/bin/footprint` (circa un secondo, in sottofondo). Si spegne nelle impostazioni («Registro della memoria»). Nel menu Sviluppo ci sono «Mostra registro della memoria» e «Registra la memoria adesso». Per le prove `SAIL_MEMORY_LOG_SECONDS` cambia l'intervallo. I comandi di prova `sleep-others` (addormenta tutte le schede tranne quella in vista) e `palette`/`close-palette` sono in `debug_command`.
+
+Misurato il 27 novembre con 6 schede leggere e il tetto di 4: dopo un minuto le sveglie sono scese a 4 e il totale da 706 a 292 MB.
 
 ---
 
@@ -577,7 +596,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 - **Pubblicità «furbe» fuori da YouTube:** i content blocker non eseguono scriptlet, e uno script c'è solo per YouTube.
 - **Video in un iframe nella barra laterale:** il PiP di sistema lo prende, l'aggancio nella barra laterale no.
-- **Memoria che cresce nei giorni:** la Sail dell'autore dopo due giorni e mezzo aveva 442 MB nel suo processo e 490 MB di superfici grafiche compresse; la causa non è ancora trovata (vedi «Misurare la memoria»).
+- **Memoria che cresce nei giorni:** la Sail dell'autore dopo due giorni e mezzo aveva 442 MB nel suo processo, contro i 150–260 di una appena aperta; la causa non è ancora trovata. Il registro della memoria (dal 27 novembre) serve a trovarla: va letto dopo un giorno d'uso.
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
 - **I permessi di macOS si richiedono a ogni installazione:** Sail è firmata in locale («ad hoc»), e macOS lega fotocamera, microfono e posizione a quella firma, che cambia a ogni compilazione. Per non sentirsi richiedere dopo ogni `install.sh` serve una firma stabile: un certificato proprio o l'account sviluppatore.
 - **Finestre coperte:** macOS non fa disegnare una finestra coperta dalle altre. In una prova sullo sfondo GPUI non ridisegna (i pulsanti nuovi non compaiono) e la pagina resta vuota nella foto: non è un difetto di Sail.

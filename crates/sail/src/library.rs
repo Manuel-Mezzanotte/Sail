@@ -190,6 +190,11 @@ pub fn front_browser(cx: &App) -> Option<Entity<Browser>> {
         .or_else(|| browsers.last().cloned())
 }
 
+/// The browsers of every open window.
+pub fn browsers(cx: &App) -> Vec<Entity<Browser>> {
+    cx.global::<Library>().alive(cx)
+}
+
 /// How many browser windows are open.
 pub fn window_count(cx: &App) -> usize {
     cx.global::<Library>().alive(cx).len()

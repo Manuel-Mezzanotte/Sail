@@ -17,7 +17,7 @@ use sail_core::sites::zoom_label;
 use crate::extensions::{self, Extensions};
 use crate::overlay::ns_view;
 use crate::services::HistoryStore;
-use crate::settings::{self, SLEEP_CHOICES, Settings};
+use crate::settings::{self, AWAKE_CHOICES, SLEEP_CHOICES, Settings};
 use crate::sites::{self, SiteStore};
 use crate::widgets::icon;
 use crate::{paths, style};
@@ -260,6 +260,21 @@ impl SettingsView {
                 }),
             )
         });
+        let awake = AWAKE_CHOICES.iter().enumerate().map(|(index, max)| {
+            let max = *max;
+            let label = match max {
+                Some(max) => max.to_string(),
+                None => "Senza limite".to_string(),
+            };
+            chip(
+                SharedString::from(format!("awake-{index}")),
+                label,
+                settings.max_awake_tabs == max,
+                cx.listener(move |_, _, _, cx| {
+                    settings::update(cx, |settings| settings.max_awake_tabs = max);
+                }),
+            )
+        });
         let archive = ARCHIVE_CHOICES.iter().enumerate().map(|(index, hours)| {
             let hours = *hours;
             let label = match hours {
@@ -356,6 +371,25 @@ impl SettingsView {
                         "Addormenta le schede ferme dopo",
                         Some("Una scheda che dorme libera la memoria e torna dov'era quando la riapri."),
                         div().flex().flex_wrap().gap(px(6.)).children(waits).into_any_element(),
+                        true,
+                    ),
+                    row(
+                        "Schede sveglie al massimo",
+                        Some("Oltre queste, quelle usate meno di recente dormono subito. I preferiti dormono dopo 5 minuti, le schede degli altri spazi dopo 2."),
+                        div().flex().flex_wrap().gap(px(6.)).children(awake).into_any_element(),
+                        true,
+                    ),
+                    row(
+                        "Registro della memoria",
+                        Some("Ogni 15 minuti Sail scrive quanta memoria usa, nella cartella memory dei suoi dati."),
+                        toggle(
+                            "memory-log",
+                            settings.memory_log,
+                            cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.memory_log = !settings.memory_log);
+                            }),
+                        )
+                        .into_any_element(),
                         true,
                     ),
                     row(

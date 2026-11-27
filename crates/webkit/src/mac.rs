@@ -1239,6 +1239,18 @@ impl WebView {
         (!title.trim().is_empty()).then_some(title)
     }
 
+    /// The process that runs this page (`com.apple.WebKit.WebContent`),
+    /// from WebKit's private `_webProcessIdentifier`, where it exists; 0
+    /// while there is none.
+    pub fn process_id(&self) -> Option<i32> {
+        let available: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(_webProcessIdentifier)] };
+        if !available {
+            return None;
+        }
+        let pid: i32 = unsafe { msg_send![&*self.view, _webProcessIdentifier] };
+        (pid > 0).then_some(pid)
+    }
+
     /// Whether the view ever showed a page: a tab opened only to download
     /// a file never does.
     pub fn has_page(&self) -> bool {

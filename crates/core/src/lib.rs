@@ -16,6 +16,7 @@ pub mod rects;
 mod pip;
 pub mod session;
 pub mod sites;
+pub mod sleep;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;

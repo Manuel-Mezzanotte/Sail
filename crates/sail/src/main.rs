@@ -12,6 +12,7 @@ mod extensions;
 mod find;
 mod import;
 mod library;
+mod memory_log;
 mod menus;
 mod motion;
 mod overlay;
@@ -68,6 +69,7 @@ fn main() {
         archive::init(cx);
         downloads::init(cx);
         library::init(cx);
+        memory_log::init(cx);
         library::open_session(addresses, cx);
         debug::init(cx);
         cx.spawn(async move |cx| {
