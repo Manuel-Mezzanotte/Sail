@@ -328,12 +328,28 @@ impl SettingsView {
         vec![
             group(
                 "Aspetto",
-                vec![row(
-                    "Tema",
-                    Some("I colori di Sail; le pagine seguono i loro."),
-                    div().flex().flex_wrap().gap(px(6.)).children(themes).into_any_element(),
-                    false,
-                )],
+                vec![
+                    row(
+                        "Tema",
+                        Some("I colori di Sail; le pagine seguono i loro."),
+                        div().flex().flex_wrap().gap(px(6.)).children(themes).into_any_element(),
+                        false,
+                    ),
+                    row(
+                        "Vetro",
+                        Some("La scrivania traspare sfocata dalla barra laterale, e la barra dei comandi appanna la pagina sotto."),
+                        toggle(
+                            "glass",
+                            settings.glass,
+                            cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.glass = !settings.glass);
+                                settings::apply_theme(cx);
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                ],
             ),
             group(
                 "Importa",

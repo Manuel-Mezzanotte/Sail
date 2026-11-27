@@ -63,7 +63,12 @@ pub fn open<V: Render + 'static>(
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Transparent,
+        // With glass the page under an overlay is frosted by macOS.
+        window_background: if crate::style::is_glass() {
+            WindowBackgroundAppearance::Blurred
+        } else {
+            WindowBackgroundAppearance::Transparent
+        },
         ..Default::default()
     };
     let handle = cx

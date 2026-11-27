@@ -412,6 +412,15 @@ Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDat
 
 Lo script **non cancella mai nulla**: ogni file viene scritto accanto al vecchio e poi rinominato sopra, quindi una Sail aperta continua a funzionare fino alla riapertura. L'icona (una barca a vela su blu notte) si ridisegna da `assets/brand/sail-icon.svg` con `scripts/render-icon.swift` e `iconutil`.
 
+### Il vetro
+
+Dal 27 novembre, fase 1 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md) (l'aspetto sul modello di Zephium):
+- **la finestra è di vetro** (`Settings::glass`, acceso di serie, «Vetro» nelle impostazioni): GPUI mette sotto l'interfaccia la vista sfocata di macOS (`WindowBackgroundAppearance::Blurred`, una `NSVisualEffectView`) e lo sfondo della finestra copre la scrivania solo in parte (`style::glass_cover`: 62–80% col tema scuro, 55–68% col chiaro). Lo sfondo si cambia anche a finestra aperta (`Browser::background` ricorda quello impostato, perché GPUI non lo dice);
+- **le sovrapposizioni** (barra dei comandi, Peek) con il vetro sono finestre sfocate anch'esse: la pagina sotto si appanna, e la barra dei comandi ha un velo più leggero e la scheda semitrasparente;
+- **il pannello della pagina** ha un'ombra morbida e un filo di luce sul bordo.
+
+Costo misurato: nessuno (Sail 147 MB con il vetro, 146 senza, una pagina). Le foto della sola finestra (`scripts/window-shot.sh`) non mostrano il vetro, perché dietro risulta nero: l'effetto si giudica a occhio. **Non fotografare zone dello schermo**: si catturano le finestre dell'autore che stanno sopra o sotto.
+
 ### Colori e misure
 
 In `crates/sail/src/style.rs`: il blu notte del marchio (sfondo da `#0F1B33` a `#070B14`, pannello `#0B1426`, riquadri sospesi `#16223B`), barra laterale larga 248 punti, 8 punti di margine attorno alla pagina, riga dei pulsanti della finestra alta 44 punti. L'autore ama i fondi continui con sfumature e poca roba in vista.

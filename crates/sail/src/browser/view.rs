@@ -44,10 +44,20 @@ impl Render for Browser {
         } else {
             self.current_space().color.as_deref().and_then(style::hex)
         };
-        let (top, bottom) = match tint {
+        let (mut top, mut bottom) = match tint {
             Some(tint) => (style::tinted(style::DESK_TOP, tint, 0.28), style::tinted(style::DESK_BOTTOM, tint, 0.12)),
             None => (style::color(style::DESK_TOP), style::color(style::DESK_BOTTOM)),
         };
+        // Glass: the desktop shows through, blurred by macOS under the
+        // window, and the colors only veil it.
+        let background = style::window_background();
+        if self.background != Some(background) {
+            window.set_background_appearance(background);
+            self.background = Some(background);
+        }
+        if style::is_glass() {
+            (top.a, bottom.a) = style::glass_cover();
+        }
         let root = div()
             .id("browser")
             .track_focus(&self.focus)
@@ -1395,6 +1405,11 @@ impl Browser {
                     .flex_col()
                     .rounded(px(10.))
                     .bg(style::color(style::PANEL))
+                    // The page floats: a soft shadow under it and a thread
+                    // of light along its edge.
+                    .shadow_lg()
+                    .border_1()
+                    .border_color(style::veil(if style::is_light() { 0.5 } else { 0.07 }))
                     .overflow_hidden()
                     // ⌘F: the find bar takes the top of the panel, the page
                     // the rest.

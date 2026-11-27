@@ -68,6 +68,9 @@ pub struct Settings {
     pub never_save_passwords: Vec<String>,
     /// `dark`, `light`, or `system` to follow macOS.
     pub theme: String,
+    /// The window is glass: the desktop shows through the sidebar,
+    /// blurred by macOS, and the command bar frosts the page under it.
+    pub glass: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +95,7 @@ impl Default for Settings {
             save_passwords: true,
             never_save_passwords: Vec::new(),
             theme: "dark".into(),
+            glass: true,
         }
     }
 }
@@ -143,6 +147,7 @@ fn apply(settings: &Settings) {
         _ => false,
     };
     crate::style::set_light(light);
+    crate::style::set_glass(settings.glass);
     sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
     sail_webkit::set_ask_where(settings.ask_download_location);
 }

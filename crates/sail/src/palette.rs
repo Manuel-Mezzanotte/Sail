@@ -520,7 +520,9 @@ impl Render for Palette {
                     .absolute()
                     .inset_0()
                     .rounded(px(10.))
-                    .bg(hsla(222. / 360., 0.55, 0.03, 0.45))
+                    // With glass the page is already frosted by macOS:
+                    // a lighter veil is enough.
+                    .bg(hsla(222. / 360., 0.55, 0.03, if style::is_glass() { 0.32 } else { 0.45 }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| this.close(true, window, cx)),
@@ -542,8 +544,14 @@ impl Render for Palette {
                             .flex_col()
                             .rounded(px(14.))
                             .border_1()
-                            .border_color(style::veil(0.10))
-                            .bg(style::color(style::POPOVER))
+                            .border_color(style::veil(if style::is_glass() { 0.16 } else { 0.10 }))
+                            .bg(if style::is_glass() {
+                                let mut card = style::color(style::POPOVER);
+                                card.a = 0.78;
+                                card
+                            } else {
+                                style::color(style::POPOVER)
+                            })
                             .shadow_2xl()
                             .overflow_hidden()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

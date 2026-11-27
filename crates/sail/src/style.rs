@@ -48,6 +48,32 @@ pub const TOP_ROW: f32 = 44.;
 thread_local! {
     /// The light theme is on.
     static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The window is glass (see `Settings::glass`).
+    static GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub fn set_glass(glass: bool) {
+    GLASS.with(|cell| cell.set(glass));
+}
+
+pub fn is_glass() -> bool {
+    GLASS.with(std::cell::Cell::get)
+}
+
+/// How much of the window's own color covers the blurred desktop, at the
+/// top and the bottom of the window: enough to keep the text readable,
+/// little enough to see the light through.
+pub fn glass_cover() -> (f32, f32) {
+    if is_light() { (0.55, 0.68) } else { (0.62, 0.80) }
+}
+
+/// How the window's background is drawn: glass, or the plain color.
+pub fn window_background() -> gpui::WindowBackgroundAppearance {
+    if is_glass() {
+        gpui::WindowBackgroundAppearance::Blurred
+    } else {
+        gpui::WindowBackgroundAppearance::Opaque
+    }
 }
 
 /// Switches Sail's colors between the dark theme and the light one.

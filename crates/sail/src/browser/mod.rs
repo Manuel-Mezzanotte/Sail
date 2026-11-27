@@ -523,6 +523,7 @@ pub fn open_window(
         }
     };
     let options = WindowOptions {
+        window_background: crate::style::window_background(),
         titlebar: Some(TitlebarOptions {
             title: Some("Sail".into()),
             appears_transparent: true,
@@ -581,6 +582,8 @@ pub struct Browser {
     handoff: Option<String>,
     /// Pictures of the tabs' pages as last left, for their previews.
     previews: HashMap<TabId, Rc<Vec<u8>>>,
+    /// The window's background as last set: glass or plain.
+    background: Option<gpui::WindowBackgroundAppearance>,
     /// A sleeping tab coming back: its last picture shows in the panel
     /// until WebKit has drawn the page again.
     pub waking: Option<TabId>,
@@ -719,6 +722,7 @@ impl Browser {
             handoff: None,
             previews: HashMap::new(),
             waking: None,
+            background: None,
             preview: None,
             previewed: None,
             preview_task: None,
