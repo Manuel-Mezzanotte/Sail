@@ -68,6 +68,12 @@
     };
 
     push({ k: "page", url: location.href });
+    // The page's tree is whole: the elements can be read.
+    if (document.readyState === "loading") {
+        addEventListener("DOMContentLoaded", () => push({ k: "ready" }));
+    } else {
+        push({ k: "ready" });
+    }
 
     for (const level of ["log", "info", "warn", "error", "debug"]) {
         const original = console[level];
@@ -146,4 +152,155 @@
         });
         return send.apply(this, arguments);
     };
+
+    // The elements: the tree, given a level at a time by path (the child
+    // indices from <html>), the box over the one under the pointer, the
+    // picker, and what one element is.
+    const kids = (node) => [...node.childNodes].filter((child) =>
+        (child.nodeType === 1 && !child.hasAttribute("data-sail-devtools"))
+        || child.nodeType === 8
+        || (child.nodeType === 3 && child.textContent.trim()));
+    const at = (path) => {
+        let node = document.documentElement;
+        for (const index of path || []) {
+            node = node && kids(node)[index];
+        }
+        return node || null;
+    };
+    const pathOf = (node) => {
+        const path = [];
+        while (node && node !== document.documentElement) {
+            const parent = node.parentNode;
+            if (!parent) return null;
+            const index = kids(parent).indexOf(node);
+            if (index < 0) return null;
+            path.unshift(index);
+            node = parent;
+        }
+        return node ? path : null;
+    };
+    const summary = (node, index) => {
+        if (node.nodeType === 3) return { i: index, t: "text", text: node.textContent.trim().replace(/\s+/g, " ").slice(0, 200) };
+        if (node.nodeType === 8) return { i: index, t: "comment", text: node.textContent.trim().slice(0, 120) };
+        const children = kids(node);
+        const only = children.length === 1 && children[0].nodeType === 3 ? children[0].textContent.trim().replace(/\s+/g, " ").slice(0, 80) : null;
+        return {
+            i: index, t: "el", tag: node.tagName.toLowerCase(),
+            attrs: [...node.attributes].slice(0, 8).map((attr) => [attr.name, attr.value.slice(0, 120)]),
+            n: children.length, inline: only,
+        };
+    };
+    const selectorOf = (node) => {
+        const parts = [];
+        while (node && node.nodeType === 1 && parts.length < 6) {
+            if (node.id) { parts.unshift("#" + CSS.escape(node.id)); break; }
+            let part = node.tagName.toLowerCase();
+            const parent = node.parentElement;
+            if (parent) {
+                const same = [...parent.children].filter((child) => child.tagName === node.tagName);
+                if (same.length > 1) part += ":nth-of-type(" + (same.indexOf(node) + 1) + ")";
+            }
+            parts.unshift(part);
+            node = parent;
+        }
+        return parts.join(" > ");
+    };
+
+    let box = null;
+    let tag = null;
+    const mark = (node) => {
+        if (!node || node.nodeType !== 1) { box?.remove(); return; }
+        if (!box) {
+            box = document.createElement("div");
+            box.setAttribute("data-sail-devtools", "");
+            Object.assign(box.style, {
+                position: "fixed", zIndex: "2147483647", pointerEvents: "none", boxSizing: "border-box",
+                background: "rgba(80, 130, 255, 0.16)", outline: "1.5px solid rgba(110, 150, 255, 0.95)",
+                borderRadius: "3px", transition: "all 70ms ease-out",
+            });
+            tag = document.createElement("div");
+            Object.assign(tag.style, {
+                position: "absolute", left: "0", top: "-24px", padding: "3px 7px", borderRadius: "6px",
+                font: "11px/1.3 -apple-system, sans-serif", whiteSpace: "nowrap",
+                background: "#0b1426", color: "#dfe6f5", boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
+            });
+            box.appendChild(tag);
+        }
+        const rect = node.getBoundingClientRect();
+        Object.assign(box.style, { left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px" });
+        const classes = typeof node.className === "string" && node.className.trim()
+            ? "." + node.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
+        let name = node.tagName.toLowerCase() + (node.id ? "#" + node.id : "") + classes;
+        if (name.length > 48) name = name.slice(0, 47) + "…";
+        tag.textContent = name + "  " + Math.round(rect.width) + " × " + Math.round(rect.height);
+        tag.style.top = rect.top < 28 ? rect.height + 4 + "px" : "-24px";
+        if (!box.isConnected) document.documentElement.appendChild(box);
+    };
+
+    let picking = false;
+    const over = (event) => mark(event.target);
+    const chosen = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        stop();
+        push({ k: "pick", path: pathOf(event.target) });
+    };
+    const escape = (event) => { if (event.key === "Escape") { stop(); push({ k: "pick", path: null }); } };
+    const stop = () => {
+        picking = false;
+        removeEventListener("mouseover", over, true);
+        removeEventListener("click", chosen, true);
+        removeEventListener("keydown", escape, true);
+        mark(null);
+    };
+
+    const hidden = (name, value) => Object.defineProperty(window, name, { value, enumerable: false });
+    hidden("__sailDomRoot", () => JSON.stringify(summary(document.documentElement, 0)));
+    hidden("__sailDomChildren", (path) => {
+        const node = at(path);
+        return JSON.stringify(node ? kids(node).slice(0, 1000).map(summary) : []);
+    });
+    hidden("__sailDomMark", (path) => { mark(path ? at(path) : null); return ""; });
+    hidden("__sailDomPick", (on) => {
+        if (on && !picking) {
+            picking = true;
+            addEventListener("mouseover", over, true);
+            addEventListener("click", chosen, true);
+            addEventListener("keydown", escape, true);
+        } else if (!on) {
+            stop();
+        }
+        return "";
+    });
+    hidden("__sailDomShow", (path) => {
+        const node = at(path);
+        if (node && node.nodeType === 1) {
+            node.scrollIntoView({ block: "center", behavior: "smooth" });
+            setTimeout(() => mark(node), 350);
+        }
+        return "";
+    });
+    hidden("__sailDomNode", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "{}";
+        const style = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        const sides = (prefix, suffix = "") => ["top", "right", "bottom", "left"]
+            .map((side) => Math.round((parseFloat(style.getPropertyValue(prefix + side + suffix)) || 0) * 10) / 10);
+        const wanted = ["display", "position", "box-sizing", "width", "height", "margin", "padding", "border",
+            "border-radius", "color", "background-color", "background-image", "font-family", "font-size",
+            "font-weight", "line-height", "letter-spacing", "text-align", "opacity", "z-index", "overflow",
+            "flex-direction", "flex-wrap", "justify-content", "align-items", "gap", "grid-template-columns",
+            "top", "left", "transform", "transition", "box-shadow", "cursor", "visibility"];
+        const quiet = new Set(["none", "normal", "auto", "0px", "visible", "static", "0s ease 0s", "rgba(0, 0, 0, 0)", "start", "nowrap", ""]);
+        const styles = wanted.map((name) => [name, style.getPropertyValue(name)]).filter(([, value]) => !quiet.has(value));
+        return JSON.stringify({
+            tag: node.tagName.toLowerCase(), id: node.id || "",
+            classes: typeof node.className === "string" ? node.className.trim() : "",
+            selector: selectorOf(node), width: Math.round(rect.width * 10) / 10, height: Math.round(rect.height * 10) / 10,
+            margin: sides("margin-"), border: sides("border-", "-width"), padding: sides("padding-"),
+            styles, attrs: [...node.attributes].map((attr) => [attr.name, attr.value.slice(0, 500)]),
+            html: node.outerHTML.slice(0, 100000),
+        });
+    });
 })();

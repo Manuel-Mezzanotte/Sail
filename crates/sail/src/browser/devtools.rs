@@ -17,6 +17,8 @@ use sail_core::downloads::format_size;
 use serde_json::Value;
 
 use super::Browser;
+
+mod elements;
 use crate::style;
 use crate::widgets::{icon, sized_icon, tip};
 
@@ -30,6 +32,7 @@ const MONO: &str = "Menlo";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
+    Elements,
     Console,
     Network,
     Storage,
@@ -211,7 +214,18 @@ pub struct Devtools {
     local: Vec<Stored>,
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
+    elements_scroll: UniformListScrollHandle,
+    tree: elements::Tree,
     _subscription: Subscription,
+}
+
+/// What a batch from the page asks of the tools beyond keeping it.
+enum Signal {
+    Nothing,
+    /// The page's tree is whole: the elements can be read again.
+    Ready,
+    /// An element chosen with the picker, or none (Esc).
+    Picked(Option<Vec<usize>>),
 }
 
 fn now() -> String {
@@ -263,16 +277,24 @@ impl Devtools {
     }
 
     /// A batch from the page: console lines and requests.
-    fn take(&mut self, batch: &str) {
-        let Ok(items) = serde_json::from_str::<Vec<Value>>(batch) else { return };
+    fn take(&mut self, batch: &str) -> Signal {
+        let mut signal = Signal::Nothing;
+        let Ok(items) = serde_json::from_str::<Vec<Value>>(batch) else { return signal };
         let text = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
         let number = |item: &Value, key: &str| item.get(key).and_then(Value::as_f64).unwrap_or_default();
         for item in items {
             match item.get("k").and_then(Value::as_str) {
+                Some("ready") => signal = Signal::Ready,
+                Some("pick") => {
+                    signal = Signal::Picked(item.get("path").and_then(Value::as_array).map(|path| {
+                        path.iter().filter_map(Value::as_u64).map(|index| index as usize).collect()
+                    }));
+                }
                 Some("page") => {
-                    // A new page: its requests start again.
+                    // A new page: its requests and its tree start again.
                     self.requests.clear();
                     self.selected_request = None;
+                    self.tree.clear();
                     if !self.lines.is_empty() {
                         self.push_line(Line { level: Level::Page, text: text(&item, "url"), source: String::new(), at: now() });
                     }
@@ -353,6 +375,7 @@ impl Devtools {
                 _ => {}
             }
         }
+        signal
     }
 }
 
@@ -380,7 +403,7 @@ impl Browser {
         });
         self.devtools = Some(Devtools {
             tab,
-            pane: Pane::Console,
+            pane: Pane::Elements,
             lines: Vec::new(),
             requests: Vec::new(),
             level: None,
@@ -393,6 +416,8 @@ impl Browser {
             local: Vec::new(),
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
+            elements_scroll: UniformListScrollHandle::new(),
+            tree: elements::Tree::default(),
             _subscription: subscription,
         });
         self.sync_devtools(cx);
@@ -417,9 +442,12 @@ impl Browser {
                 tools.selected_request = None;
                 tools.cookies.clear();
                 tools.local.clear();
+                tools.tree.clear();
             }
-            if self.devtools.as_ref().is_some_and(|tools| tools.pane == Pane::Storage) {
-                self.refresh_storage(cx);
+            match self.devtools.as_ref().map(|tools| tools.pane) {
+                Some(Pane::Storage) => self.refresh_storage(cx),
+                Some(Pane::Elements) => self.load_tree(cx),
+                _ => {}
             }
         }
         if let Some(web) = self.tab(active).and_then(|tab| tab.web.clone())
@@ -431,10 +459,17 @@ impl Browser {
 
     /// A batch of the page in the tools, if they listen to its tab.
     pub(super) fn devtools_batch(&mut self, tab: TabId, batch: &str, cx: &mut Context<Self>) {
-        if let Some(tools) = self.devtools.as_mut().filter(|tools| tools.tab == tab) {
-            tools.take(batch);
-            cx.notify();
+        let Some(tools) = self.devtools.as_mut().filter(|tools| tools.tab == tab) else { return };
+        match tools.take(batch) {
+            Signal::Nothing => {}
+            Signal::Ready => {
+                if tools.pane == Pane::Elements {
+                    self.load_tree(cx);
+                }
+            }
+            Signal::Picked(path) => self.reveal_node(path, cx),
         }
+        cx.notify();
     }
 
     /// A request the adblock stopped, in the network list.
@@ -451,7 +486,8 @@ impl Browser {
     /// code to run in the console.
     pub(super) fn devtools_debug(&mut self, argument: &str, cx: &mut Context<Self>) {
         let pane = match argument {
-            "console" | "" => Some(Pane::Console),
+            "elements" | "" => Some(Pane::Elements),
+            "console" => Some(Pane::Console),
             "network" => Some(Pane::Network),
             "storage" => Some(Pane::Storage),
             _ => None,
@@ -464,7 +500,11 @@ impl Browser {
                 if pane == Pane::Storage {
                     self.refresh_storage(cx);
                 }
+                if pane == Pane::Elements && self.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty()) {
+                    self.load_tree(cx);
+                }
             }
+            None if argument == "pick" => self.toggle_picker(cx),
             None => self.run_console(argument.to_string(), cx),
         }
         cx.notify();
@@ -560,7 +600,7 @@ impl Browser {
         let pane = tools.pane;
         let errors = tools.lines.iter().filter(|line| line.level == Level::Error).count();
         let warnings = tools.lines.iter().filter(|line| line.level == Level::Warn).count();
-        let tabs = [(Pane::Console, "Console"), (Pane::Network, "Rete"), (Pane::Storage, "Archivio")].map(|(id, label)| {
+        let tabs = [(Pane::Elements, "Elementi"), (Pane::Console, "Console"), (Pane::Network, "Rete"), (Pane::Storage, "Archivio")].map(|(id, label)| {
             let chosen = pane == id;
             div()
                 .id(SharedString::from(format!("devtools-pane-{label}")))
@@ -581,6 +621,9 @@ impl Browser {
                     if id == Pane::Storage {
                         this.refresh_storage(cx);
                     }
+                    if id == Pane::Elements && this.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty()) {
+                        this.load_tree(cx);
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -590,6 +633,7 @@ impl Browser {
                 })
         });
         let body = match pane {
+            Pane::Elements => self.render_elements(cx),
             Pane::Console => self.render_console(cx),
             Pane::Network => self.render_network(cx),
             Pane::Storage => self.render_storage(cx),
@@ -633,7 +677,7 @@ impl Browser {
                                                 tools.requests.clear();
                                                 tools.selected_request = None;
                                             }
-                                            Pane::Storage => {}
+                                            Pane::Storage | Pane::Elements => {}
                                         }
                                     }
                                     cx.notify();
