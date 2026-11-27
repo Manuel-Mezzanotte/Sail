@@ -12,6 +12,25 @@ use super::{Browser, chip};
 use crate::style;
 use crate::widgets::sized_icon;
 
+/// The sights the page can be shown with: none, the color vision
+/// deficiencies, blurred sight.
+const VISIONS: [(&str, &str); 6] = [
+    ("", "Normale"),
+    ("protanopia", "Protanopia (senza rosso)"),
+    ("deuteranopia", "Deuteranopia (senza verde)"),
+    ("tritanopia", "Tritanopia (senza blu)"),
+    ("achromatopsia", "Acromatopsia (senza colori)"),
+    ("blur", "Vista sfocata"),
+];
+
+/// The preferences the page can be told: the tools' name, the CSS feature
+/// and its value.
+const PREFERENCES: [(&str, &str, &str); 3] = [
+    ("reduced-motion", "prefers-reduced-motion", "reduce"),
+    ("contrast", "prefers-contrast", "more"),
+    ("transparency", "prefers-reduced-transparency", "reduce"),
+];
+
 /// A device to lay the page out as.
 pub struct Preset {
     pub name: &'static str,
@@ -162,10 +181,22 @@ impl Browser {
         let Some(tools) = &self.devtools else { return };
         let scheme = tools.page_scheme;
         let outlines = tools.outlines;
+        let render = |what: &str| -> Box<dyn gpui::Action> { Box::new(super::super::Render(what.to_string())) };
+        let emulated = |feature: &str| tools.emulated.contains(&feature);
+        let mut vision = NativeMenu::new();
+        for (kind, label) in VISIONS {
+            vision = vision.menu_with_check(label, tools.vision == kind, render(&format!("vision-{kind}")));
+        }
         let menu = NativeMenu::new()
             .menu_with_check("Pagina come Sail", scheme.is_none(), Box::new(super::super::SetPageScheme(None)))
             .menu_with_check("Pagina scura", scheme == Some(true), Box::new(super::super::SetPageScheme(Some(true))))
             .menu_with_check("Pagina chiara", scheme == Some(false), Box::new(super::super::SetPageScheme(Some(false))))
+            .separator()
+            .menu_with_check("Come in stampa", tools.media_print, render("print"))
+            .menu_with_check("Movimento ridotto", emulated("reduced-motion"), render("reduced-motion"))
+            .menu_with_check("Contrasto maggiore", emulated("contrast"), render("contrast"))
+            .menu_with_check("Trasparenza ridotta", emulated("transparency"), render("transparency"))
+            .submenu("Simula la vista", vision)
             .separator()
             .menu_with_check("Bordi degli elementi", outlines, Box::new(super::super::ToggleOutlines))
             .separator()
@@ -192,6 +223,41 @@ impl Browser {
         cx.notify();
     }
 
+    pub(in crate::browser) fn on_render(&mut self, action: &super::super::Render, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tools) = &mut self.devtools else { return };
+        let what = action.0.as_str();
+        if what == "print" {
+            tools.media_print = !tools.media_print;
+        } else if let Some(kind) = what.strip_prefix("vision-") {
+            tools.vision = VISIONS.iter().find(|(name, _)| *name == kind).map(|(name, _)| *name).unwrap_or("");
+        } else if let Some((feature, _, _)) = PREFERENCES.iter().find(|(name, _, _)| *name == what) {
+            match tools.emulated.iter().position(|on| on == feature) {
+                Some(index) => {
+                    tools.emulated.remove(index);
+                    let (_, css, _) = PREFERENCES.iter().find(|(name, _, _)| name == feature).expect("known");
+                    let _ = self.page_call(format!("__sailEmulate({css:?}, \"\")"));
+                }
+                None => tools.emulated.push(feature),
+            }
+        }
+        self.apply_page_rendering();
+        cx.notify();
+    }
+
+    /// What the tools draw on the page, set (again, on a new page).
+    pub(super) fn apply_page_rendering(&mut self) {
+        let Some(tools) = &self.devtools else { return };
+        let Some(web) = self.tab(tools.tab).and_then(|tab| tab.web.clone()) else { return };
+        web.set_media_type(tools.media_print.then_some("print"));
+        let vision = tools.vision;
+        let emulated: Vec<(&str, &str)> =
+            PREFERENCES.iter().filter(|(name, _, _)| tools.emulated.contains(name)).map(|(_, css, value)| (*css, *value)).collect();
+        let _ = self.page_call(format!("__sailVision({vision:?})"));
+        for (css, value) in emulated {
+            let _ = self.page_call(format!("__sailEmulate({css:?}, {value:?})"));
+        }
+    }
+
     /// The tools closed: the page goes back to how Sail draws it.
     pub(super) fn reset_rendering(&mut self, tools: &super::Devtools) {
         let Some(web) = self.tab(tools.tab).and_then(|tab| tab.web.clone()) else { return };
@@ -205,6 +271,18 @@ impl Browser {
         }
         if tools.outlines {
             web.devtools_eval("__sailOutlines(false)", |_| {});
+        }
+        web.devtools_eval("__sailMonitor(false)", |_| {});
+        if tools.media_print {
+            web.set_media_type(None);
+        }
+        if !tools.vision.is_empty() {
+            web.devtools_eval("__sailVision(\"\")", |_| {});
+        }
+        for (name, css, _) in PREFERENCES {
+            if tools.emulated.contains(&name) {
+                web.devtools_eval(&format!("__sailEmulate({css:?}, \"\")"), |_| {});
+            }
         }
     }
 }

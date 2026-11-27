@@ -187,6 +187,12 @@ pub struct CopyRequest(pub String);
 #[action(namespace = sail, no_json)]
 pub struct DomAction(pub String);
 
+/// How the tools have the page drawn: `print`, `reduced-motion`,
+/// `contrast`, `transparency`, `vision-<kind>`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct Render(pub String);
+
 /// The page in the dark appearance, the light one, or as Sail is.
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]

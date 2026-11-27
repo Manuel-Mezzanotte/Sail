@@ -335,6 +335,8 @@ pub struct Devtools {
     dom_edit: Entity<InputState>,
     html_edit: Entity<TextareaState>,
     computed_search: Entity<InputState>,
+    /// The application: a storage value to write.
+    app_edit: Entity<InputState>,
     console_query: String,
     network_query: String,
     /// The page the tools last heard of: a new one starts its lists again.
@@ -376,6 +378,12 @@ pub struct Devtools {
     pub device: Option<DeviceView>,
     page_scheme: Option<bool>,
     outlines: bool,
+    /// The page drawn for print, the preferences emulated, the sight shown.
+    media_print: bool,
+    emulated: Vec<&'static str>,
+    vision: &'static str,
+    /// A new page: what the tools draw on it is set again.
+    reapply: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -509,6 +517,7 @@ impl Devtools {
                         self.response_view = None;
                     }
                     self.tree.clear();
+                    self.reapply = true;
                     // The page's objects went with it: the values of the
                     // messages before no longer open.
                     for line in &mut self.lines {
@@ -552,6 +561,9 @@ impl Devtools {
                     self.push_line(Line { level: Level::Info, text: "La pagina ha cancellato la console.".into(), at: now(), repeat: 1, ..Default::default() });
                 }
                 Some("copy") => signal = Signal::Copy(text(&item, "text")),
+                Some("idb") => self.app.take_stores(&item),
+                Some("idb-records") => self.app.take_records(&item),
+                Some("cache") => self.app.take_entries(&item),
                 Some("dom") => {
                     let paths: Vec<Vec<usize>> = item.get("paths").cloned().and_then(|paths| serde_json::from_value(paths).ok()).unwrap_or_default();
                     signal = Signal::Dom(paths);
@@ -610,6 +622,12 @@ impl Browser {
         let dom_edit = field("Scrivi e premi Invio", window, cx);
         let computed_search = field("Filtra le proprietà", window, cx);
         let html_edit = cx.new(|cx| TextareaState::new(window, cx));
+        let app_edit = field("chiave=valore", window, cx);
+        subscriptions.push(cx.subscribe_in(&app_edit, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.apply_app_edit(cx);
+            }
+        }));
         // Enter finds (⇧ back); Enter writes in the page.
         subscriptions.push(cx.subscribe_in(&dom_search, window, |this, _, event: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { shift, .. } = event {
@@ -669,6 +687,7 @@ impl Browser {
             dom_edit,
             html_edit,
             computed_search,
+            app_edit,
             console_query: String::new(),
             network_query: String::new(),
             page_url: String::new(),
@@ -702,6 +721,10 @@ impl Browser {
             device: None,
             page_scheme: None,
             outlines: false,
+            media_print: false,
+            emulated: Vec::new(),
+            vision: "",
+            reapply: false,
             _subscriptions: subscriptions,
         });
         self.sync_devtools(cx);
@@ -746,7 +769,12 @@ impl Browser {
     /// A batch of the page in the tools, if they listen to its tab.
     pub(super) fn devtools_batch(&mut self, tab: TabId, batch: &str, cx: &mut Context<Self>) {
         let Some(tools) = self.devtools.as_mut().filter(|tools| tools.tab == tab) else { return };
-        match tools.take(batch) {
+        let signal = tools.take(batch);
+        if std::mem::take(&mut tools.reapply) {
+            self.apply_page_rendering();
+        }
+        let Some(tools) = self.devtools.as_mut() else { return };
+        match signal {
             Signal::Nothing => {}
             Signal::Ready => {
                 // A tree already there or on its way (an inspected element
@@ -884,6 +912,35 @@ impl Browser {
             None if argument.starts_with("dom-toggle ") => {
                 let name = argument["dom-toggle ".len()..].trim().to_string();
                 self.toggle_first_decl(&name, cx);
+            }
+            // The application: a section, a database or cache opened, a store.
+            None if argument.starts_with("app ") => {
+                if let Some(section) = application::Section::named(argument["app ".len()..].trim()) {
+                    if let Some(tools) = &mut self.devtools {
+                        tools.pane = Pane::Application;
+                    }
+                    self.load_app(cx);
+                    self.show_app_section(section, cx);
+                }
+            }
+            None if argument.starts_with("app-open ") => self.open_app_item(argument["app-open ".len()..].trim().to_string(), cx),
+            None if argument.starts_with("app-store ") => self.open_store(argument["app-store ".len()..].trim().to_string(), cx),
+            // The sources: words searched in every file.
+            None if argument.starts_with("sources-search ") => {
+                let words = argument["sources-search ".len()..].trim().to_string();
+                if let Some(tools) = &self.devtools {
+                    let field = tools.code_search.clone();
+                    field.update(cx, |field, cx| field.set_value(words, window, cx));
+                }
+                if let Some(tools) = &mut self.devtools {
+                    tools.pane = Pane::Sources;
+                }
+                self.load_sources(cx);
+                self.toggle_everywhere(cx);
+            }
+            None if argument.starts_with("render ") => {
+                let what = crate::browser::Render(argument["render ".len()..].trim().to_string());
+                self.on_render(&what, window, cx);
             }
             None if argument == "device" => self.toggle_device(cx),
             None if argument == "fps" => {

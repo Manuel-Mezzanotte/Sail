@@ -17,6 +17,14 @@ unsafe extern "C" {
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, size: u32) -> c_int;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn getpid() -> c_int;
+    fn mach_timebase_info(info: *mut Timebase) -> c_int;
+}
+
+/// `mach_timebase_info_data_t`: ticks to nanoseconds.
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
 }
 
 /// `RUSAGE_INFO_V4`; its `ri_phys_footprint` is the tenth 64-bit word,
@@ -34,6 +42,26 @@ pub struct ProcessMemory {
     pub name: String,
     /// Bytes, as Activity Monitor shows them.
     pub footprint: u64,
+}
+
+/// A process's time on the processors so far (user and system), in
+/// nanoseconds: `ri_user_time` and `ri_system_time`, the third and fourth
+/// words, in ticks of the machine's clock.
+pub fn cpu_time(pid: i32) -> Option<u64> {
+    let mut info = [0u64; 64];
+    // SAFETY: `info` is larger than `rusage_info_v4`, which the call fills.
+    let read = unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
+    if read != 0 {
+        return None;
+    }
+    let mut timebase = Timebase { numer: 0, denom: 0 };
+    // SAFETY: fills the two numbers.
+    unsafe { mach_timebase_info(&mut timebase) };
+    if timebase.denom == 0 {
+        return None;
+    }
+    let ticks = u128::from(info[2]) + u128::from(info[3]);
+    Some((ticks * u128::from(timebase.numer) / u128::from(timebase.denom)) as u64)
 }
 
 /// A process's memory, as Activity Monitor counts it.

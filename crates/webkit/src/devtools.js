@@ -83,6 +83,7 @@
     // and getEventListeners(): those added since the tools opened (a page
     // loaded with them open shows them all).
     const listenersOf = new WeakMap();
+    let listenerCount = 0;
     const nativeAdd = EventTarget.prototype.addEventListener;
     const nativeRemove = EventTarget.prototype.removeEventListener;
     // The tools' own listeners, kept out of the page's.
@@ -99,6 +100,7 @@
                 if (!list.some((entry) => entry.type === type && entry.listener === listener && entry.capture === capture)) {
                     list.push({ type: String(type), listener, capture, once: !!options?.once, passive: !!options?.passive, src });
                     listenersOf.set(this, list);
+                    listenerCount += 1;
                 }
             }
         } catch (error) {}
@@ -109,7 +111,7 @@
             const list = listenersOf.get(this);
             const capture = captureOf(options);
             const index = list ? list.findIndex((entry) => entry.type === type && entry.listener === listener && entry.capture === capture) : -1;
-            if (index >= 0) list.splice(index, 1);
+            if (index >= 0) { list.splice(index, 1); listenerCount -= 1; }
         } catch (error) {}
         return nativeRemove.apply(this, arguments);
     };
@@ -1688,6 +1690,37 @@
         return "";
     };
 
+    // The live monitor: frames drawn since the last reading, elements,
+    // listeners, frames. It stops by itself when no one reads it.
+    let monitor = null;
+    hidden("__sailMonitor", (on) => {
+        if (on && !monitor) {
+            const now = performance.now();
+            monitor = { frames: 0, since: now, read: now };
+            const tick = () => {
+                if (!monitor) return;
+                if (performance.now() - monitor.read > 4000) { monitor = null; return; }
+                monitor.frames += 1;
+                requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+        } else if (!on) {
+            monitor = null;
+        }
+        return "";
+    });
+    hidden("__sailMonitorRead", () => {
+        const now = performance.now();
+        let fps = null;
+        if (monitor) {
+            fps = Math.round(monitor.frames * 1000 / Math.max(1, now - monitor.since));
+            monitor.frames = 0;
+            monitor.since = now;
+            monitor.read = now;
+        }
+        return JSON.stringify({ fps, nodes: document.getElementsByTagName("*").length, listeners: listenerCount, frames: window.frames.length });
+    });
+
     // Application: the site's storage, databases, caches and workers.
     const application = () => {
         const entries = (store) => { try { return Object.keys(store).slice(0, 500).map((key) => [key, String(store.getItem(key)).slice(0, 2000)]); } catch (error) { return []; } };
@@ -1695,8 +1728,12 @@
             local: entries(localStorage), session: entries(sessionStorage),
             manifest: document.querySelector("link[rel=manifest]")?.href || "",
             idb: [], caches: [], workers: [],
+            origin: location.origin, secure: window.isSecureContext, isolated: !!window.crossOriginIsolated,
         };
         const tasks = [];
+        if (navigator.storage?.estimate) tasks.push(navigator.storage.estimate().then((estimate) => { data.usage = estimate.usage || 0; data.quota = estimate.quota || 0; }, () => {}));
+        if (navigator.storage?.persisted) tasks.push(navigator.storage.persisted().then((persisted) => { data.persisted = persisted; }, () => {}));
+        if (data.manifest) tasks.push(fetch(data.manifest, { credentials: "include" }).then((response) => response.json()).then((json) => { data.manifestData = json; }, () => {}));
         if (indexedDB.databases) tasks.push(indexedDB.databases().then((list) => { data.idb = list.map((db) => ({ name: db.name, version: db.version })); }, () => {}));
         if (window.caches) tasks.push(caches.keys().then((names) => Promise.all(names.map((name) => caches.open(name).then((cache) => cache.keys()).then((keys) => ({ name, count: keys.length }))))).then((list) => { data.caches = list; }, () => {}));
         if (navigator.serviceWorker) tasks.push(navigator.serviceWorker.getRegistrations().then((list) => {
@@ -1708,6 +1745,81 @@
         Promise.all(tasks).then(() => push({ k: "app", data }));
         return "";
     };
+    // A value of the storage written (its key renamed, or a new one).
+    hidden("__sailAppSet", (kind, old, key, value) => {
+        const store = kind === "session" ? sessionStorage : localStorage;
+        try {
+            if (old && old !== key) store.removeItem(old);
+            if (key) store.setItem(key, value);
+        } catch (error) {}
+        application();
+        return "";
+    });
+    // A database's stores (without making it, if it is not there).
+    hidden("__sailIdb", (name) => {
+        const request = indexedDB.open(name);
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onerror = () => push({ k: "idb", db: name, stores: [], error: String(request.error) });
+        request.onsuccess = () => {
+            const db = request.result;
+            const names = [...db.objectStoreNames];
+            const stores = [];
+            if (!names.length) { push({ k: "idb", db: name, stores }); db.close(); return; }
+            const transaction = db.transaction(names, "readonly");
+            let pending = names.length;
+            const done = () => { if (--pending === 0) { push({ k: "idb", db: name, stores }); db.close(); } };
+            for (const storeName of names) {
+                const store = transaction.objectStore(storeName);
+                const info = { name: storeName, keyPath: store.keyPath == null ? "" : String(store.keyPath), auto: store.autoIncrement, indexes: [...store.indexNames], count: 0 };
+                stores.push(info);
+                const counting = store.count();
+                counting.onsuccess = () => { info.count = counting.result; done(); };
+                counting.onerror = done;
+            }
+        };
+        return "";
+    });
+    // A store's first records: key and value as the console tells them.
+    hidden("__sailIdbRecords", (name, storeName) => {
+        const request = indexedDB.open(name);
+        request.onupgradeneeded = () => request.transaction.abort();
+        request.onsuccess = () => {
+            const db = request.result;
+            const records = [];
+            const finish = (error) => { push({ k: "idb-records", db: name, store: storeName, records, error: error ? String(error) : "" }); db.close(); };
+            try {
+                const cursor = db.transaction(storeName, "readonly").objectStore(storeName).openCursor();
+                cursor.onsuccess = () => {
+                    const at = cursor.result;
+                    if (at && records.length < 200) { records.push([show(at.key, 1), show(at.value, 1).slice(0, 3000)]); at.continue(); }
+                    else finish();
+                };
+                cursor.onerror = () => finish(cursor.error);
+            } catch (error) { finish(error); }
+        };
+        return "";
+    });
+    // A cache's answers: address, method, status, type, size.
+    hidden("__sailCache", (name) => {
+        caches.open(name).then((cache) => cache.keys().then((requests) => Promise.all(requests.slice(0, 300).map((request) => cache.match(request).then((response) => ({
+            url: request.url, method: request.method, status: response ? response.status : 0,
+            type: response ? response.headers.get("content-type") || "" : "",
+            size: response ? Number(response.headers.get("content-length") || 0) : 0,
+            date: response ? response.headers.get("date") || "" : "",
+        }))))))
+            .then((entries) => push({ k: "cache", name, entries }), (error) => push({ k: "cache", name, entries: [], error: String(error) }));
+        return "";
+    });
+    hidden("__sailCacheDelete", (name, url) => {
+        caches.open(name).then((cache) => cache.delete(url)).then(() => window.__sailCache(name), () => window.__sailCache(name));
+        return "";
+    });
+    hidden("__sailWorkerUpdate", (scope) => {
+        navigator.serviceWorker.getRegistrations()
+            .then((list) => Promise.all(list.filter((registration) => registration.scope === scope).map((registration) => registration.update())))
+            .then(() => application(), () => application());
+        return "";
+    });
     const forget = (kind, key) => {
         const done = () => application();
         try {
@@ -1826,6 +1938,96 @@
     hidden("__sailAppForget", forget);
     hidden("__sailSecurity", security);
     hidden("__sailAudit", audit);
+
+    // Rendering: the page as someone with a color vision deficiency (or
+    // blurred sight) sees it, as an SVG filter on the whole page.
+    const VISION = {
+        protanopia: "0.567 0.433 0 0 0 0.558 0.442 0 0 0 0 0.242 0.758 0 0 0 0 0 1 0",
+        deuteranopia: "0.625 0.375 0 0 0 0.7 0.3 0 0 0 0 0.3 0.7 0 0 0 0 0 1 0",
+        tritanopia: "0.95 0.05 0 0 0 0 0.433 0.567 0 0 0 0.475 0.525 0 0 0 0 0 1 0",
+        achromatopsia: "0.299 0.587 0.114 0 0 0.299 0.587 0.114 0 0 0.299 0.587 0.114 0 0 0 0 0 1 0",
+    };
+    hidden("__sailVision", (kind) => {
+        document.getElementById("sail-devtools-vision")?.remove();
+        document.getElementById("sail-devtools-vision-style")?.remove();
+        if (!kind || (kind !== "blur" && !VISION[kind])) return "";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.id = "sail-devtools-vision";
+        svg.setAttribute("data-sail-devtools", "");
+        svg.setAttribute("style", "position:absolute;width:0;height:0;pointer-events:none");
+        const filter = document.createElementNS("http://www.w3.org/2000/svg", "filter");
+        filter.id = "sail-vision";
+        if (kind === "blur") {
+            const blur = document.createElementNS("http://www.w3.org/2000/svg", "feGaussianBlur");
+            blur.setAttribute("stdDeviation", "2");
+            filter.appendChild(blur);
+        } else {
+            const matrix = document.createElementNS("http://www.w3.org/2000/svg", "feColorMatrix");
+            matrix.setAttribute("type", "matrix");
+            matrix.setAttribute("values", VISION[kind]);
+            filter.appendChild(matrix);
+        }
+        svg.appendChild(filter);
+        document.documentElement.appendChild(svg);
+        const style = document.createElement("style");
+        style.id = "sail-devtools-vision-style";
+        style.setAttribute("data-sail-devtools", "");
+        style.textContent = "html{filter:url(#sail-vision)!important}";
+        document.documentElement.appendChild(style);
+        return "";
+    });
+
+    // Rendering: a user preference the page reads in its CSS and with
+    // matchMedia (reduced motion, more contrast…), as if it were set. The
+    // rules for it are copied to apply always.
+    const emulated = new Map();
+    const nativeMatchMedia = window.matchMedia;
+    const withEmulated = (query) => {
+        let out = String(query);
+        for (const [feature, value] of emulated) {
+            const pattern = new RegExp("\\(\\s*" + feature + "\\s*:\\s*([\\w-]+)\\s*\\)", "gi");
+            out = out.replace(pattern, (all, wanted) => wanted.toLowerCase() === value ? "(min-width: 0px)" : "(max-width: 0px)");
+        }
+        return out;
+    };
+    window.matchMedia = function (query) { return nativeMatchMedia.call(this, emulated.size ? withEmulated(query) : query); };
+    const emulateRules = (rules, out) => {
+        for (const rule of rules) {
+            const kind = rule.constructor?.name || "";
+            if (kind === "CSSMediaRule") {
+                const media = rule.media.mediaText;
+                const changed = withEmulated(media);
+                if (changed !== media) {
+                    let applies = false;
+                    try { applies = nativeMatchMedia.call(window, changed).matches; } catch (error) {}
+                    if (applies) out.push([...rule.cssRules].map((inner) => inner.cssText).join("\n"));
+                } else {
+                    emulateRules(rule.cssRules, out);
+                }
+            } else if (rule.cssRules && kind !== "CSSKeyframesRule" && kind !== "CSSStyleRule") {
+                emulateRules(rule.cssRules, out);
+            }
+        }
+    };
+    hidden("__sailEmulate", (feature, value) => {
+        if (value) emulated.set(feature, value); else emulated.delete(feature);
+        const css = [];
+        if (emulated.size) {
+            for (const { sheet } of sheetsOf(document.documentElement)) {
+                const rules = rulesOf(sheet);
+                if (rules) emulateRules(rules, css);
+            }
+        }
+        let style = document.getElementById("sail-devtools-emulate");
+        if (!style) {
+            style = document.createElement("style");
+            style.id = "sail-devtools-emulate";
+            style.setAttribute("data-sail-devtools", "");
+            document.documentElement.appendChild(style);
+        }
+        style.textContent = css.join("\n");
+        return "";
+    });
 
     // Rendering: lines around every element, to see the layout.
     hidden("__sailOutlines", (on) => {

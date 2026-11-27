@@ -92,6 +92,8 @@ pub struct Sources {
     pretty: bool,
     view: Option<View>,
     scroll: UniformListScrollHandle,
+    /// The search goes through every file, not the one in view.
+    everywhere: bool,
     /// A line to bring in sight once its file is read (or the first with
     /// these words), and the line lit.
     target: Option<(String, Target)>,
@@ -133,6 +135,26 @@ impl Sources {
         self.lit = None;
     }
 
+    /// The lines with these words in every file read: file, its name, line,
+    /// text.
+    fn search_all(&self, query: &str) -> Vec<(String, String, usize, String)> {
+        let lower = query.to_lowercase();
+        let mut found = Vec::new();
+        for file in &self.files {
+            let Some(Ok(text)) = self.texts.get(&file.key) else { continue };
+            for (number, line) in text.lines().enumerate() {
+                if line.to_lowercase().contains(&lower) {
+                    let name = if file.key == "document" { "Pagina".to_string() } else { file.name() };
+                    found.push((file.key.clone(), name, number + 1, line.trim().chars().take(200).collect()));
+                    if found.len() >= 500 {
+                        return found;
+                    }
+                }
+            }
+        }
+        found
+    }
+
     fn file(&self, key: &str) -> Option<SourceFile> {
         self.files.iter().find(|file| file.key == key).cloned().or_else(|| SourceFile::from_url(key))
     }
@@ -164,6 +186,20 @@ impl Browser {
             });
         })
         .detach();
+    }
+
+    /// The search through every file: those not read yet are read.
+    pub(super) fn toggle_everywhere(&mut self, cx: &mut Context<Self>) {
+        let Some(tools) = &mut self.devtools else { return };
+        tools.sources.everywhere = !tools.sources.everywhere;
+        if tools.sources.everywhere {
+            let missing: Vec<String> = tools.sources.files.iter().filter(|file| !tools.sources.texts.contains_key(&file.key)).map(|file| file.key.clone()).collect();
+            for key in missing {
+                let quoted = serde_json::to_string(&key).unwrap_or_default();
+                let _ = self.page_call(format!("__sailSource({quoted})"));
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn open_source(&mut self, key: String, cx: &mut Context<Self>) {
@@ -246,11 +282,36 @@ impl Browser {
             sources.target = None;
         }
 
-        let files: Vec<AnyElement> = sources
+        // The page's own files first, then each site's, under its name.
+        let mut listed: Vec<&SourceFile> = sources
             .files
             .iter()
             .filter(|file| filter.is_empty() || file.name().to_lowercase().contains(&filter) || file.url.to_lowercase().contains(&filter))
-            .map(|file| {
+            .collect();
+        let page_host = sources.files.first().map(SourceFile::host).unwrap_or_default();
+        listed.sort_by(|a, b| {
+            let rank = |file: &SourceFile| if file.key == "document" { 0 } else if file.inline || file.host() == page_host { 1 } else { 2 };
+            rank(a).cmp(&rank(b)).then_with(|| a.host().cmp(&b.host()))
+        });
+        let mut last_host: Option<String> = None;
+        let mut files: Vec<AnyElement> = Vec::new();
+        for file in listed {
+            let host = if file.inline || file.key == "document" { page_host.clone() } else { file.host() };
+            if last_host.as_ref() != Some(&host) {
+                files.push(
+                    div()
+                        .px(px(10.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(10.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(style::faint_text())
+                        .child(SharedString::from(if host.is_empty() { "pagina".to_string() } else { host.clone() }))
+                        .into_any_element(),
+                );
+                last_host = Some(host);
+            }
+            files.push({
                 let key = file.key.clone();
                 let chosen = sources.selected.as_ref() == Some(&file.key);
                 let (label, color) = kind_badge(&file.kind);
@@ -299,8 +360,8 @@ impl Browser {
                         )
                     })
                     .into_any_element()
-            })
-            .collect();
+            });
+        }
 
         let selected = sources.selected.clone().and_then(|key| sources.file(&key));
         let scroll = sources.scroll.clone();
@@ -310,8 +371,68 @@ impl Browser {
         let view_lines = sources.view.as_ref().filter(|view| Some(&view.key) == sources.selected.as_ref()).map(|view| (view.lines.len(), view.total));
         let widest = sources.view.as_ref().and_then(|view| view.widest);
         let kind = selected.as_ref().map(|file| file.kind.clone()).unwrap_or_default();
+        let everywhere = sources.everywhere;
+        let results = (everywhere && !query.trim().is_empty()).then(|| sources.search_all(query.trim()));
+        let unread = sources.files.iter().filter(|file| !matches!(sources.texts.get(&file.key), Some(Ok(_)))).count();
+        let search_row = |cx: &mut Context<Self>| {
+            div()
+                .flex_none()
+                .px(px(8.))
+                .py(px(5.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex_1().min_w_0().child(search_field(&code_search, "Cerca nel file")))
+                .child(chip("source-everywhere", "In tutti i file", everywhere).on_click(cx.listener(|this, _, _, cx| this.toggle_everywhere(cx))))
+        };
 
-        let viewer: AnyElement = match (selected.clone(), state) {
+        let viewer: AnyElement = if let Some(results) = results {
+            let count = results.len();
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(search_row(cx))
+                .child(
+                    div()
+                        .px(px(12.))
+                        .pb(px(4.))
+                        .text_size(px(10.5))
+                        .text_color(style::faint_text())
+                        .child(SharedString::from(format!(
+                            "{count} righe trovate{}",
+                            if unread > 0 { format!(" · {unread} file ancora da leggere") } else { String::new() }
+                        ))),
+                )
+                .child(
+                    div().id("source-results").flex_1().min_h_0().overflow_y_scroll().children(results.into_iter().enumerate().map(|(index, (key, name, line, text))| {
+                        let opened = key.clone();
+                        div()
+                            .id(("source-result", index))
+                            .px(px(12.))
+                            .py(px(4.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .border_b_1()
+                            .border_color(style::veil(0.04))
+                            .cursor_pointer()
+                            .hover(|row| row.bg(style::veil(0.04)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(tools) = &mut this.devtools {
+                                    tools.sources.everywhere = false;
+                                    tools.sources.go_to(opened.clone(), line);
+                                }
+                                this.open_source(opened.clone(), cx);
+                            }))
+                            .child(div().text_size(px(10.5)).text_color(style::faint_text()).child(SharedString::from(format!("{name}:{line}"))))
+                            .child(div().font_family(MONO).text_size(px(11.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(text)))
+                    })),
+                )
+                .into_any_element()
+        } else {
+            match (selected.clone(), state) {
             (None, _) => empty("Scegli un file qui sopra."),
             (Some(_), None | Some(None)) => empty("Lettura del file…"),
             (Some(_), Some(Some(Err(error)))) => {
@@ -374,7 +495,7 @@ impl Browser {
                                 ))
                             }),
                     )
-                    .child(div().flex_none().px(px(8.)).py(px(5.)).child(search_field(&code_search, "Cerca nel file")))
+                    .child(search_row(cx))
                     .child(
                         uniform_list(
                             "source-lines",
@@ -404,6 +525,7 @@ impl Browser {
                         .min_h_0(),
                     )
                     .into_any_element()
+            }
             }
         };
 

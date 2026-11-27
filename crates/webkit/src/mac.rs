@@ -2182,6 +2182,12 @@ impl WebView {
         });
         self.view.setAppearance(appearance.as_deref());
     }
+
+    /// The page drawn for another medium (`print`), or for the screen.
+    pub fn set_media_type(&self, media: Option<&str>) {
+        let media = media.map(NSString::from_str);
+        unsafe { self.view.setMediaType(media.as_deref()) };
+    }
 }
 
 /// Reads an address's text outside the page, where the page may not

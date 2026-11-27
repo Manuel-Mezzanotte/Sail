@@ -46,6 +46,71 @@ fn fact(ok: Option<bool>, text: impl Into<SharedString>, value: impl Into<Shared
         .into_any_element()
 }
 
+/// The same page, its fragment aside.
+fn same_page(a: &str, b: &str) -> bool {
+    a.split('#').next() == b.split('#').next()
+}
+
+/// The headers that make a page safer: each there (with its value) or
+/// missing, with what it is for.
+fn security_headers(headers: Option<&[(String, String)]>, https: bool) -> Vec<AnyElement> {
+    let Some(headers) = headers else {
+        return vec![
+            div()
+                .text_size(px(11.5))
+                .text_color(style::faint_text())
+                .child("Le intestazioni della pagina si leggono quando arriva con gli strumenti aperti: ricaricala.")
+                .into_any_element(),
+        ];
+    };
+    let find = |name: &str| headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone());
+    let wanted: [(&str, &str, bool); 9] = [
+        ("Strict-Transport-Security", "solo https d'ora in poi (HSTS)", https),
+        ("Content-Security-Policy", "da dove possono venire script e altro", true),
+        ("X-Content-Type-Options", "niente indovinare il tipo dei file", true),
+        ("X-Frame-Options", "chi può mostrarla in un riquadro", false),
+        ("Referrer-Policy", "cosa sa un sito di chi arriva da qui", true),
+        ("Permissions-Policy", "fotocamera, microfono, posizione…", false),
+        ("Cross-Origin-Opener-Policy", "finestre di altri siti tenute a parte", false),
+        ("Cross-Origin-Embedder-Policy", "solo risorse che lo consentono", false),
+        ("Cross-Origin-Resource-Policy", "chi può caricarla", false),
+    ];
+    let mut rows = Vec::new();
+    for (name, meaning, expected) in wanted {
+        let value = find(name);
+        // A frame policy can also come from the CSP.
+        let covered = name == "X-Frame-Options" && find("Content-Security-Policy").is_some_and(|csp| csp.contains("frame-ancestors"));
+        let ok = match (&value, expected) {
+            (Some(_), _) => Some(true),
+            (None, true) if !covered => Some(false),
+            _ => None,
+        };
+        rows.push(
+            div()
+                .py(px(3.))
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .border_b_1()
+                .border_color(style::veil(0.04))
+                .child(fact(ok, name, if value.is_some() { "presente" } else if covered { "dalla CSP" } else { "assente" }))
+                .child(
+                    div()
+                        .pl(px(20.))
+                        .text_size(px(10.5))
+                        .text_color(style::faint_text())
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_family(if value.is_some() { MONO } else { ".SystemUIFont" })
+                        .child(SharedString::from(value.map(|value| value.chars().take(300).collect::<String>()).unwrap_or_else(|| meaning.to_string()))),
+                )
+                .into_any_element(),
+        );
+    }
+    rows
+}
+
 fn date(seconds: Option<f64>) -> String {
     match seconds {
         Some(seconds) => {
@@ -170,6 +235,14 @@ impl Browser {
                 ],
             ));
         }
+
+        // What the server says of the page's safety, in its answer's headers.
+        let document = tools
+            .requests
+            .iter()
+            .rev()
+            .find(|request| request.kind == super::Kind::Document && !request.response_headers.is_empty() && same_page(&request.url, &url));
+        cards.push(card("Intestazioni di sicurezza", security_headers(document.map(|request| request.response_headers.as_slice()), https)));
 
         // Plain http inside the page.
         cards.push(card(
