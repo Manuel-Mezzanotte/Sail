@@ -275,6 +275,8 @@ pub struct Devtools {
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
     elements_scroll: UniformListScrollHandle,
+    /// The tree has the keyboard: the arrows move in it.
+    tree_focus: gpui::FocusHandle,
     tree: elements::Tree,
     sources: sources::Sources,
     perf: performance::Perf,
@@ -561,6 +563,7 @@ impl Browser {
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
             elements_scroll: UniformListScrollHandle::new(),
+            tree_focus: cx.focus_handle(),
             tree: elements::Tree::default(),
             sources: sources::Sources::default(),
             perf: performance::Perf::default(),
@@ -659,6 +662,15 @@ impl Browser {
                 self.load_pane(cx);
             }
             None if argument == "pick" => self.toggle_picker(cx),
+            // The elements' tree moved sideways by this many points.
+            None if argument.starts_with("scroll-x ") => {
+                let x: f32 = argument["scroll-x ".len()..].trim().parse().unwrap_or(0.);
+                if let Some(tools) = &self.devtools {
+                    let handle = tools.elements_scroll.0.borrow().base_handle.clone();
+                    let offset = handle.offset();
+                    handle.set_offset(gpui::point(px(-x), offset.y));
+                }
+            }
             None if argument == "device" => self.toggle_device(cx),
             None if argument == "fps" => {
                 let _ = self.page_call("__sailFps()".into());

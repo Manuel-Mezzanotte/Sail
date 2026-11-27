@@ -56,6 +56,8 @@ struct View {
     /// Line number and text.
     lines: Vec<(usize, String)>,
     total: usize,
+    /// The longest line shown, which sets how far it scrolls sideways.
+    widest: Option<usize>,
 }
 
 #[derive(Default)]
@@ -163,13 +165,18 @@ impl Browser {
             let laid = if sources.pretty { lay_out(text, &kind) } else { text.clone() };
             let total = laid.lines().count();
             let lower = query.to_lowercase();
-            let lines = laid
+            let lines: Vec<(usize, String)> = laid
                 .lines()
                 .enumerate()
                 .filter(|(_, line)| lower.is_empty() || line.to_lowercase().contains(&lower))
                 .map(|(number, line)| (number + 1, line.chars().take(1200).collect::<String>()))
                 .collect();
-            sources.view = Some(View { key: key.clone(), pretty: sources.pretty, query: query.clone(), lines, total });
+            let widest = lines
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, (_, line))| line.chars().count())
+                .map(|(index, _)| index);
+            sources.view = Some(View { key: key.clone(), pretty: sources.pretty, query: query.clone(), lines, total, widest });
         }
 
         let files: Vec<AnyElement> = sources
@@ -232,6 +239,7 @@ impl Browser {
         let state = sources.selected.as_ref().map(|key| sources.texts.get(key).cloned());
         let pretty = sources.pretty;
         let view_lines = sources.view.as_ref().filter(|view| Some(&view.key) == sources.selected.as_ref()).map(|view| (view.lines.len(), view.total));
+        let widest = sources.view.as_ref().and_then(|view| view.widest);
         let kind = selected.as_ref().map(|file| file.kind.clone()).unwrap_or_default();
 
         let viewer: AnyElement = match (selected.clone(), state) {
@@ -313,6 +321,8 @@ impl Browser {
                                     .collect::<Vec<_>>()
                             }),
                         )
+                        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                        .with_width_from_item(widest)
                         .flex_1()
                         .min_h_0(),
                     )
@@ -458,7 +468,7 @@ fn code_line(number: usize, line: &str, kind: &str, gutter: f32, state: &mut Hig
         .h(px(18.))
         .flex()
         .items_center()
-        .overflow_hidden()
+        .pr(px(16.))
         .whitespace_nowrap()
         .font_family(MONO)
         .text_size(px(11.5))

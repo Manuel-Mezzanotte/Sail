@@ -18,6 +18,8 @@ use crate::style;
 use crate::widgets::sized_icon;
 
 const ROW: f32 = 22.;
+/// An attribute's value, at most, in the tree.
+const MOST_VALUE: usize = 240;
 /// Each level of the tree, further in.
 const INDENT: f32 = 11.;
 
@@ -180,6 +182,20 @@ impl Tree {
     }
 }
 
+/// About how many points a node's row takes, to find the widest.
+fn node_width(node: &Node) -> usize {
+    let chars = match node {
+        Node::Element { tag, attrs, inline, .. } => {
+            tag.len() * 2
+                + 5
+                + attrs.iter().map(|(name, value)| name.len() + value.chars().count().min(MOST_VALUE) + 4).sum::<usize>()
+                + inline.as_ref().map(|text| text.chars().count()).unwrap_or(0)
+        }
+        Node::Text(text) | Node::Comment(text) => text.chars().count() + 4,
+    };
+    chars * 7
+}
+
 /// A path as JavaScript reads it.
 fn js_path(path: &[usize]) -> String {
     serde_json::to_string(path).unwrap_or_else(|_| "[]".into())
@@ -290,6 +306,51 @@ impl Browser {
         }
     }
 
+    /// The arrows in the tree, as in Chrome: up and down to the element
+    /// before or after, right to open (then into it), left to close (then
+    /// to its parent). True when the key was one of them.
+    fn tree_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(tools) = &self.devtools else { return false };
+        let rows = tools.tree.rows();
+        let elements: Vec<&(Vec<usize>, usize, Node)> = rows.iter().filter(|(_, _, node)| matches!(node, Node::Element { .. })).collect();
+        let selected = tools.tree.selected.clone();
+        let at = selected.as_ref().and_then(|path| elements.iter().position(|(row, _, _)| row == path));
+        let target: Option<Vec<usize>> = match (key, at) {
+            ("down", None) | ("up", None) => elements.first().map(|(path, _, _)| path.clone()),
+            ("down", Some(at)) => elements.get(at + 1).map(|(path, _, _)| path.clone()),
+            ("up", Some(at)) => at.checked_sub(1).and_then(|at| elements.get(at)).map(|(path, _, _)| path.clone()),
+            ("right", Some(at)) => {
+                let (path, _, node) = elements[at];
+                if node.opens() && !tools.tree.open.contains(path) {
+                    let path = path.clone();
+                    self.open_node(path, cx);
+                    return true;
+                }
+                elements.get(at + 1).filter(|(child, _, _)| child.len() > path.len()).map(|(child, _, _)| child.clone())
+            }
+            ("left", Some(at)) => {
+                let (path, _, _) = elements[at];
+                if tools.tree.open.contains(path) {
+                    let path = path.clone();
+                    if let Some(tools) = &mut self.devtools {
+                        tools.tree.open.remove(&path);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                (!path.is_empty()).then(|| path[..path.len() - 1].to_vec())
+            }
+            _ => return false,
+        };
+        if let Some(target) = target {
+            if let Some(row) = rows.iter().position(|(row, _, _)| *row == target) {
+                tools.elements_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            }
+            self.select_node(target, cx);
+        }
+        true
+    }
+
     /// Chooses an element: it is lit in the page and told in full below.
     fn select_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
@@ -387,7 +448,15 @@ impl Browser {
     pub(super) fn render_elements(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tools = self.devtools.as_ref().expect("open");
         let tree = &tools.tree;
-        let count = tree.rows().len();
+        let all_rows = tree.rows();
+        let count = all_rows.len();
+        // The widest row sets how far the tree scrolls sideways.
+        let widest = all_rows
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (_, depth, node))| depth * INDENT as usize + node_width(node))
+            .map(|(index, _)| index);
+        let tree_focus = tools.tree_focus.clone();
         let picking = tree.picking;
         let scroll = tools.elements_scroll.clone();
         let detail = tree.detail.clone();
@@ -416,6 +485,12 @@ impl Browser {
             } else {
                 div()
                     .id("dom-tree")
+                    .track_focus(&tree_focus)
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if this.tree_key(&event.keystroke.key, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -448,6 +523,8 @@ impl Browser {
                     }),
                 )
                 .track_scroll(&scroll)
+                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item(widest)
                 .flex_1()
                 .min_h_0()
                     )
@@ -505,7 +582,7 @@ fn node_row(
                 pieces.push(piece(format!(" {name}"), name_color()));
                 if !value.is_empty() {
                     pieces.push(piece("=\"", punctuation));
-                    pieces.push(piece(value.chars().take(80).collect::<String>(), value_color()));
+                    pieces.push(piece(value.chars().take(MOST_VALUE).collect::<String>(), value_color()));
                     pieces.push(piece("\"", punctuation));
                 }
             }
@@ -534,8 +611,7 @@ fn node_row(
         .flex()
         .items_center()
         .pl(px(6. + depth as f32 * INDENT))
-        .pr(px(8.))
-        .overflow_hidden()
+        .pr(px(16.))
         .whitespace_nowrap()
         .font_family(MONO)
         .text_size(px(11.5))
@@ -547,7 +623,10 @@ fn node_row(
                 this.mark_node(Some(&hovered));
             }
         }))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(tools) = &this.devtools {
+                window.focus(&tools.tree_focus, cx);
+            }
             if element {
                 this.select_node(path.clone(), cx);
             }
