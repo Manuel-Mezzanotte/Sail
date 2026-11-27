@@ -75,6 +75,11 @@ impl Browser {
                     .on_click(cx.listener(|this, _, window, cx| this.on_focus_address(&FocusAddress, window, cx)))
                     .child(sized_icon("icons/search.svg", style::muted(), 17.)),
             )
+            .child(
+                square("compact-home")
+                    .on_click(cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)))
+                    .child(sized_icon("icons/house.svg", style::muted(), 17.)),
+            )
             .child(div().my(px(8.)).w(px(28.)).h(px(1.)).flex_none().bg(style::veil(0.10)))
             .child(
                 square("compact-new-tab")

@@ -108,7 +108,8 @@ actions!(
         ShowActivities,
         ShowNotes,
         ShowTime,
-        ChooseBackdropPicture
+        ChooseBackdropPicture,
+        GoHome
     ]
 );
 
@@ -2667,6 +2668,26 @@ impl Browser {
     pub fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
         self.resizing = None;
         crate::settings::update(cx, |settings| settings.sidebar_width = crate::style::SIDEBAR_WIDTH);
+        cx.notify();
+    }
+
+    /// ⇧⌘H: home, the new tab with its backdrop: an empty tab of the
+    /// space if there is one, else a new one, without the command bar.
+    pub(super) fn on_go_home(&mut self, _: &GoHome, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab().is_some_and(|tab| !tab.opened()) {
+            return;
+        }
+        let space = self.current_space().id;
+        let empty = self
+            .tabs
+            .iter()
+            .find(|tab| !tab.opened() && tab.place == Place::Space(space))
+            .map(|tab| tab.id);
+        match empty {
+            Some(id) => self.activate(Some(id), window, cx),
+            None => self.open_tab(None, window, cx),
+        }
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 
 /// How narrow and how wide the sidebar may be dragged.
-pub const SIDEBAR_MIN: f32 = 220.;
+pub const SIDEBAR_MIN: f32 = 236.;
 pub const SIDEBAR_MAX: f32 = 420.;
 
 /// The waits before an idle tab sleeps the settings offer, in minutes;

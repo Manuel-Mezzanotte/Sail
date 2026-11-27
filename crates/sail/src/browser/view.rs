@@ -144,6 +144,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_show_time))
             .on_action(cx.listener(Self::on_set_backdrop))
             .on_action(cx.listener(Self::on_choose_backdrop_picture))
+            .on_action(cx.listener(Self::on_go_home))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -516,12 +517,20 @@ impl Browser {
         )
     }
 
-    fn render_page_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    fn render_page_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 4] {
         let tab = self.active_tab();
         let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
         let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
         let opened = tab.is_some_and(Tab::opened);
         [
+            // Home: the new tab with its backdrop.
+            icon_button(
+                "home",
+                "icons/house.svg",
+                true,
+                cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)),
+            )
+            .into_any_element(),
             icon_button(
                 "back",
                 "icons/arrow-left.svg",

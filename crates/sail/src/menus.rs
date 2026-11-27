@@ -12,7 +12,7 @@ use crate::browser::{
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
     Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
     AddToDock, EditBoost, EndSplit, ReaderMode, ShowArchive, ShowInspector, StopLoading, TranslatePage, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
-    TogglePictureInPicture, ToggleSidebar, ShowDownloads, ShowActivities, ShowNotes, ShowTime, ViewSource, ZoomIn, ZoomOut, ZoomReset,
+    TogglePictureInPicture, ToggleSidebar, GoHome, ShowDownloads, ShowActivities, ShowNotes, ShowTime, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About, ShowMemoryLog, LogMemoryNow]);
@@ -64,6 +64,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-f", Find, None),
         KeyBinding::new("cmd-s", ToggleSidebar, None),
         KeyBinding::new("cmd-shift-j", ShowDownloads, None),
+        KeyBinding::new("cmd-shift-h", GoHome, None),
         KeyBinding::new("cmd-shift-k", ShowActivities, None),
         KeyBinding::new("cmd-shift-e", ShowNotes, None),
         KeyBinding::new("cmd-shift-u", ShowTime, None),
@@ -181,6 +182,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Ingrandisci", ZoomIn),
             MenuItem::action("Riduci", ZoomOut),
             MenuItem::separator(),
+            MenuItem::action("Home", GoHome),
             MenuItem::action("Indietro", GoBack),
             MenuItem::action("Avanti", GoForward),
             MenuItem::separator(),
