@@ -75,6 +75,8 @@ pub enum WebEvent {
     Blocked { tab: TabId, host: String },
     /// The pointer moved onto a link (its address) or off every link.
     Hover(TabId, Option<String>),
+    /// WebKit's inspector opened on this tab's page.
+    InspectorOpened(TabId),
     /// A link or a response of this tab became a download.
     #[cfg(target_os = "macos")]
     DownloadStarted { tab: TabId, download: Download },

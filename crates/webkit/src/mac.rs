@@ -565,6 +565,13 @@ define_class!(
         /// WebKit's private UI delegate call for the picture-in-picture
         /// window's return button. WebKit puts the video back by itself;
         /// Sail shows its tab.
+        /// WebKit's inspector opened on the page, from the menu or the
+        /// right click: it gets Sail's look.
+        #[unsafe(method(_webView:didAttachLocalInspector:))]
+        fn did_attach_inspector(&self, _web_view: &WKWebView, _inspector: &AnyObject) {
+            self.send(WebEvent::InspectorOpened(self.ivars().tab));
+        }
+
         #[unsafe(method(_webViewFullscreenMayReturnToInline:))]
         fn may_return_to_inline(&self, _web_view: &WKWebView) {
             self.send(WebEvent::PipReturn(self.ivars().tab));
@@ -1511,6 +1518,33 @@ impl WebView {
         if let Some(inspector) = unsafe { inspector.as_ref() } {
             let _: () = unsafe { msg_send![inspector, show] };
         }
+    }
+
+    /// Gives WebKit's inspector of this page Sail's look: a style sheet
+    /// laid over its own, the midnight one while Sail is `dark`. False
+    /// while the inspector is not there (or WebKit does not say where its
+    /// view is).
+    pub fn style_inspector(&self, dark: bool) -> bool {
+        let css = if dark {
+            concat!(include_str!("inspector-dark.css"), include_str!("inspector.css"))
+        } else {
+            include_str!("inspector.css")
+        };
+        let inspector: *mut AnyObject = unsafe { msg_send![&*self.view, _inspector] };
+        let Some(inspector) = (unsafe { inspector.as_ref() }) else { return false };
+        let can_tell: bool = unsafe { msg_send![inspector, respondsToSelector: sel!(inspectorWebView)] };
+        if !can_tell {
+            return false;
+        }
+        let view: *mut WKWebView = unsafe { msg_send![inspector, inspectorWebView] };
+        let Some(view) = (unsafe { view.as_ref() }) else { return false };
+        let css = serde_json::to_string(css).unwrap_or_default();
+        let script = format!(
+            "(()=>{{let s=document.getElementById('sail-theme');if(!s){{s=document.createElement('style');\
+             s.id='sail-theme';(document.head||document.documentElement).appendChild(s);}}s.textContent={css};}})();"
+        );
+        unsafe { view.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None) };
+        true
     }
 
     /// ⌘⇧R: the page again, without what is cached.

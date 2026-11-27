@@ -470,6 +470,15 @@ Comandi di prova: `activity <testo>`, `note [file.md]`, `launcher`, `focus <minu
 
 Memoria (build release, una pagina): la nuova scheda col cielo nuovo 154 MB contro 149 di prima; i pannelli non tengono memoria. Sail resta nella solita oscillazione della grafica di GPUI (fino a circa 270 MB per qualche secondo, poi torna giù).
 
+### L'ispettore web con l'aspetto di Sail
+
+Dal 27 novembre l'ispettore di WebKit (menu Sviluppo, ⌥⌘I, o clic destro «Ispeziona elemento») ha i colori di Sail. Non è un ispettore nuovo: è quello di WebKit, che è una pagina HTML (`inspector-resource:///Main.html`, in `WebInspectorUI.framework`), con sopra un foglio di stile di Sail:
+- `WebView::style_inspector` (`mac.rs`) prende la vista dell'ispettore col metodo privato `inspectorWebView` di `_WKInspector` e ci aggiunge uno `<style id="sail-theme">` (ogni volta lo rimpiazza, quindi si può ripetere);
+- quando l'ispettore si apre WebKit chiama il metodo privato del delegato `_webView:didAttachLocalInspector:` (`WebEvent::InspectorOpened`), anche dal clic destro; Sail allora applica lo stile più volte nei primi 3 secondi, perché la pagina dell'ispettore si carica un attimo dopo (`Browser::style_inspector`);
+- `webkit/src/inspector-dark.css` mette le variabili di colore dell'ispettore (`--background-color`, `--text-color`, `--selected-background-color`, `--tab-bar-background`…) ai blu di Sail, arrotonda le schede, assottiglia le barre di scorrimento e ammorbidisce i colori del codice; si usa solo quando Sail non è sul tema chiaro. `inspector.css` mette il codice in SF Mono sempre. **Dentro l'ispettore `prefers-color-scheme: dark` non scatta**: per questo il tema scuro lo sceglie Sail.
+
+Per verificare: le foto della finestra di prova vengono scurissime, meglio misurare i pixel (prima `#424242`, dopo `#0E1A31`).
+
 ### Colori e misure
 
 In `crates/sail/src/style.rs`: il blu notte del marchio (sfondo da `#0F1B33` a `#070B14`, pannello `#0B1426`, riquadri sospesi `#16223B`), barra laterale larga 248 punti, 8 punti di margine attorno alla pagina, riga dei pulsanti della finestra alta 44 punti. L'autore ama i fondi continui con sfumature e poca roba in vista.

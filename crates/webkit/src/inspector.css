@@ -1,0 +1,12 @@
+/* Sail's touches to WebKit's Web Inspector in every appearance. */
+
+/* Code in SF Mono, in both appearances. */
+.CodeMirror,
+.console-messages,
+.console-prompt,
+.tree-outline.dom,
+.source-code,
+.syntax-highlighted,
+.spreadsheet-style-declaration-editor {
+    font-family: "SF Mono", ui-monospace, Menlo, monospace !important;
+}

@@ -157,10 +157,29 @@ impl Browser {
         sail_webkit::system::share(self.host, rect, &tab.url);
     }
 
-    pub(super) fn on_show_inspector(&mut self, _: &ShowInspector, _: &mut Window, _: &mut Context<Self>) {
-        if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
-            web.show_inspector();
+    pub(super) fn on_show_inspector(&mut self, _: &ShowInspector, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab().filter(|tab| tab.web.is_some()) {
+            let id = tab.id;
+            if let Some(web) = &tab.web {
+                web.show_inspector();
+            }
+            self.style_inspector(id, cx);
         }
+    }
+
+    /// Gives the inspector of a tab Sail's look. Its page loads a moment
+    /// after it opens, and a style sheet given too early is lost: a few
+    /// tries, each replacing the one before.
+    pub(super) fn style_inspector(&mut self, id: TabId, cx: &mut Context<Self>) {
+        let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) else { return };
+        let dark = !crate::style::is_light();
+        cx.spawn(async move |_, cx| {
+            for wait in [0u64, 250, 700, 1500, 3000] {
+                cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                web.style_inspector(dark);
+            }
+        })
+        .detach();
     }
 
     /// The page's HTML, as it is now, in a tab of its own.

@@ -2099,6 +2099,7 @@ impl Browser {
                 }
             }
             WebEvent::Hover(id, url) => self.show_link(id, url),
+            WebEvent::InspectorOpened(id) => self.style_inspector(id, cx),
             WebEvent::Blocked { tab, host } => {
                 crate::stats::blocked(cx);
                 if let Some(tab) = self.tab_mut(tab) {
