@@ -72,6 +72,10 @@ pub struct Settings {
     /// `dark` (Mezzanotte), `sky` (Cielo), `light`, or `system` to follow
     /// macOS between the dark and the light one.
     pub theme: String,
+    /// What the new tab shows behind it: `sky`, `none`, or `image`.
+    pub new_tab_background: String,
+    /// The picture of the author's for the new tab, copied into Sail's data.
+    pub new_tab_image: Option<std::path::PathBuf>,
     /// The sites the focus keeps away; `None` for Sail's list.
     #[serde(default)]
     pub focus_sites: Option<Vec<String>>,
@@ -109,6 +113,8 @@ impl Default for Settings {
             glass: true,
             focus_sites: None,
             focus_until: None,
+            new_tab_background: "sky".into(),
+            new_tab_image: None,
         }
     }
 }

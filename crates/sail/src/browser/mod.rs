@@ -107,7 +107,8 @@ actions!(
         ShowAdblock,
         ShowActivities,
         ShowNotes,
-        ShowTime
+        ShowTime,
+        ChooseBackdropPicture
     ]
 );
 
@@ -168,6 +169,11 @@ pub struct MoveTabToNewWindow(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
+
+/// The new tab's backdrop: `sky`, `none` or `image`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct SetBackdrop(pub String);
 
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -869,6 +875,11 @@ impl Browser {
             }
             // An empty tab in view: the new tab's page.
             "blank" => self.open_tab(None, window, cx),
+            // The new tab's backdrop: `sky`, `none`, or a picture's path.
+            "backdrop" => match argument.as_str() {
+                "sky" | "none" | "image" => crate::backdrop::set(&argument, cx),
+                path => crate::backdrop::use_picture(std::path::PathBuf::from(path), cx),
+            },
             // The launcher, as ⌘⇧Space opens it.
             "launcher" => self.open_palette(PaletteMode::Launcher, window, cx),
             // A new note in its editor.

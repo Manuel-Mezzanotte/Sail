@@ -325,6 +325,19 @@ impl SettingsView {
                 }),
             )
         });
+        let has_picture = settings.new_tab_image.as_ref().is_some_and(|path| path.exists());
+        let backdrops = [("sky", "Cielo dell'ora"), ("none", "Nessuno"), ("image", "La mia immagine")]
+            .into_iter()
+            .filter(|(id, _)| *id != "image" || has_picture)
+            .map(|(id, label)| {
+                chip(
+                    SharedString::from(format!("backdrop-{id}")),
+                    label,
+                    settings.new_tab_background == id,
+                    cx.listener(move |_, _, _, cx| crate::backdrop::set(id, cx)),
+                )
+            })
+            .collect::<Vec<_>>();
         vec![
             group(
                 "Aspetto",
@@ -348,6 +361,17 @@ impl SettingsView {
                         )
                         .into_any_element(),
                         false,
+                    ),
+                    row(
+                        "Sfondo della nuova scheda",
+                        Some("Il cielo dell'ora tessuto di caratteri, nessuno sfondo, o una tua immagine."),
+                        div().flex().flex_wrap().gap(px(6.)).children(backdrops).child(
+                            button("backdrop-choose", "Scegli un'immagine…", true, false, |_, _, cx| {
+                                crate::backdrop::choose_picture(cx)
+                            }),
+                        )
+                        .into_any_element(),
+                        true,
                     ),
                 ],
             ),

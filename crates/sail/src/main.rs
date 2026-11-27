@@ -5,6 +5,7 @@
 
 mod adblock;
 mod archive;
+mod backdrop;
 mod browser;
 mod clock;
 mod day;
