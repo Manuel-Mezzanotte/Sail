@@ -653,6 +653,8 @@ pub struct Browser {
     devtools: Option<devtools::Devtools>,
     /// Their edge is being dragged.
     devtools_resizing: bool,
+    /// What was typed in their console, kept while the window is open.
+    console_history: Vec<String>,
     /// The window's title as last set, and the address last handed to
     /// Handoff.
     window_title: String,
@@ -805,6 +807,7 @@ impl Browser {
             note_editor: None,
             devtools: None,
             devtools_resizing: false,
+            console_history: Vec::new(),
             popover_closed: None,
             popover_kind: None,
             width_motion: crate::motion::Motion::at({

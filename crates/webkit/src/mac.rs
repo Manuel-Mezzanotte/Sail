@@ -1665,10 +1665,16 @@ impl WebView {
     /// expression shows its value as the console would; statements run
     /// as they are.
     pub fn devtools_eval(&self, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let shown = format!("window.__sailShow ? window.__sailShow(({code}\n)) : String(({code}\n))");
+        self.devtools_eval_raw(&shown, code, done);
+    }
+
+    /// Runs `wrapped`; when it is not an expression, `code` as statements.
+    fn devtools_eval_raw(&self, wrapped: &str, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let view = self.view.clone();
         let raw = code.to_string();
-        let shown = format!("window.__sailShow ? window.__sailShow(({code}\n)) : String(({code}\n))");
+        let shown = wrapped.to_string();
         let done = Rc::new(RefCell::new(Some(done)));
         let run = move |script: &str, retry: Option<String>| {
             let done = done.clone();
@@ -1717,6 +1723,64 @@ impl WebView {
             };
         };
         run(&shown, Some(raw));
+    }
+
+    /// Runs what was typed in the console: the value it gives, told as
+    /// Sail's tools describe values (JSON), or as text when the code was
+    /// statements. Code with `await` runs as an async function.
+    pub fn devtools_run(&self, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        if code.contains("await") {
+            let body = format!(
+                "const value = await (async () => {{ return ({code}\n); }})();\nreturn window.__sailDescribe ? __sailDescribe(value) : String(value);"
+            );
+            let raw = code.to_string();
+            let view = self.view.clone();
+            let done = Rc::new(RefCell::new(Some(done)));
+            let again = done.clone();
+            let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                let is_syntax = unsafe { error.as_ref() }.is_some_and(|error| {
+                    let info = unsafe { error.userInfo() };
+                    info.objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+                        .and_then(|message| message.downcast::<NSString>().ok())
+                        .is_some_and(|message| message.to_string().contains("SyntaxError"))
+                });
+                if is_syntax {
+                    // Statements: they run as they are.
+                    let again = again.clone();
+                    let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+                        if let Some(done) = again.borrow_mut().take() {
+                            done(eval_outcome(result, error));
+                        }
+                    });
+                    unsafe {
+                        view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                            &NSString::from_str(&raw),
+                            None,
+                            None,
+                            &WKContentWorld::pageWorld(MainThreadMarker::from(&*view)),
+                            Some(&handler),
+                        )
+                    };
+                    return;
+                }
+                if let Some(done) = done.borrow_mut().take() {
+                    done(eval_outcome(result, error));
+                }
+            });
+            unsafe {
+                self.view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(&body),
+                    None,
+                    None,
+                    &WKContentWorld::pageWorld(mtm),
+                    Some(&handler),
+                )
+            };
+            return;
+        }
+        let described = format!("window.__sailDescribe ? __sailDescribe(({code}\n)) : String(({code}\n))");
+        self.devtools_eval_raw(&described, code, done);
     }
 
     /// The cookies of this page's store whose domain matches `host`.

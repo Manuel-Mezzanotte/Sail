@@ -285,6 +285,7 @@ impl Devtools {
                         source: "Rete".into(),
                         at: now(),
                         repeat: 1,
+                        ..Default::default()
                     }
                 });
                 if let Some(line) = line {

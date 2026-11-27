@@ -23,6 +23,10 @@
         if (!timer) timer = setTimeout(flush, 200);
     };
 
+    // An element of the page (not one of their prototypes).
+    const isElement = (value) => {
+        try { return typeof Element !== "undefined" && value instanceof Element && value.nodeType === 1; } catch (error) { return false; }
+    };
     // A value as the console shows it, a few levels deep.
     const show = (value, depth = 0) => {
         try {
@@ -33,8 +37,11 @@
             if (type === "number" || type === "boolean" || type === "bigint") return String(value);
             if (type === "symbol") return value.toString();
             if (type === "function") return "ƒ " + (value.name || "anonima") + "()";
+            // A prototype, by the name of what it makes.
+            if (Object.prototype.hasOwnProperty.call(value, "constructor") && typeof value.constructor === "function"
+                && value.constructor.prototype === value) return value.constructor.name || "Object";
             if (value instanceof Error) return value.name + ": " + value.message + (value.stack ? "\n" + value.stack : "");
-            if (typeof Element !== "undefined" && value instanceof Element) {
+            if (isElement(value)) {
                 const classes = typeof value.className === "string" && value.className.trim()
                     ? "." + value.className.trim().split(/\s+/).join(".") : "";
                 return "<" + value.tagName.toLowerCase() + (value.id ? "#" + value.id : "") + classes + ">";
@@ -42,6 +49,10 @@
             if (value instanceof Promise) return "Promise";
             if (value instanceof Map) return "Map(" + value.size + ")";
             if (value instanceof Set) return "Set(" + value.size + ")";
+            // Lists of the page (children, querySelectorAll…), by their length.
+            if (!Array.isArray(value) && typeof value.length === "number" && typeof value[Symbol.iterator] === "function") {
+                return (value.constructor?.name || "Lista") + "(" + value.length + ")";
+            }
             if (depth > 2) return Array.isArray(value) ? "[…]" : "{…}";
             if (Array.isArray(value)) {
                 return "[" + value.slice(0, 50).map((item) => show(item, depth + 1)).join(", ")
@@ -57,14 +68,50 @@
     };
     Object.defineProperty(window, "__sailShow", { value: show, enumerable: false });
 
-    // Where a console call came from: the first page script on the stack.
-    const caller = () => {
-        const lines = (new Error().stack || "").split("\n").slice(2);
+    // Where a call came from: the first page script on the stack, past
+    // `skip` frames of the tools' own (which carry the page's address too).
+    const caller = (skip = 2) => {
+        const lines = (new Error().stack || "").split("\n").slice(skip);
         for (const line of lines) {
             const found = line.match(/(https?:\/\/[^\s)]+)/);
             if (found) return found[1];
         }
         return "";
+    };
+
+    // The listeners the page adds, by target, for the elements' listeners
+    // and getEventListeners(): those added since the tools opened (a page
+    // loaded with them open shows them all).
+    const listenersOf = new WeakMap();
+    const nativeAdd = EventTarget.prototype.addEventListener;
+    const nativeRemove = EventTarget.prototype.removeEventListener;
+    // The tools' own listeners, kept out of the page's.
+    const listen = (target, ...args) => nativeAdd.apply(target, args);
+    const unlisten = (target, ...args) => nativeRemove.apply(target, args);
+    const captureOf = (options) => typeof options === "boolean" ? options : !!options?.capture;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+        try {
+            // The page's own: the tools' listeners come from no address.
+            const src = listener ? caller() : "";
+            if (src) {
+                const list = listenersOf.get(this) || [];
+                const capture = captureOf(options);
+                if (!list.some((entry) => entry.type === type && entry.listener === listener && entry.capture === capture)) {
+                    list.push({ type: String(type), listener, capture, once: !!options?.once, passive: !!options?.passive, src });
+                    listenersOf.set(this, list);
+                }
+            }
+        } catch (error) {}
+        return nativeAdd.apply(this, arguments);
+    };
+    EventTarget.prototype.removeEventListener = function (type, listener, options) {
+        try {
+            const list = listenersOf.get(this);
+            const capture = captureOf(options);
+            const index = list ? list.findIndex((entry) => entry.type === type && entry.listener === listener && entry.capture === capture) : -1;
+            if (index >= 0) list.splice(index, 1);
+        } catch (error) {}
+        return nativeRemove.apply(this, arguments);
     };
 
     push({ k: "page", url: location.href, origin: performance.timeOrigin });
@@ -92,25 +139,251 @@
     } catch (error) {}
     // The page's tree is whole: the elements can be read.
     if (document.readyState === "loading") {
-        addEventListener("DOMContentLoaded", () => push({ k: "ready" }));
+        listen(window, "DOMContentLoaded", () => push({ k: "ready" }));
     } else {
         push({ k: "ready" });
     }
 
-    for (const level of ["log", "info", "warn", "error", "debug"]) {
-        const original = console[level];
-        console[level] = function (...args) {
-            push({ k: "console", level, text: args.map((arg) => show(arg)).join(" ").slice(0, 20000), src: caller() });
+    const hidden = (name, value) => Object.defineProperty(window, name, { value, enumerable: false, configurable: true });
+
+    // Objects the tools can open, kept by number (the oldest let go past
+    // 3000), and how a value is told: a primitive as text, an object with
+    // its number, an element with its place in the tree too.
+    const objects = new Map();
+    let nextObject = 1;
+    const keep = (value) => {
+        const id = nextObject++;
+        objects.set(id, value);
+        if (objects.size > 3000) objects.delete(objects.keys().next().value);
+        return id;
+    };
+    const describe = (value) => {
+        const type = typeof value;
+        if (value === null || (type !== "object" && type !== "function")) {
+            return { t: value === null ? "null" : type, v: show(value, 1) };
+        }
+        const described = { t: type === "function" ? "function" : Array.isArray(value) ? "array" : "object", v: show(value, 1), id: keep(value) };
+        try {
+            if (isElement(value)) {
+                described.t = "element";
+                const path = pathOf(value);
+                if (path) described.path = path;
+            }
+        } catch (error) {}
+        return described;
+    };
+    hidden("__sailDescribe", (value) => {
+        try { Object.defineProperty(window, "$_", { value, configurable: true, writable: true, enumerable: false }); } catch (error) {}
+        return JSON.stringify(describe(value));
+    });
+    hidden("__sailProps", (id) => {
+        const value = objects.get(id);
+        if (value === undefined) return "[]";
+        const props = [];
+        const add = (key, get) => {
+            try { props.push({ k: String(key), ...describe(get()) }); }
+            catch (error) { props.push({ k: String(key), t: "error", v: "(" + error.name + ")" }); }
+        };
+        try {
+            if (value instanceof Map) {
+                let index = 0;
+                for (const [key, entry] of value) { if (index++ >= 300) break; add(show(key, 1) + " →", () => entry); }
+                add("size", () => value.size);
+            } else if (value instanceof Set) {
+                let index = 0;
+                for (const entry of value) { if (index >= 300) break; add(index++, () => entry); }
+                add("size", () => value.size);
+            } else {
+                const names = Object.getOwnPropertyNames(value).slice(0, 400);
+                for (const name of names) add(name, () => value[name]);
+                if (isElement(value)) {
+                    for (const name of ["tagName", "id", "className", "textContent", "children", "parentElement", "style", "dataset"]) {
+                        add(name, () => value[name]);
+                    }
+                }
+            }
+            const prototype = Object.getPrototypeOf(value);
+            if (prototype) props.push({ k: "[[Prototype]]", ...describe(prototype) });
+        } catch (error) {}
+        return JSON.stringify(props);
+    });
+
+    // console.log's %s %d %i %f %o %O %c, as browsers apply them.
+    const format = (args) => {
+        if (typeof args[0] !== "string" || !args[0].includes("%")) return args;
+        const rest = args.slice(1);
+        const head = args[0].replace(/%([sdifoOc%])/g, (all, kind) => {
+            if (kind === "%") return "%";
+            if (!rest.length) return all;
+            const value = rest.shift();
+            if (kind === "c") return "";
+            if (kind === "d" || kind === "i") return String(parseInt(value, 10));
+            if (kind === "f") return String(parseFloat(value));
+            if (kind === "s") return String(value);
+            return show(value, 1);
+        });
+        return [head, ...rest];
+    };
+    let depth = 0;
+    // While code typed in the console runs, its messages come from it, not
+    // from a file of the page.
+    let fromConsole = false;
+    const tell = (level, args, extra) => {
+        const shown = format(args);
+        // caller, tell, the wrapper's listener, the wrapper: then the page.
+        push({ k: "console", level, depth, text: shown.map((arg) => show(arg)).join(" ").slice(0, 20000),
+               args: shown.slice(0, 20).map(describe), src: fromConsole ? "" : caller(4), ...extra });
+    };
+    const wrap = (name, run) => {
+        const original = console[name];
+        if (!original) return;
+        console[name] = function (...args) {
+            try { run(args); } catch (error) {}
             return original.apply(this, args);
         };
-    }
-    addEventListener("error", (event) => {
-        if (event.message) {
+    };
+    for (const level of ["log", "info", "warn", "error", "debug"]) wrap(level, (args) => tell(level, args));
+    wrap("dir", (args) => tell("log", args.slice(0, 1)));
+    wrap("group", (args) => { tell("log", args.length ? args : ["console.group"], { group: true }); depth += 1; });
+    wrap("groupCollapsed", (args) => { tell("log", args.length ? args : ["console.group"], { group: true, collapsed: true }); depth += 1; });
+    wrap("groupEnd", () => { depth = Math.max(0, depth - 1); });
+    const timers = new Map();
+    const counts = new Map();
+    wrap("time", (args) => timers.set(String(args[0] ?? "default"), performance.now()));
+    const elapsed = (label) => {
+        const started = timers.get(label);
+        return started === undefined ? label + ": timer inesistente" : label + ": " + (performance.now() - started).toFixed(3) + " ms";
+    };
+    wrap("timeLog", (args) => tell("info", [elapsed(String(args[0] ?? "default")), ...args.slice(1)]));
+    wrap("timeEnd", (args) => { const label = String(args[0] ?? "default"); tell("info", [elapsed(label)]); timers.delete(label); });
+    wrap("count", (args) => {
+        const label = String(args[0] ?? "default");
+        counts.set(label, (counts.get(label) || 0) + 1);
+        tell("info", [label + ": " + counts.get(label)]);
+    });
+    wrap("countReset", (args) => counts.delete(String(args[0] ?? "default")));
+    wrap("assert", (args) => { if (!args[0]) tell("error", ["Asserzione fallita:", ...args.slice(1)]); });
+    wrap("trace", (args) => {
+        const stack = (new Error().stack || "").split("\n").slice(2).join("\n");
+        tell("log", [...(args.length ? args : ["console.trace"]), "\n" + stack]);
+    });
+    wrap("table", (args) => {
+        const data = args[0];
+        if (!data || typeof data !== "object") { tell("log", args); return; }
+        const rows = Array.isArray(data) ? data.map((row, index) => [index, row]) : Object.entries(data);
+        const columns = [];
+        for (const [, row] of rows.slice(0, 200)) {
+            if (row && typeof row === "object") for (const key of Object.keys(row)) if (!columns.includes(key) && columns.length < 20) columns.push(key);
+        }
+        const plain = !columns.length;
+        const table = {
+            cols: ["(indice)", ...(plain ? ["Valore"] : columns)],
+            rows: rows.slice(0, 200).map(([key, row]) => [String(key), ...(plain ? [show(row, 1)] : columns.map((column) =>
+                row && typeof row === "object" && column in row ? show(row[column], 1) : ""))]),
+        };
+        tell("log", ["console.table (" + rows.length + " righe)"], { table });
+    });
+    wrap("clear", () => push({ k: "console-clear" }));
+
+    // The console's own words, as in Chrome and Safari: set only where the
+    // page has none of its own, and given back to the page as soon as it
+    // sets the name itself.
+    const EVENTS = {
+        mouse: ["mousedown", "mouseup", "click", "dblclick", "mousemove", "mouseover", "mouseout", "wheel"],
+        key: ["keydown", "keyup", "keypress", "input"],
+        touch: ["touchstart", "touchmove", "touchend", "touchcancel"],
+        pointer: ["pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointercancel"],
+        control: ["resize", "scroll", "focus", "blur", "select", "change", "submit", "reset"],
+    };
+    const monitored = new WeakMap();
+    const eventTypes = (types) => {
+        const names = types == null ? Object.keys(EVENTS) : Array.isArray(types) ? types : [types];
+        return names.flatMap((name) => EVENTS[name] || [name]);
+    };
+    const helpers = {
+        $: (selector, node = document) => node.querySelector(selector),
+        $$: (selector, node = document) => [...node.querySelectorAll(selector)],
+        $x: (path, node = document) => {
+            const found = document.evaluate(path, node, null, XPathResult.ANY_TYPE, null);
+            if (found.resultType === XPathResult.NUMBER_TYPE) return found.numberValue;
+            if (found.resultType === XPathResult.STRING_TYPE) return found.stringValue;
+            if (found.resultType === XPathResult.BOOLEAN_TYPE) return found.booleanValue;
+            const nodes = [];
+            for (let next = found.iterateNext(); next; next = found.iterateNext()) nodes.push(next);
+            return nodes;
+        },
+        copy: (value) => {
+            let text;
+            if (typeof value === "string") text = value;
+            else if (typeof Element !== "undefined" && value instanceof Element) text = value.outerHTML;
+            else { try { text = JSON.stringify(value, null, 2); } catch (error) { text = String(value); } }
+            push({ k: "copy", text: String(text ?? "undefined") });
+        },
+        keys: (object) => Object.keys(object),
+        values: (object) => Object.values(object),
+        inspect: (node) => {
+            const element = node instanceof Element ? node : node?.parentElement;
+            if (element) push({ k: "pick", path: pathOf(element) });
+            return node;
+        },
+        clear: () => push({ k: "console-clear" }),
+        dir: (value) => console.dir(value),
+        table: (data) => console.table(data),
+        monitorEvents: (target, types) => {
+            if (!target?.addEventListener) return;
+            const listeners = monitored.get(target) || new Map();
+            monitored.set(target, listeners);
+            for (const type of eventTypes(types)) {
+                if (listeners.has(type)) continue;
+                const listener = (event) => console.log(event.type, event);
+                listeners.set(type, listener);
+                listen(target, type, listener, true);
+            }
+        },
+        unmonitorEvents: (target, types) => {
+            const listeners = monitored.get(target);
+            if (!listeners) return;
+            for (const type of eventTypes(types)) {
+                const listener = listeners.get(type);
+                if (listener) { unlisten(target, type, listener, true); listeners.delete(type); }
+            }
+        },
+        getEventListeners: (target) => {
+            const found = {};
+            for (const entry of (listenersOf.get(target) || [])) (found[entry.type] ||= []).push({ listener: entry.listener, useCapture: entry.capture, once: entry.once, passive: entry.passive });
+            return found;
+        },
+    };
+    hidden("__sailConsoleDone", () => {
+        fromConsole = false;
+        if (timer) { clearTimeout(timer); flush(); }
+        return "";
+    });
+    hidden("__sailConsoleApi", () => {
+        consoleRunAt = performance.now();
+        fromConsole = true;
+        for (const [name, value] of Object.entries(helpers)) {
+            if (name in window) continue;
+            Object.defineProperty(window, name, {
+                configurable: true,
+                enumerable: false,
+                get: () => value,
+                set: (own) => Object.defineProperty(window, name, { value: own, writable: true, configurable: true, enumerable: true }),
+            });
+        }
+        return "";
+    });
+    // The console tries what was typed as a value first: when it was
+    // statements, the page hears of a syntax error that is not one.
+    let consoleRunAt = -1e9;
+    listen(window, "error", (event) => {
+        const tried = /^SyntaxError/.test(event.message || "") && performance.now() - consoleRunAt < 1500;
+        if (event.message && !tried) {
             push({ k: "console", level: "error", text: event.message,
                    src: (event.filename || "") + (event.lineno ? ":" + event.lineno : "") });
         }
     }, true);
-    addEventListener("unhandledrejection", (event) => {
+    listen(window, "unhandledrejection", (event) => {
         push({ k: "console", level: "error", text: "Promise rifiutata: " + show(event.reason), src: "" });
     });
 
@@ -149,7 +422,7 @@
         }
     };
     if (document.readyState === "complete") page();
-    else addEventListener("load", () => setTimeout(page, 0));
+    else listen(window, "load", () => setTimeout(page, 0));
 
     // What scripts ask for: the method, the headers they set, the body they
     // send, and what comes back (its headers, and its text up to 1 MB).
@@ -223,7 +496,7 @@
         const request = this;
         const payload = bodyText(body);
         const started = performance.now();
-        request.addEventListener("loadend", () => {
+        listen(request, "loadend", () => {
             const info = request.__sail;
             if (!info) return;
             let url = request.responseURL;
@@ -255,10 +528,10 @@
             const socket = protocols === undefined ? new NativeSocket(url) : new NativeSocket(url, protocols);
             const id = ++sockets;
             push({ k: "ws", id, ev: "new", url: socket.url });
-            socket.addEventListener("open", () => push({ k: "ws", id, ev: "open", protocol: socket.protocol }));
-            socket.addEventListener("message", (event) => push({ k: "ws", id, ev: "in", data: preview(event.data) }));
-            socket.addEventListener("close", (event) => push({ k: "ws", id, ev: "close", code: event.code, reason: event.reason }));
-            socket.addEventListener("error", () => push({ k: "ws", id, ev: "error" }));
+            listen(socket, "open", () => push({ k: "ws", id, ev: "open", protocol: socket.protocol }));
+            listen(socket, "message", (event) => push({ k: "ws", id, ev: "in", data: preview(event.data) }));
+            listen(socket, "close", (event) => push({ k: "ws", id, ev: "close", code: event.code, reason: event.reason }));
+            listen(socket, "error", () => push({ k: "ws", id, ev: "error" }));
             const sendData = socket.send;
             socket.send = function (data) {
                 push({ k: "ws", id, ev: "out", data: preview(data) });
@@ -385,13 +658,16 @@
     const escape = (event) => { if (event.key === "Escape") { stop(); push({ k: "pick", path: null }); } };
     const stop = () => {
         picking = false;
-        removeEventListener("mouseover", over, true);
-        removeEventListener("click", chosen, true);
-        removeEventListener("keydown", escape, true);
+        unlisten(window, "mouseover", over, true);
+        unlisten(window, "click", chosen, true);
+        unlisten(window, "keydown", escape, true);
         mark(null);
     };
 
-    const hidden = (name, value) => Object.defineProperty(window, name, { value, enumerable: false });
+    hidden("__sailDomChosen", (path) => {
+        try { Object.defineProperty(window, "$0", { value: at(path), configurable: true, writable: true, enumerable: false }); } catch (error) {}
+        return "";
+    });
     hidden("__sailDomPathAt", (x, y) => JSON.stringify(pathOf(document.elementFromPoint(x, y))));
     hidden("__sailDomRoot", () => JSON.stringify(summary(document.documentElement, 0)));
     hidden("__sailDomChildren", (path) => {
@@ -402,9 +678,9 @@
     hidden("__sailDomPick", (on) => {
         if (on && !picking) {
             picking = true;
-            addEventListener("mouseover", over, true);
-            addEventListener("click", chosen, true);
-            addEventListener("keydown", escape, true);
+            listen(window, "mouseover", over, true);
+            listen(window, "click", chosen, true);
+            listen(window, "keydown", escape, true);
         } else if (!on) {
             stop();
         }

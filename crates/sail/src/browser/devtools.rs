@@ -4,6 +4,7 @@
 //! by Sail; the page side is `devtools.js` in the WebKit crate, listening
 //! only while the tools are open, on the tab in view.
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui::{
@@ -21,6 +22,7 @@ use super::Browser;
 
 mod application;
 mod audit;
+mod console;
 mod device;
 mod elements;
 mod network;
@@ -97,8 +99,9 @@ impl Pane {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Level {
+    #[default]
     Log,
     Info,
     Warn,
@@ -123,7 +126,7 @@ impl Level {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Line {
     pub level: Level,
     pub text: String,
@@ -131,6 +134,14 @@ pub struct Line {
     pub at: String,
     /// The same message again right after: told once, with a count.
     pub repeat: u32,
+    /// The values as the page described them: those that open, open.
+    pub args: Vec<console::Arg>,
+    /// How deep in console.group it was told; a group's own line, and
+    /// whether its lines are folded away.
+    pub depth: u32,
+    pub group: bool,
+    pub collapsed: bool,
+    pub table: Option<console::Table>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -336,7 +347,13 @@ pub struct Devtools {
     load: Option<f64>,
     response_view: Option<network::ResponseView>,
     pretty_response: bool,
-    json_open: std::collections::HashSet<String>,
+    json_open: HashSet<String>,
+    /// The console: what was typed (the arrows go back in it), the objects
+    /// open in the chosen message and their properties, read from the page.
+    history: Vec<String>,
+    history_at: Option<usize>,
+    console_open: HashSet<u64>,
+    console_props: HashMap<u64, Vec<console::Arg>>,
     pub width: f32,
     console_scroll: UniformListScrollHandle,
     network_scroll: UniformListScrollHandle,
@@ -367,6 +384,8 @@ enum Signal {
     Fetch(String, String),
     /// The page could not read a response again: Sail reads it.
     FetchBody(String),
+    /// The console's copy(): this text on the clipboard.
+    Copy(String),
 }
 
 fn now() -> String {
@@ -376,9 +395,23 @@ fn now() -> String {
 
 impl Devtools {
     fn console_rows(&self) -> Vec<usize> {
+        // The lines of a folded group stay away, down to its end.
+        let mut folded: Option<u32> = None;
         self.lines
             .iter()
             .enumerate()
+            .filter(|(_, line)| {
+                if let Some(depth) = folded {
+                    if line.depth > depth && line.level != Level::Page {
+                        return false;
+                    }
+                    folded = None;
+                }
+                if line.group && line.collapsed {
+                    folded = Some(line.depth);
+                }
+                true
+            })
             .filter(|(_, line)| self.console_query.is_empty() || line.text.to_lowercase().contains(&self.console_query))
             .filter(|(_, line)| match self.level {
                 None => true,
@@ -468,17 +501,33 @@ impl Devtools {
                         self.response_view = None;
                     }
                     self.tree.clear();
+                    // The page's objects went with it: the values of the
+                    // messages before no longer open.
+                    for line in &mut self.lines {
+                        for arg in &mut line.args {
+                            arg.id = None;
+                            arg.path = None;
+                        }
+                    }
+                    self.console_open.clear();
+                    self.console_props.clear();
                     if !self.lines.is_empty() {
-                        self.push_line(Line { level: Level::Page, text: text(&item, "url"), source: String::new(), at: now(), repeat: 1 });
+                        self.push_line(Line { level: Level::Page, text: text(&item, "url"), at: now(), repeat: 1, ..Default::default() });
                     }
                 }
                 Some("console") => {
+                    let flag = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or_default();
                     let line = Line {
                         level: Level::from(&text(&item, "level")),
                         text: text(&item, "text"),
                         source: text(&item, "src"),
                         at: now(),
                         repeat: 1,
+                        args: item.get("args").and_then(Value::as_array).map(|args| args.iter().map(console::Arg::from).collect()).unwrap_or_default(),
+                        depth: number(&item, "depth") as u32,
+                        group: flag("group"),
+                        collapsed: flag("collapsed"),
+                        table: item.get("table").and_then(console::Table::from),
                     };
                     // Code run from the console that throws is told twice:
                     // as its outcome, and by the page's error event.
@@ -487,6 +536,14 @@ impl Devtools {
                         self.push_line(line);
                     }
                 }
+                Some("console-clear") => {
+                    self.lines.clear();
+                    self.selected_line = None;
+                    self.console_open.clear();
+                    self.console_props.clear();
+                    self.push_line(Line { level: Level::Info, text: "La pagina ha cancellato la console.".into(), at: now(), repeat: 1, ..Default::default() });
+                }
+                Some("copy") => signal = Signal::Copy(text(&item, "text")),
                 Some("net") => self.page_timing(&item),
                 Some("req") => self.page_request(&item),
                 Some("ws") => self.socket(&item),
@@ -511,6 +568,7 @@ impl Browser {
     pub(super) fn toggle_devtools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tools) = self.devtools.take() {
             self.reset_rendering(&tools);
+            self.console_history = tools.history.clone();
             if let Some(web) = self.tab(tools.tab).and_then(|tab| tab.web.clone()) {
                 web.set_devtools(false);
             }
@@ -590,6 +648,10 @@ impl Browser {
             response_view: None,
             pretty_response: true,
             json_open: Default::default(),
+            history: self.console_history.clone(),
+            history_at: None,
+            console_open: HashSet::new(),
+            console_props: HashMap::new(),
             width,
             console_scroll: UniformListScrollHandle::new(),
             network_scroll: UniformListScrollHandle::new(),
@@ -626,6 +688,8 @@ impl Browser {
                 tools.requests.clear();
                 tools.selected_line = None;
                 tools.selected_request = None;
+                tools.console_open.clear();
+                tools.console_props.clear();
                 tools.tree.clear();
                 tools.page_url.clear();
                 tools.sources = sources::Sources::default();
@@ -658,6 +722,7 @@ impl Browser {
             Signal::Picked(path) => self.reveal_node(path, cx),
             Signal::Fetch(key, url) => self.fetch_source(key, url, cx),
             Signal::FetchBody(url) => self.fetch_body_natively(url, cx),
+            Signal::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
         cx.notify();
     }
@@ -728,39 +793,25 @@ impl Browser {
                     handle.set_offset(gpui::point(px(-x), offset.y));
                 }
             }
+            // The console: a message chosen, by its number; a file at a line.
+            None if argument.starts_with("line ") => {
+                let number: usize = argument["line ".len()..].trim().parse().unwrap_or(0);
+                if let Some(tools) = &mut self.devtools {
+                    tools.pane = Pane::Console;
+                    tools.selected_line = Some(number).filter(|number| *number < tools.lines.len());
+                }
+            }
+            None if argument.starts_with("goto ") => {
+                if let Some((url, line)) = console::source_place(argument["goto ".len()..].trim()) {
+                    self.open_source_at(url, line, cx);
+                }
+            }
             None if argument == "device" => self.toggle_device(cx),
             None if argument == "fps" => {
                 let _ = self.page_call("__sailFps()".into());
             }
             None => self.run_console(argument.to_string(), cx),
         }
-        cx.notify();
-    }
-
-    /// Runs what was typed in the page, and shows what it gave back.
-    fn run_console(&mut self, code: String, cx: &mut Context<Self>) {
-        let Some(tools) = &mut self.devtools else { return };
-        let tab = tools.tab;
-        tools.push_line(Line { level: Level::Input, text: code.clone(), source: String::new(), at: now(), repeat: 1 });
-        let Some(web) = self.tab(tab).and_then(|tab| tab.web.clone()) else { return };
-        let (sender, receiver) = futures::channel::oneshot::channel();
-        web.devtools_eval(&code, move |outcome| {
-            let _ = sender.send(outcome);
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(outcome) = receiver.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(tools) = this.devtools.as_mut().filter(|tools| tools.tab == tab) {
-                    let (level, text) = match outcome {
-                        Ok(text) => (Level::Result, text),
-                        Err(error) => (Level::Error, error),
-                    };
-                    tools.push_line(Line { level, text, source: String::new(), at: now(), repeat: 1 });
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -1000,22 +1051,37 @@ impl Browser {
             })
             .children(detail.map(|line| {
                 let copied = line.text.clone();
-                details(
-                    vec![
+                let values = self.render_values(&line, cx);
+                // A value given back is its tree alone.
+                let tree_alone = line.level == Level::Result && !values.is_empty();
+                let tall = !values.is_empty();
+                let mut lines = Vec::new();
+                if !tree_alone {
+                    lines.push(
                         div()
                             .font_family(MONO)
                             .text_size(px(11.5))
                             .child(SharedString::from(line.text.chars().take(6000).collect::<String>()))
                             .into_any_element(),
-                        div()
-                            .text_size(px(11.))
-                            .text_color(style::faint_text())
-                            .child(SharedString::from(format!("{} {}", line.at, line.source)))
-                            .into_any_element(),
-                    ],
+                    );
+                }
+                lines.extend(values);
+                lines.push(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .text_size(px(11.))
+                        .text_color(style::faint_text())
+                        .child(SharedString::from(line.at.clone()))
+                        .child(source_link("detail-source", &line.source, cx))
+                        .into_any_element(),
+                );
+                details_with(
+                    lines,
                     vec![action_link("copy-line", "Copia", move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     })],
+                    if tall { 340. } else { 220. },
                 )
             }))
             .child(
@@ -1029,6 +1095,15 @@ impl Browser {
                     .border_t_1()
                     .border_color(style::veil(0.07))
                     .bg(style::veil(0.03))
+                    // The arrows go back and forth in what was typed.
+                    .capture_action(cx.listener(|this, _: &gpui_component::input::MoveUp, window, cx| {
+                        this.console_history(true, window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .capture_action(cx.listener(|this, _: &gpui_component::input::MoveDown, window, cx| {
+                        this.console_history(false, window, cx);
+                        cx.stop_propagation();
+                    }))
                     .child(sized_icon("icons/chevron-right.svg", style::accent(), 13.))
                     .child(
                         div()
@@ -1242,6 +1317,14 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
         Level::Log => ("", style::muted(), None),
     };
     let text = if line.level == Level::Page { format!("Pagina: {}", line.text) } else { line.text.replace('\n', " ⏎ ") };
+    // A value alone (what code gave back) in its own color.
+    let color_of_text = match (line.level, line.args.as_slice()) {
+        (Level::Error | Level::Warn, _) => color,
+        (Level::Result, [arg]) => arg.color(),
+        _ => style::text(),
+    };
+    let opens = line.table.is_some() || line.args.iter().any(|arg| arg.id.is_some() && arg.kind != "function");
+    let group = line.group;
     div()
         .id(("console-line", index))
         .w_full()
@@ -1249,7 +1332,8 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
         .flex()
         .items_center()
         .gap(px(8.))
-        .px(px(10.))
+        .pr(px(10.))
+        .pl(px(10. + line.depth.min(12) as f32 * 14.))
         .border_b_1()
         .border_color(style::veil(0.04))
         .when_some(tint, |row, tint| row.bg(tint))
@@ -1258,11 +1342,22 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(tools) = &mut this.devtools {
-                tools.selected_line = if tools.selected_line == Some(index) { None } else { Some(index) };
+                // A group's line folds it; the others show in full below.
+                if group {
+                    if let Some(line) = tools.lines.get_mut(index) {
+                        line.collapsed = !line.collapsed;
+                    }
+                } else {
+                    tools.selected_line = if tools.selected_line == Some(index) { None } else { Some(index) };
+                }
             }
             cx.notify();
         }))
         .child(div().w(px(10.)).flex_none().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(color).child(mark))
+        .when(group || opens, |row| {
+            let open = if group { !line.collapsed } else { selected };
+            row.child(sized_icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, style::faint_text(), 10.))
+        })
         .when(line.repeat > 1, |row| {
             row.child(
                 div()
@@ -1289,23 +1384,33 @@ fn console_row(index: usize, line: &Line, selected: bool, cx: &mut Context<Brows
                 .text_ellipsis()
                 .font_family(MONO)
                 .text_size(px(11.5))
-                .text_color(if matches!(line.level, Level::Error | Level::Warn) { color } else { style::text() })
+                .text_color(color_of_text)
+                .when(group, |text| text.font_weight(gpui::FontWeight::SEMIBOLD))
                 .child(SharedString::from(text.chars().take(400).collect::<String>())),
         )
-        .when(!line.source.is_empty(), |row| {
-            let source = short_source(&line.source);
-            row.child(
-                div()
-                    .flex_none()
-                    .max_w(px(120.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(10.5))
-                    .text_color(style::faint_text())
-                    .child(SharedString::from(source)),
-            )
+        .when(!line.source.is_empty(), |row| row.child(source_link(("line-source", index), &line.source, cx)))
+        .into_any_element()
+}
+
+/// Where a message came from, short; a click opens the file at its line.
+fn source_link(id: impl Into<gpui::ElementId>, source: &str, cx: &mut Context<Browser>) -> AnyElement {
+    let place = console::source_place(source);
+    div()
+        .id(id)
+        .flex_none()
+        .max_w(px(140.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(10.5))
+        .text_color(style::faint_text())
+        .when_some(place, |link, (url, line)| {
+            link.cursor_pointer().hover(|link| link.text_color(style::accent())).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_source_at(url.clone(), line, cx);
+            }))
         })
+        .child(SharedString::from(short_source(source)))
         .into_any_element()
 }
 
@@ -1494,11 +1599,11 @@ fn empty(text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-/// What is chosen in the list, in full, under it.
-fn details(lines: Vec<AnyElement>, actions: Vec<AnyElement>) -> AnyElement {
+/// What is chosen in the list, in full, under it, at most this high.
+fn details_with(lines: Vec<AnyElement>, actions: Vec<AnyElement>, most: f32) -> AnyElement {
     div()
         .id("devtools-details")
-        .max_h(px(220.))
+        .max_h(px(most))
         .flex_none()
         .overflow_y_scroll()
         .flex()

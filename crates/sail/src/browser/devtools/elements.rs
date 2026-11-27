@@ -357,6 +357,8 @@ impl Browser {
         tools.tree.selected = Some(path.clone());
         tools.tree.detail = None;
         self.mark_node(Some(&path));
+        // The element chosen is $0 in the console.
+        let _ = self.page_call(format!("__sailDomChosen({})", js_path(&path)));
         let Some(detail) = self.page_call(format!("__sailDomNode({})", js_path(&path))) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = detail.await else { return };

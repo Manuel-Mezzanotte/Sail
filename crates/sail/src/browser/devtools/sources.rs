@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, hsla, prelude::*, px, uniform_list,
+    AnyElement, ClipboardItem, Context, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, div, hsla, prelude::*, px, uniform_list,
 };
 use gpui_component::input::InputState;
 use serde_json::Value;
@@ -46,6 +46,23 @@ impl SourceFile {
     fn host(&self) -> String {
         url::Url::parse(&self.url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default()
     }
+
+    /// A file known only by its address (a message's origin): its kind
+    /// from its extension, a page otherwise.
+    fn from_url(url: &str) -> Option<Self> {
+        if !url.starts_with("http") {
+            return None;
+        }
+        let path = url.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+        let kind = if path.ends_with(".css") {
+            "css"
+        } else if path.ends_with(".js") || path.ends_with(".mjs") {
+            "js"
+        } else {
+            "html"
+        };
+        Some(Self { key: url.to_string(), url: url.to_string(), kind: kind.into(), inline: false, size: 0 })
+    }
 }
 
 /// The lines in view: of which file, laid out or not, for which search.
@@ -67,6 +84,10 @@ pub struct Sources {
     texts: HashMap<String, Result<String, String>>,
     pretty: bool,
     view: Option<View>,
+    scroll: UniformListScrollHandle,
+    /// A line to bring in sight once its file is read, and the line lit.
+    target: Option<(String, usize)>,
+    lit: Option<usize>,
 }
 
 impl Sources {
@@ -77,7 +98,7 @@ impl Sources {
             return None;
         }
         // The page could not read it: Sail tries outside the page.
-        let url = self.files.iter().find(|file| file.key == key).map(|file| file.url.clone()).filter(|url| !url.is_empty());
+        let url = self.file(&key).map(|file| file.url).filter(|url| !url.is_empty());
         if url.is_none() {
             self.texts.insert(key, Err(error));
         }
@@ -86,6 +107,18 @@ impl Sources {
 
     pub fn fetched(&mut self, key: String, outcome: Result<String, String>) {
         self.texts.insert(key, outcome);
+    }
+
+    /// A file at a line, as a message told it: as the file is, not laid
+    /// out, for the numbers to match.
+    pub fn go_to(&mut self, key: String, line: usize) {
+        self.pretty = false;
+        self.target = Some((key, line));
+        self.lit = Some(line);
+    }
+
+    fn file(&self, key: &str) -> Option<SourceFile> {
+        self.files.iter().find(|file| file.key == key).cloned().or_else(|| SourceFile::from_url(key))
     }
 }
 
@@ -117,8 +150,12 @@ impl Browser {
         .detach();
     }
 
-    fn open_source(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(super) fn open_source(&mut self, key: String, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
+        if tools.sources.target.as_ref().is_some_and(|(target, _)| *target != key) {
+            tools.sources.target = None;
+            tools.sources.lit = None;
+        }
         tools.sources.selected = Some(key.clone());
         if !tools.sources.texts.contains_key(&key) {
             let quoted = serde_json::to_string(&key).unwrap_or_default();
@@ -161,7 +198,7 @@ impl Browser {
             && let Some(key) = &wanted
             && let Some(Ok(text)) = sources.texts.get(key)
         {
-            let kind = sources.files.iter().find(|file| file.key == *key).map(|file| file.kind.clone()).unwrap_or_default();
+            let kind = sources.file(key).map(|file| file.kind).unwrap_or_default();
             let laid = if sources.pretty { lay_out(text, &kind) } else { text.clone() };
             let total = laid.lines().count();
             let lower = query.to_lowercase();
@@ -177,6 +214,15 @@ impl Browser {
                 .max_by_key(|(_, (_, line))| line.chars().count())
                 .map(|(index, _)| index);
             sources.view = Some(View { key: key.clone(), pretty: sources.pretty, query: query.clone(), lines, total, widest });
+        }
+        // The line a message pointed to, in sight once its file is read.
+        if let (Some((key, line)), Some(view)) = (&sources.target, &sources.view)
+            && *key == view.key
+        {
+            if let Some(position) = view.lines.iter().position(|(number, _)| number == line) {
+                sources.scroll.scroll_to_item(position, ScrollStrategy::Center);
+            }
+            sources.target = None;
         }
 
         let files: Vec<AnyElement> = sources
@@ -235,7 +281,9 @@ impl Browser {
             })
             .collect();
 
-        let selected = sources.selected.clone().and_then(|key| sources.files.iter().find(|file| file.key == key).cloned());
+        let selected = sources.selected.clone().and_then(|key| sources.file(&key));
+        let scroll = sources.scroll.clone();
+        let lit = sources.lit;
         let state = sources.selected.as_ref().map(|key| sources.texts.get(key).cloned());
         let pretty = sources.pretty;
         let view_lines = sources.view.as_ref().filter(|view| Some(&view.key) == sources.selected.as_ref()).map(|view| (view.lines.len(), view.total));
@@ -317,10 +365,18 @@ impl Browser {
                                     .get(range)
                                     .unwrap_or_default()
                                     .iter()
-                                    .map(|(number, line)| code_line(*number, line, &kind, gutter, &mut state))
+                                    .map(|(number, line)| {
+                                        let row = code_line(*number, line, &kind, gutter, &mut state);
+                                        if lit == Some(*number) {
+                                            div().bg(hsla(45. / 360., 0.9, 0.55, 0.16)).child(row).into_any_element()
+                                        } else {
+                                            row
+                                        }
+                                    })
                                     .collect::<Vec<_>>()
                             }),
                         )
+                        .track_scroll(&scroll)
                         .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
                         .with_width_from_item(widest)
                         .flex_1()
