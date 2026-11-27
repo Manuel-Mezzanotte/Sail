@@ -453,14 +453,6 @@ impl SettingsView {
                         true,
                     ),
                     setting_toggle(
-                        "Barra laterale dal bordo",
-                        "Con la barra laterale nascosta, portando il puntatore al bordo sinistro della finestra la barra esce.",
-                        "reveal-edge",
-                        settings.reveal_sidebar_on_edge,
-                        |settings| settings.reveal_sidebar_on_edge = !settings.reveal_sidebar_on_edge,
-                        cx,
-                    ),
-                    setting_toggle(
                         "Chiedi dove salvare i download",
                         "Altrimenti vanno nella cartella Download.",
                         "ask-download",

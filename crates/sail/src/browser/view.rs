@@ -381,7 +381,7 @@ impl Browser {
             .active(|button| button.bg(style::veil(0.14)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&ToggleSidebar, window, cx)))
-            .tooltip(tip(if hidden { "Mostra la barra laterale   ⌘S" } else { "Nascondi la barra laterale   ⌘S" }))
+            .tooltip(tip(if hidden { "Mostra la barra laterale   ⌘S" } else { "Compatta la barra laterale   ⌘S" }))
             .child(sized_icon(
                 if hidden { "icons/panel-left-open.svg" } else { "icons/panel-left-close.svg" },
                 style::muted(),

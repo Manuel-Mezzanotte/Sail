@@ -181,6 +181,12 @@ pub fn init(cx: &mut App) {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
+    let mut settings = settings;
+    // The sidebar no longer hides: hidden before, it is compact now.
+    if settings.sidebar_hidden {
+        settings.sidebar_hidden = false;
+        settings.sidebar_compact = true;
+    }
     let needs_profile = settings.profile.is_none();
     apply(&settings);
     cx.set_global(settings);

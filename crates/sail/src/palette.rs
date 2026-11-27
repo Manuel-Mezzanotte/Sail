@@ -107,7 +107,7 @@ impl Command {
             Command::ZoomReset => "Dimensioni reali",
             Command::Print => "Stampa",
             Command::SiteAdblock => "Adblock su questo sito: spegni o riaccendi",
-            Command::Sidebar => "Mostra o nascondi la barra laterale",
+            Command::Sidebar => "Barra laterale compatta o intera",
             Command::History => "Cronologia",
             Command::Archive => "Schede archiviate",
             Command::Settings => "Impostazioni",

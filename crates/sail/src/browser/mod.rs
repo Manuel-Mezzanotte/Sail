@@ -2670,18 +2670,13 @@ impl Browser {
         cx.notify();
     }
 
-    /// ⌘S: hides the sidebar for a slim bar on top, or shows it again. A
-    /// docked video leaves for the system's picture-in-picture.
+    /// ⌘S: the sidebar never goes away any more; closing it leaves the
+    /// compact one, with only icons.
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        let hiding = !cx.global::<Settings>().sidebar_hidden;
-        if hiding && self.docked.is_some() {
-            self.pop_out_docked(window, cx);
-        }
-        crate::settings::update(cx, |settings| settings.sidebar_hidden = hiding);
-        cx.notify();
+        self.on_toggle_compact_sidebar(&ToggleCompactSidebar, window, cx);
     }
 
-    /// ⇧⌘S: the sidebar with only icons, or whole again.
+    /// ⌘S: the sidebar with only icons, or whole again.
     pub(super) fn on_toggle_compact_sidebar(&mut self, _: &ToggleCompactSidebar, window: &mut Window, cx: &mut Context<Self>) {
         let compact = !cx.global::<Settings>().sidebar_compact;
         // A video docked in the sidebar would not fit.

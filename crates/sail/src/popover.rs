@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::browser::{
-    Browser, ShowActivities, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ShowNotes, ShowTime, ToggleCompactSidebar, ToggleSidebar,
+    Browser, ShowActivities, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ShowNotes, ShowTime, ToggleSidebar,
     ToggleSiteAdblock,
 };
 use crate::library::NewPrivateWindow;
@@ -96,7 +96,7 @@ const THEMES: &[(&str, &str, u32, u32)] = &[
 
 /// The height of the sections' card.
 pub fn sections_height() -> f32 {
-    2. * PADDING + (SECTIONS_TOP.len() + 2 + SECTIONS_BOTTOM.len()) as f32 * ROW + THEMES_ROW + 3. * SEPARATOR
+    2. * PADDING + (SECTIONS_TOP.len() + 1 + SECTIONS_BOTTOM.len()) as f32 * ROW + THEMES_ROW + 3. * SEPARATOR
 }
 
 /// The height of the adblock's card for this many sites.
@@ -193,7 +193,7 @@ impl Popover {
 
     fn render_sections(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>();
-        let (compact, hidden, theme) = (settings.sidebar_compact, settings.sidebar_hidden, settings.theme.clone());
+        let (compact, theme) = (settings.sidebar_compact, settings.theme.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, section) in SECTIONS_TOP.iter().enumerate() {
             rows.push(self.row(("top", index), section.icon, section.label, section.keys, false, section.action, cx));
@@ -203,17 +203,8 @@ impl Popover {
             "compact",
             "icons/panel-left.svg",
             "Barra laterale compatta",
-            "⇧⌘S",
-            compact,
-            || Box::new(ToggleCompactSidebar),
-            cx,
-        ));
-        rows.push(self.row(
-            "hide",
-            "icons/panel-left-close.svg",
-            if hidden { "Mostra la barra laterale" } else { "Nascondi la barra laterale" },
             "⌘S",
-            false,
+            compact,
             || Box::new(ToggleSidebar),
             cx,
         ));
