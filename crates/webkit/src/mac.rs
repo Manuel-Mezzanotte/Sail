@@ -508,6 +508,23 @@ define_class!(
             self.changed();
         }
 
+        /// WebKit's private navigation delegate call, as Safari counts the
+        /// blocked ads: a content rule acted on a request of the page.
+        /// Only the blocked loads are counted, not the hidden elements.
+        #[unsafe(method(_webView:contentRuleListWithIdentifier:performedAction:forURL:))]
+        fn rule_acted(&self, _web_view: &WKWebView, _identifier: &NSString, action: &AnyObject, url: &NSURL) {
+            let can_tell: bool = unsafe { msg_send![action, respondsToSelector: sel!(blockedLoad)] };
+            let blocked: bool = can_tell && unsafe { msg_send![action, blockedLoad] };
+            if !blocked {
+                return;
+            }
+            let host = unsafe { url.host() }.map(|host| host.to_string()).unwrap_or_default();
+            self.send(WebEvent::Blocked {
+                tab: self.ivars().tab,
+                host,
+            });
+        }
+
         /// WebKit's private UI delegate call for the picture-in-picture
         /// window's return button. WebKit puts the video back by itself;
         /// Sail shows its tab.

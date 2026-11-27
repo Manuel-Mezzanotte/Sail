@@ -1419,38 +1419,9 @@ impl Browser {
                             .relative()
                             .flex_1()
                             .min_h_0()
-                            // Nothing open: the name, and how to start.
-                            .when(!opened, |area| {
-                                area.flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(14.))
-                                    .child(
-                                        div()
-                                            .text_size(px(44.))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(style::veil(0.06))
-                                            .child("Sail"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("start")
-                                            .px(px(14.))
-                                            .py(px(7.))
-                                            .rounded(px(9.))
-                                            .bg(style::veil(0.05))
-                                            .hover(|start| start.bg(style::veil(0.08)))
-                                            .cursor_pointer()
-                                            .text_size(px(13.))
-                                            .text_color(style::muted())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.on_new_tab(&NewTab, window, cx)
-                                            }))
-                                            .child("Cerca o apri un indirizzo   ⌘T"),
-                                    )
-                                    .children(self.render_top_sites(cx))
-                            })
+                            // Nothing open: the sky of the hour, the name and
+                            // how to start.
+                            .when(!opened, |area| area.child(self.render_start(cx)))
                             // A sleeping tab coming back: its last picture,
                             // until the page is drawn again.
                             .children(self.waking_picture())
@@ -1486,62 +1457,6 @@ impl Browser {
                             ),
                     ),
             )
-    }
-}
-
-impl Browser {
-    /// The new tab's page: the sites visited most, a click away.
-    fn render_top_sites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pages = crate::services::HistoryStore::most_visited(cx, 8);
-        if pages.is_empty() {
-            return None;
-        }
-        let tiles = pages.into_iter().enumerate().map(|(index, page)| {
-            let url = page.url.clone();
-            let label: SharedString = if page.title.is_empty() { pretty_url(&page.url).into() } else { page.title.clone().into() };
-            div()
-                .id(("top-site", index))
-                .w(px(112.))
-                .h(px(92.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .rounded(px(12.))
-                .bg(style::veil(0.04))
-                .cursor_pointer()
-                .hover(|tile| tile.bg(style::veil(0.08)))
-                .active(|tile| tile.bg(style::veil(0.12)))
-                .on_click(cx.listener(move |this, _, window, cx| this.load_url(url.clone(), window, cx)))
-                .child(big_site_icon(Favicons::for_page(cx, &page.url), label.clone()))
-                .child(
-                    div()
-                        .w_full()
-                        .px(px(8.))
-                        .text_size(px(11.5))
-                        .text_color(style::muted())
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_center()
-                        .child(label),
-                )
-                .with_animation(("top-site-in", index), motion::entrance(), |tile, delta| {
-                    tile.opacity(delta).mt(px(8. * (1. - delta)))
-                })
-        });
-        Some(
-            div()
-                .mt(px(18.))
-                .max_w(px(500.))
-                .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(10.))
-                .children(tiles)
-                .into_any_element(),
-        )
     }
 }
 

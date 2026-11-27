@@ -69,6 +69,8 @@ pub enum WebEvent {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
+    /// The adblock stopped one of the page's requests, to this site.
+    Blocked { tab: TabId, host: String },
     /// The pointer moved onto a link (its address) or off every link.
     Hover(TabId, Option<String>),
     /// A link or a response of this tab became a download.

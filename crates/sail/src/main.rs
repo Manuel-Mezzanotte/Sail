@@ -6,6 +6,7 @@
 mod adblock;
 mod archive;
 mod browser;
+mod clock;
 mod debug;
 mod downloads;
 mod extensions;
@@ -22,6 +23,8 @@ mod paths;
 mod peek;
 mod services;
 mod settings;
+mod sky;
+mod stats;
 mod settings_window;
 mod sites;
 mod style;
@@ -70,6 +73,7 @@ fn main() {
         downloads::init(cx);
         library::init(cx);
         memory_log::init(cx);
+        stats::init(cx);
         library::open_session(addresses, cx);
         debug::init(cx);
         cx.spawn(async move |cx| {

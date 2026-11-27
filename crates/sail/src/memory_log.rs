@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use gpui::App;
 use sail_webkit::processes::{self, Breakdown, ProcessMemory};
@@ -264,57 +264,9 @@ fn append(dir: &Path, sample: &Sample) -> std::io::Result<()> {
     Ok(())
 }
 
-#[repr(C)]
-struct Tm {
-    sec: i32,
-    min: i32,
-    hour: i32,
-    mday: i32,
-    mon: i32,
-    year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    gmtoff: i64,
-    zone: *const std::ffi::c_char,
-}
-
-unsafe extern "C" {
-    fn localtime_r(time: *const i64, result: *mut Tm) -> *mut Tm;
-}
-
 /// Now, in the Mac's time zone: `2026-11-27 15:30:00`.
 fn local_time() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or_default();
-    let mut tm = Tm {
-        sec: 0,
-        min: 0,
-        hour: 0,
-        mday: 0,
-        mon: 0,
-        year: 0,
-        wday: 0,
-        yday: 0,
-        isdst: 0,
-        gmtoff: 0,
-        zone: std::ptr::null(),
-    };
-    // SAFETY: both pointers are valid for the call.
-    if unsafe { localtime_r(&seconds, &mut tm) }.is_null() {
-        return seconds.to_string();
-    }
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        tm.year + 1900,
-        tm.mon + 1,
-        tm.mday,
-        tm.hour,
-        tm.min,
-        tm.sec
-    )
+    crate::clock::now().stamp()
 }
 
 #[cfg(test)]

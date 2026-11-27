@@ -421,6 +421,21 @@ Dal 27 novembre, fase 1 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md) (l'aspetto sul
 
 Costo misurato: nessuno (Sail 147 MB con il vetro, 146 senza, una pagina). Le foto della sola finestra (`scripts/window-shot.sh`) non mostrano il vetro, perché dietro risulta nero: l'effetto si giudica a occhio. **Non fotografare zone dello schermo**: si catturano le finestre dell'autore che stanno sopra o sotto.
 
+### La nuova scheda col cielo
+
+Dal 27 novembre, fase 2 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Una scheda senza indirizzo mostra (`browser/start.rs`):
+- **un cielo**, di giorno, al tramonto o di notte secondo l'ora e il mese (`sky.rs`, `Sky::at`: tramonto all'ora dell'alba e del tramonto, che d'inverno vengono prima). Le tre immagini sono in `assets/sky/` (1600×1000, ~125 KB l'una), dipinte da `scripts/render-sky.swift` (rumore frattale con le nuvole sui lati e in basso, stelle di notte: nulla di scaricato) e messe dentro il programma con `include_bytes!`. Ogni immagine si crea una volta sola, così GPUI la decodifica una volta. Per provarle: `SAIL_SKY=day|dusk|night`;
+- **«SAIL»** spaziato, l'ora e la data in italiano (`clock.rs`, ora locale con `localtime_r`), la ricerca a pillola che apre la barra dei comandi, i siti più visitati in riquadri di vetro;
+- **i gettoni in basso:** le pubblicità e i tracker bloccati oggi, le schede che dormono con la memoria liberata, i download in corso (gli ultimi due solo se ci sono).
+
+Ora e gettoni si ridisegnano ogni 15 secondi, solo mentre la nuova scheda è in vista (`START_REFRESH`).
+
+**Le pubblicità bloccate:** WebKit avvisa con il metodo privato del delegato di navigazione `_webView:contentRuleListWithIdentifier:performedAction:forURL:` (in `mac.rs`, `rule_acted`), che arriva come `WebEvent::Blocked { tab, host }` solo quando l'azione è un blocco (`blockedLoad`), non quando nasconde un elemento. Il totale del giorno sta in `stats.json` nella cartella dei dati (`stats.rs`, salvato ogni 30 secondi se cambiato, azzerato al cambio di giorno); ogni scheda tiene il suo conteggio e i domini bloccati (`Tab::blocked`, `Tab::blocked_hosts`), azzerati quando la pagina passa a un altro sito: servono al pannello dell'adblock della fase 3. Provato su corriere.it: 88 blocchi nei primi 20 secondi.
+
+**La memoria liberata:** quando una scheda si addormenta, Sail legge la memoria del processo della sua pagina (`Tab::freed`); se un'altra scheda sveglia usa lo stesso processo non conta nulla, perché il processo resta. Le schede addormentate dall'avvio non hanno una misura e contano solo nel numero. Provato: 3 schede di giornali addormentate = 569 MB.
+
+Costo misurato: la nuova scheda porta Sail da 147 a 149 MB. Comando di prova `blank` (apre una scheda vuota) in `debug-commands`.
+
 ### Colori e misure
 
 In `crates/sail/src/style.rs`: il blu notte del marchio (sfondo da `#0F1B33` a `#070B14`, pannello `#0B1426`, riquadri sospesi `#16223B`), barra laterale larga 248 punti, 8 punti di margine attorno alla pagina, riga dei pulsanti della finestra alta 44 punti. L'autore ama i fondi continui con sfumature e poca roba in vista.
@@ -443,7 +458,7 @@ Aiuti per le prove:
 - **`SAIL_DEBUG=1`:** scrive nel terminale ogni evento delle pagine.
 - **`SAIL_DEBUG_SWITCH=4`:** passa alla scheda successiva dopo 4 secondi, e di nuovo dopo altri 4. Serve a vedere cosa succede a un video, per esempio l'aggancio e il ritorno, senza toccare la finestra.
 - Gli indirizzi passati da riga di comando si aprono in schede nuove; gli argomenti che iniziano con `-` vengono ignorati.
-- I comandi di `debug-commands` comprendono `palette` e `close-palette`, che aprono e chiudono la barra dei comandi.
+- I comandi di `debug-commands` comprendono `palette` e `close-palette`, che aprono e chiudono la barra dei comandi, e `blank`, che apre una scheda vuota.
 
 ### Misurare la memoria
 

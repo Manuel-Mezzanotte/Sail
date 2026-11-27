@@ -23,19 +23,21 @@ L'ordine l'ha scelto l'autore; l'intelligenza artificiale (assistente nella barr
 - Un lanciatore da ⌘⇧Spazio, da tutto il Mac: schede, attività, note, cronologia, download.
 - Attività scritte a parole («domani alle 10…»), note in Markdown, tempo per sito e modalità concentrazione.
 
-## Fase 1 — Vetro e luce
+## Fase 1 — Vetro e luce *(fatta il 27 novembre)*
 
 1. **Il vetro:** la finestra con lo sfondo sfocato di macOS (`WindowBackgroundAppearance::Blurred` di GPUI, una `NSVisualEffectView` sotto l'interfaccia) e la barra laterale in colori semitrasparenti, così la scrivania traspare sfocata. Un'impostazione «Vetro», accesa di serie; spenta torna il blu notte pieno.
 2. **Il pannello della pagina:** ombra morbida e un filo di luce sul bordo, angoli un po' più tondi.
 3. **La barra dei comandi:** in alto al centro sopra la pagina, a pillola, con la sua finestra sfocata: si vede la pagina sotto, appannata.
 4. **Il tema chiaro** con lo stesso vetro.
 
-## Fase 2 — La nuova scheda col cielo
+## Fase 2 — La nuova scheda col cielo *(fatta il 27 novembre)*
 
 1. Un cielo di giorno, di tramonto o di notte secondo l'ora, come immagine leggera (caricata solo nella nuova scheda).
 2. «Sail» grande, ora e data.
 3. I gettoni in basso: pubblicità bloccate oggi, memoria risparmiata dalle schede addormentate, download in corso.
-4. Per contare le pubblicità bloccate serve sapere cosa blocca WebKit: c'è un metodo privato del delegato di navigazione che lo dice per ogni richiesta. Da verificare.
+4. Per contare le pubblicità bloccate serve sapere cosa blocca WebKit: il metodo privato del delegato di navigazione che lo dice per ogni richiesta funziona (verificato su corriere.it).
+
+Fatta così: tre cieli dipinti da Sail stessa, il conteggio salvato giorno per giorno, la memoria letta nel momento in cui una scheda si addormenta. Costo: circa 2 MB. I dettagli sono in `HANDOFF.md`, «La nuova scheda col cielo».
 
 ## Fase 3 — Viste e temi
 

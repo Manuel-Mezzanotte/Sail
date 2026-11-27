@@ -10,6 +10,7 @@
 mod arc;
 mod folders;
 mod interface;
+mod start;
 mod tools;
 mod view;
 
@@ -296,6 +297,8 @@ pub struct RevealDownload(pub u64);
 pub struct ForgetDownload(pub u64);
 
 /// A woken page shows this long after it finished loading, time to draw.
+/// How often the new tab's clock and counts are drawn again.
+const START_REFRESH: Duration = Duration::from_secs(15);
 const WAKE_PICTURE_SETTLE: Duration = Duration::from_millis(250);
 /// And at the latest this long after waking, whatever happens.
 const WAKE_PICTURE_AT_MOST: Duration = Duration::from_secs(4);
@@ -357,6 +360,12 @@ pub struct Tab {
     opener: Option<TabId>,
     /// Whether the page has the blocking rules, as last set.
     blocking: Option<bool>,
+    /// Requests the adblock stopped on this page, and from which hosts.
+    pub blocked: u32,
+    pub blocked_hosts: std::collections::BTreeMap<String, u32>,
+    /// The memory its page's process used when the tab fell asleep: what
+    /// sleeping gives back. 0 when unknown, a tab asleep since the start.
+    pub freed: u64,
 }
 
 impl Tab {
@@ -384,6 +393,9 @@ impl Tab {
             recorded: String::new(),
             opener: None,
             blocking: None,
+            blocked: 0,
+            blocked_hosts: Default::default(),
+            freed: 0,
         }
     }
 
@@ -807,6 +819,8 @@ impl Browser {
                     self.sleep(id);
                 }
             }
+            // An empty tab in view: the new tab's page.
+            "blank" => self.open_tab(None, window, cx),
             // The command bar, to watch its window come and go.
             "palette" => self.open_palette(PaletteMode::NewTab, window, cx),
             "close-palette" => {
@@ -865,6 +879,21 @@ impl Browser {
                 let alive = this.update_in(cx, |this, window, cx| {
                     this.put_idle_tabs_to_sleep(cx);
                     this.archive_old_tabs(window, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // The new tab's clock and counts, kept current while it shows.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(START_REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    if !this.active_tab().is_some_and(Tab::opened) {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;
@@ -1125,6 +1154,7 @@ impl Browser {
         let rules = if blocking { adblock_lists(cx) } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
+        tab.freed = 0;
         let sink: sail_webkit::Sink = Rc::new(move |event| {
             let _ = events.unbounded_send(event);
         });
@@ -1201,11 +1231,32 @@ impl Browser {
         if self.docked == Some(id) {
             self.docked = None;
         }
+        // What the page's process holds now; nothing when another awake
+        // tab shares the process, which then stays.
+        let pid = self.tab(id).and_then(|tab| tab.web.as_ref()).and_then(|web| web.process_id());
+        let shared = pid.is_some_and(|pid| {
+            self.tabs.iter().any(|other| {
+                other.id != id && other.web.as_ref().and_then(|web| web.process_id()) == Some(pid)
+            })
+        });
+        let freed = match pid {
+            Some(pid) if !shared => sail_webkit::processes::footprint(pid).unwrap_or_default(),
+            _ => 0,
+        };
         let Some(tab) = self.tab_mut(id) else { return };
         let Some(web) = tab.web.take() else { return };
         tab.saved_state = web.interaction_state();
         tab.loading = false;
         tab.media = MediaState::default();
+        tab.freed = freed;
+    }
+
+    /// The tabs asleep, and the memory they gave back by sleeping.
+    pub fn sleeping(&self) -> (usize, u64) {
+        self.tabs
+            .iter()
+            .filter(|tab| tab.asleep() && tab.opened())
+            .fold((0, 0), |(count, freed), tab| (count + 1, freed + tab.freed))
     }
 
     /// This window's tabs, for the memory log.
@@ -1868,7 +1919,13 @@ impl Browser {
                 }
                 let Some(tab) = self.tab_mut(id) else { return };
                 let title_before = tab.title.clone();
+                let site_before = site_of(&tab.url);
                 tab.refresh();
+                // Another site, another count of what was blocked.
+                if site_of(&tab.url) != site_before {
+                    tab.blocked = 0;
+                    tab.blocked_hosts.clear();
+                }
                 let (url, title) = (tab.url.clone(), tab.title.clone());
                 if url != tab.recorded && !tab.loading {
                     tab.recorded = url.clone();
@@ -1940,6 +1997,13 @@ impl Browser {
                 }
             }
             WebEvent::Hover(id, url) => self.show_link(id, url),
+            WebEvent::Blocked { tab, host } => {
+                crate::stats::blocked(cx);
+                if let Some(tab) = self.tab_mut(tab) {
+                    tab.blocked += 1;
+                    *tab.blocked_hosts.entry(host).or_default() += 1;
+                }
+            }
             WebEvent::Icon(id, icon) => {
                 if let Some(tab) = self.tab(id) {
                     let page = tab.url.clone();
