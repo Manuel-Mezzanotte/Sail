@@ -163,7 +163,9 @@ impl Browser {
     fn render_compact_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> AnyElement {
         let id = tab.id;
         let active = self.active == Some(id);
+        let group = gpui::SharedString::from(format!("compact-tab-{id}"));
         square(("compact-tab", id as usize))
+            .group(group.clone())
             .relative()
             .when(active, |button| button.bg(style::veil(0.14)))
             .when(tab.asleep() && !active, |button| button.opacity(0.6))
@@ -188,6 +190,33 @@ impl Browser {
             } else {
                 icon("icons/globe.svg", style::faint()).into_any_element()
             })
+            // A little x in the corner, under the pointer: the tab closes.
+            .child(
+                div()
+                    .id(("compact-close", id as usize))
+                    .absolute()
+                    .top(px(-3.))
+                    .right(px(-3.))
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(style::color(style::POPOVER))
+                    .border_1()
+                    .border_color(style::veil(0.16))
+                    .invisible()
+                    .group_hover(group, |button| button.visible())
+                    .cursor_pointer()
+                    .hover(|button| button.bg(style::danger()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.hover_tab(id, false, window, cx);
+                        this.close_tab(id, window, cx);
+                    }))
+                    .child(sized_icon("icons/x.svg", style::text(), 9.)),
+            )
             // The sound playing, as a small dot.
             .when(tab.media.audible, |button| {
                 button.child(
