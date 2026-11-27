@@ -782,6 +782,13 @@ impl Browser {
                 cx.notify();
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
+            // The command bar, to watch its window come and go.
+            "palette" => self.open_palette(PaletteMode::NewTab, window, cx),
+            "close-palette" => {
+                if let Some(palette) = self.palette.take() {
+                    palette.close(cx);
+                }
+            }
             // `split`: the tab after the one in view goes beside it.
             "split" => {
                 let order = self.visible_order();

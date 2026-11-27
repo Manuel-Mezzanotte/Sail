@@ -362,6 +362,8 @@ Quello che si scrive (`core/src/address.rs`) apre un indirizzo così com'è se h
 - **All'avvio** Sail cerca subito le liste già compilate, così il blocco c'è dalla prima pagina. Poi, in sottofondo, riscarica con `curl` ogni lista più vecchia di **4 giorni**. Se il testo è cambiato la riconverte, la ricompila, la passa a tutte le pagine aperte (globale `Adblock`, osservato dalle finestre) e cancella la versione vecchia.
 - **Il costo:** il blocco avviene nel processo di rete di WebKit, quindi le pagine non pagano nulla.
 - **Il limite:** i content blocker non eseguono gli *scriptlet* di uBlock, quindi alcune pubblicità «furbe», per esempio quelle di YouTube, possono passare.
+- **Le liste «fastidi» (banner dei cookie e Fanboy Annoyance) senza le regole generiche:** dal 27 novembre per queste due liste si tengono solo le regole che bloccano richieste e quelle che nascondono elementi **su siti precisi** (`if-domain`). Le circa 42.000 regole «nascondi su qualunque sito» sono escluse (`hides_everywhere`). WebKit le trasformava in un foglio di stile enorme in ogni pagina: misurato su YouTube con il banco di misura, la pagina costava circa 160 MB in più (613 MB contro 450 senza quelle liste, 433 senza adblock, 487 in una `WKWebView` nuda); dopo la correzione circa 120 MB in meno per pagina (prima 738 e 663 MB in totale, dopo 614 e 543). EasyList generica invece costa poco (circa 17 MB per pagina) e resta intera. Qualche banner dei cookie coperto solo da regole generiche può tornare a vedersi.
+- **La versione della conversione** (`CONVERSION`) entra nell'impronta delle liste (`list_fingerprint`): quando la conversione cambia, le liste già compilate vengono ricompilate al primo avvio anche se il testo non è cambiato. Va aumentata a ogni cambio di `to_webkit_rules`.
 
 ### Le icone dei siti
 
@@ -415,12 +417,29 @@ cargo clippy --workspace --all-targets              # controlli
 scripts/install.sh                                  # crea o aggiorna /Applications/Sail.app
 scripts/window-shot.sh foto.png                     # foto della sola finestra di Sail
 cargo run -p sail-core --example convert --release -- lista.txt   # misura una lista dell'adblock
+scripts/memory-bench.sh https://www.youtube.com/    # memoria di Sail con quelle pagine (vedi «Misurare la memoria»)
+swift scripts/memory.swift <pid>                    # memoria di una Sail aperta e dei suoi processi WebKit
 ```
 
 Aiuti per le prove:
 - **`SAIL_DEBUG=1`:** scrive nel terminale ogni evento delle pagine.
 - **`SAIL_DEBUG_SWITCH=4`:** passa alla scheda successiva dopo 4 secondi, e di nuovo dopo altri 4. Serve a vedere cosa succede a un video, per esempio l'aggancio e il ritorno, senza toccare la finestra.
 - Gli indirizzi passati da riga di comando si aprono in schede nuove; gli argomenti che iniziano con `-` vengono ignorati.
+- I comandi di `debug-commands` comprendono `palette` e `close-palette`, che aprono e chiudono la barra dei comandi.
+
+### Misurare la memoria
+
+Sail non è un processo solo: ogni pagina gira in un processo `com.apple.WebKit.WebContent`, più uno per la grafica (`WebKit.GPU`) e uno per la rete. macOS li attribuisce all'app che li ha fatti nascere (il suo processo «responsabile»), e Monitoraggio Attività somma tutto sotto Sail.
+
+- **`swift scripts/memory.swift <pid>`** elenca Sail e i suoi processi WebKit con la memoria come la conta Monitoraggio Attività (`phys_footprint`). Una Sail aperta dal Finder è responsabile di se stessa; una lanciata dal terminale condivide il responsabile del terminale, e allora contano solo i processi WebKit nati dopo di lei. Quelli di Safari o di Chrome non contano mai.
+- **`scripts/memory-bench.sh <pagine>`** lancia `target/release/sail` con la cartella dati `target/bench-data`, aspetta `WAIT` secondi (30) e misura. Le liste dell'adblock si scaricano e compilano al primo giro e restano, quindi il primo giro non vale come misura. Per confrontare due build: `SAIL_BIN` e `SAIL_BENCH_DATA` diversi.
+- **La finestra deve essere visibile.** Una finestra coperta GPUI non la disegna, e la sua memoria grafica non si vede. Le prove sulla grafica vanno fatte con la finestra di prova scoperta, per esempio sullo schermo esterno.
+- **Dentro un processo:** `footprint -p <pid>` divide per categoria (memoria di WebKit, grafica, IOSurface, malloc); `heap <pid>` conta gli oggetti vivi, per esempio `CAMetalLayer` per sapere quante finestre di GPUI sono ancora in memoria.
+
+Cosa si è visto il 27 novembre:
+- la parte grossa sono le pagine, ed è memoria dei siti («WebKit Malloc»): Gmail e YouTube stanno sui 450–700 MB l'uno, come in WebKit nudo;
+- il processo di Sail sta fra 150 e 260 MB con una finestra: circa 100 MB di grafica di GPUI vanno e vengono da un avvio all'altro, senza un motivo trovato. La barra dei comandi non perde memoria: dopo 20 aperture resta viva una sola superficie Metal;
+- la Sail dell'autore, accesa da due giorni e mezzo, era a 442 MB, con altri 490 MB di superfici grafiche (IOSurface) nella memoria compressa. In prove di pochi minuti non si riproduce: va osservata nel tempo.
 
 ---
 
@@ -558,7 +577,7 @@ Cose che qui non si potevano provare senza usare il mouse e la tastiera nella fi
 
 - **Pubblicità «furbe» fuori da YouTube:** i content blocker non eseguono scriptlet, e uno script c'è solo per YouTube.
 - **Video in un iframe nella barra laterale:** il PiP di sistema lo prende, l'aggancio nella barra laterale no.
-- **Memoria di partenza:** da misurare bene e confrontare con Keel (vedi sopra).
+- **Memoria che cresce nei giorni:** la Sail dell'autore dopo due giorni e mezzo aveva 442 MB nel suo processo e 490 MB di superfici grafiche compresse; la causa non è ancora trovata (vedi «Misurare la memoria»).
 - **Le scorciatoie `up`, `down` ed `escape` nel contesto `Input`** valgono per ogni campo di testo, compreso quello di rinomina degli spazi. Oggi non dà fastidio.
 - **I permessi di macOS si richiedono a ogni installazione:** Sail è firmata in locale («ad hoc»), e macOS lega fotocamera, microfono e posizione a quella firma, che cambia a ogni compilazione. Per non sentirsi richiedere dopo ogni `install.sh` serve una firma stabile: un certificato proprio o l'account sviluppatore.
 - **Finestre coperte:** macOS non fa disegnare una finestra coperta dalle altre. In una prova sullo sfondo GPUI non ridisegna (i pulsanti nuovi non compaiono) e la pagina resta vuota nella foto: non è un difetto di Sail.

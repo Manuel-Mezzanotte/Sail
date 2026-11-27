@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, Global};
-use sail_core::adblock::{FILTER_SOURCES, FilterSource, fingerprint, to_webkit_rules};
+use sail_core::adblock::{FILTER_SOURCES, FilterSource, list_fingerprint, to_webkit_rules};
 use sail_webkit::{RuleList, compile_rules, look_up_rules, remove_rules};
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,7 @@ async fn run(cx: &mut AsyncApp) {
             })
             .await;
         let Some(text) = fetched else { continue };
-        let print = fingerprint(&text);
+        let print = list_fingerprint(source, &text);
         if state
             .lists
             .get(source.name)
@@ -123,7 +123,7 @@ async fn run(cx: &mut AsyncApp) {
         }
         let chunks = cx
             .background_executor()
-            .spawn(async move { to_webkit_rules(&text) })
+            .spawn(async move { to_webkit_rules(source, &text) })
             .await;
         let mut lists = Vec::new();
         let mut identifiers = Vec::new();
