@@ -13,7 +13,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, hsla, prelude::*, px, uniform_list,
 };
 use gpui_component::Sizable as _;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use sail_core::TabId;
 use sail_core::downloads::format_size;
 use serde_json::Value;
@@ -329,6 +329,12 @@ pub struct Devtools {
     network_search: Entity<InputState>,
     sources_search: Entity<InputState>,
     code_search: Entity<InputState>,
+    /// The elements: finding in the tree, the field to write a declaration
+    /// or an attribute, the element as HTML, the computed styles' filter.
+    dom_search: Entity<InputState>,
+    dom_edit: Entity<InputState>,
+    html_edit: Entity<TextareaState>,
+    computed_search: Entity<InputState>,
     console_query: String,
     network_query: String,
     /// The page the tools last heard of: a new one starts its lists again.
@@ -386,6 +392,8 @@ enum Signal {
     FetchBody(String),
     /// The console's copy(): this text on the clipboard.
     Copy(String),
+    /// The page's tree changed under these places.
+    Dom(Vec<Vec<usize>>),
 }
 
 fn now() -> String {
@@ -544,6 +552,10 @@ impl Devtools {
                     self.push_line(Line { level: Level::Info, text: "La pagina ha cancellato la console.".into(), at: now(), repeat: 1, ..Default::default() });
                 }
                 Some("copy") => signal = Signal::Copy(text(&item, "text")),
+                Some("dom") => {
+                    let paths: Vec<Vec<usize>> = item.get("paths").cloned().and_then(|paths| serde_json::from_value(paths).ok()).unwrap_or_default();
+                    signal = Signal::Dom(paths);
+                }
                 Some("net") => self.page_timing(&item),
                 Some("req") => self.page_request(&item),
                 Some("ws") => self.socket(&item),
@@ -594,6 +606,26 @@ impl Browser {
         let network_search = field("Filtra per indirizzo", window, cx);
         let sources_search = field("Filtra i file", window, cx);
         let code_search = field("Cerca nel file", window, cx);
+        let dom_search = field("Cerca: testo, selettore o XPath", window, cx);
+        let dom_edit = field("Scrivi e premi Invio", window, cx);
+        let computed_search = field("Filtra le proprietà", window, cx);
+        let html_edit = cx.new(|cx| TextareaState::new(window, cx));
+        // Enter finds (⇧ back); Enter writes in the page.
+        subscriptions.push(cx.subscribe_in(&dom_search, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { shift, .. } = event {
+                this.search_dom(*shift, cx);
+            }
+        }));
+        subscriptions.push(cx.subscribe_in(&dom_edit, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.apply_edit(cx);
+            }
+        }));
+        subscriptions.push(cx.subscribe_in(&computed_search, window, |_, _, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        }));
         // Typing filters at once.
         for (search, console) in [(&console_search, true), (&network_search, false)] {
             subscriptions.push(cx.subscribe_in(search, window, move |this, input, event: &InputEvent, _, cx| {
@@ -633,6 +665,10 @@ impl Browser {
             network_search,
             sources_search,
             code_search,
+            dom_search,
+            dom_edit,
+            html_edit,
+            computed_search,
             console_query: String::new(),
             network_query: String::new(),
             page_url: String::new(),
@@ -723,6 +759,7 @@ impl Browser {
             Signal::Fetch(key, url) => self.fetch_source(key, url, cx),
             Signal::FetchBody(url) => self.fetch_body_natively(url, cx),
             Signal::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Signal::Dom(paths) => self.dom_changed(paths, cx),
         }
         cx.notify();
     }
@@ -739,7 +776,7 @@ impl Browser {
 
     /// For trials without the mouse: `console`, `network`, `storage`, or
     /// code to run in the console.
-    pub(super) fn devtools_debug(&mut self, argument: &str, cx: &mut Context<Self>) {
+    pub(super) fn devtools_debug(&mut self, argument: &str, window: &mut Window, cx: &mut Context<Self>) {
         let pane = match argument {
             "elements" | "" => Some(Pane::Elements),
             "console" => Some(Pane::Console),
@@ -806,6 +843,48 @@ impl Browser {
                     self.open_source_at(url, line, cx);
                 }
             }
+            // The elements: a tab of the chosen one, words to find, an
+            // entry of its menu.
+            None if argument.starts_with("dom-tab ") => {
+                if let Some(tab) = elements::DetailTab::named(argument["dom-tab ".len()..].trim()) {
+                    if let Some(tools) = &mut self.devtools {
+                        tools.pane = Pane::Elements;
+                        tools.tree.set_tab(tab);
+                    }
+                    self.load_detail_tab(cx);
+                }
+            }
+            None if argument.starts_with("dom-search ") => {
+                let words = argument["dom-search ".len()..].trim().to_string();
+                if let Some(tools) = &self.devtools {
+                    let field = tools.dom_search.clone();
+                    field.update(cx, |field, cx| field.set_value(words, window, cx));
+                }
+                self.search_dom(false, cx);
+            }
+            None if argument.starts_with("dom-action ") => {
+                let action = crate::browser::DomAction(argument["dom-action ".len()..].trim().to_string());
+                self.on_dom_action(&action, window, cx);
+            }
+            // What is written in the field open below, and Enter; the first
+            // declaration of this name in the styles, off or on.
+            None if argument.starts_with("dom-write ") => {
+                let text = argument["dom-write ".len()..].to_string();
+                if let Some(tools) = &self.devtools {
+                    if tools.tree.is_editing_html() {
+                        let field = tools.html_edit.clone();
+                        field.update(cx, |field, cx| field.set_value(text, window, cx));
+                    } else {
+                        let field = tools.dom_edit.clone();
+                        field.update(cx, |field, cx| field.set_value(text, window, cx));
+                    }
+                }
+                self.apply_edit(cx);
+            }
+            None if argument.starts_with("dom-toggle ") => {
+                let name = argument["dom-toggle ".len()..].trim().to_string();
+                self.toggle_first_decl(&name, cx);
+            }
             None if argument == "device" => self.toggle_device(cx),
             None if argument == "fps" => {
                 let _ = self.page_call("__sailFps()".into());
@@ -831,7 +910,7 @@ impl Browser {
     fn load_pane(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &self.devtools else { return };
         match tools.pane {
-            Pane::Elements if tools.tree.is_empty() => self.load_tree(cx),
+            Pane::Elements => self.show_elements(cx),
             Pane::Sources => self.load_sources(cx),
             Pane::Performance => self.load_perf(cx),
             Pane::Application => self.load_app(cx),

@@ -1,21 +1,30 @@
-//! The tools' elements: the page's tree, opened a level at a time, the
-//! element under the pointer lit in the page, the picker, and the chosen
-//! element's box, styles and attributes. The page side is in
+//! The tools' elements: the page's tree, opened a level at a time and kept
+//! as the page changes, the element under the pointer lit in the page with
+//! its boxes, the picker, finding in the tree, the menu of an element
+//! (copy it, force its states, hide it, take it away, edit it as HTML),
+//! and the chosen element in full below (`detail.rs`). The page side is in
 //! `devtools.js` (`__sailDom…`); a node is known by its path, the child
-//! indices from `<html>`.
+//! indices from `<html>` (a shadow root first among its host's children).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Hsla, InteractiveElement, IntoElement, ParentElement, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, div, hsla, prelude::*, px, uniform_list,
+    AnyElement, ClipboardItem, Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, prelude::*, px, uniform_list,
 };
+use gpui_component::Sizable as _;
+use gpui_component::input::Input;
 use serde_json::Value;
 
-use super::{Browser, MONO, Pane, action_link, chip, empty, toolbar};
+use super::{Browser, MONO, Pane, chip, empty, field_size, small_badge};
 use crate::style;
 use crate::widgets::sized_icon;
+
+mod detail;
+
+pub use detail::DetailTab;
+use detail::{Data, Detail, Edit};
 
 const ROW: f32 = 22.;
 /// An attribute's value, at most, in the tree.
@@ -26,17 +35,30 @@ const INDENT: f32 = 11.;
 /// A node of the page, as its tree shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
-    Element { tag: String, attrs: Vec<(String, String)>, children: usize, inline: Option<String> },
+    Element {
+        tag: String,
+        attrs: Vec<(String, String)>,
+        children: usize,
+        inline: Option<String>,
+        /// `flex` or `grid`, shown as a badge.
+        layout: String,
+        /// Hidden from the tools (Chrome's H).
+        hidden: bool,
+    },
     Text(String),
     Comment(String),
+    /// A shadow root, open or closed.
+    Shadow { mode: String, children: usize },
 }
 
 impl Node {
     fn from(value: &Value) -> Self {
         let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+        let count = value.get("n").and_then(Value::as_u64).unwrap_or_default() as usize;
         match value.get("t").and_then(Value::as_str) {
             Some("text") => Node::Text(text("text")),
             Some("comment") => Node::Comment(text("text")),
+            Some("shadow") => Node::Shadow { mode: text("text"), children: count },
             _ => Node::Element {
                 tag: text("tag"),
                 attrs: value
@@ -52,87 +74,55 @@ impl Node {
                             .collect()
                     })
                     .unwrap_or_default(),
-                children: value.get("n").and_then(Value::as_u64).unwrap_or_default() as usize,
+                children: count,
                 inline: value.get("inline").and_then(Value::as_str).map(str::to_string),
+                layout: text("lay"),
+                hidden: value.get("hid").and_then(Value::as_bool).unwrap_or_default(),
             },
         }
     }
 
-    /// Whether it opens: an element with more than one line of text in it.
+    /// Whether it opens: an element with more than one line of text in it,
+    /// a shadow root with something in it.
     fn opens(&self) -> bool {
-        matches!(self, Node::Element { children, inline, .. } if *children > 0 && inline.is_none())
+        match self {
+            Node::Element { children, inline, .. } => *children > 0 && inline.is_none(),
+            Node::Shadow { children, .. } => *children > 0,
+            _ => false,
+        }
     }
-}
 
-/// The chosen element, in full.
-#[derive(Clone, Debug, Default)]
-pub struct Detail {
-    pub tag: String,
-    pub id: String,
-    pub classes: String,
-    pub selector: String,
-    pub width: f64,
-    pub height: f64,
-    pub margin: [f64; 4],
-    pub border: [f64; 4],
-    pub padding: [f64; 4],
-    pub styles: Vec<(String, String)>,
-    pub attrs: Vec<(String, String)>,
-    pub html: String,
-}
-
-impl Detail {
-    fn from(text: &str) -> Option<Self> {
-        let value: Value = serde_json::from_str(text).ok()?;
-        let tag = value.get("tag")?.as_str()?.to_string();
-        let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-        let number = |key: &str| value.get(key).and_then(Value::as_f64).unwrap_or_default();
-        let sides = |key: &str| {
-            let mut out = [0.; 4];
-            if let Some(list) = value.get(key).and_then(Value::as_array) {
-                for (slot, item) in out.iter_mut().zip(list) {
-                    *slot = item.as_f64().unwrap_or_default();
-                }
+    /// How a crumb tells it: `div#main.wide`.
+    fn crumb(&self) -> String {
+        match self {
+            Node::Element { tag, attrs, .. } => {
+                let id = attrs.iter().find(|(name, _)| name == "id").map(|(_, id)| format!("#{id}")).unwrap_or_default();
+                let class = attrs
+                    .iter()
+                    .find(|(name, _)| name == "class")
+                    .and_then(|(_, classes)| classes.split_whitespace().next().map(|class| format!(".{class}")))
+                    .unwrap_or_default();
+                format!("{tag}{id}{class}")
             }
-            out
-        };
-        let pairs = |key: &str| {
-            value
-                .get(key)
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|pair| {
-                            let pair = pair.as_array()?;
-                            Some((pair.first()?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Some(Self {
-            tag,
-            id: text("id"),
-            classes: text("classes"),
-            selector: text("selector"),
-            width: number("width"),
-            height: number("height"),
-            margin: sides("margin"),
-            border: sides("border"),
-            padding: sides("padding"),
-            styles: pairs("styles"),
-            attrs: pairs("attrs"),
-            html: text("html"),
-        })
+            Node::Shadow { .. } => "#shadow-root".into(),
+            Node::Text(_) => "#text".into(),
+            Node::Comment(_) => "#comment".into(),
+        }
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum DetailTab {
-    #[default]
-    Box,
-    Styles,
-    Attributes,
+    /// Its kind, to know it again after the page changed.
+    fn kind(&self) -> &str {
+        match self {
+            Node::Element { tag, .. } => tag,
+            Node::Text(_) => "#text",
+            Node::Comment(_) => "#comment",
+            Node::Shadow { .. } => "#shadow",
+        }
+    }
+
+    fn is_element(&self) -> bool {
+        matches!(self, Node::Element { .. })
+    }
 }
 
 /// What the tools know of the page's tree.
@@ -145,8 +135,17 @@ pub struct Tree {
     open: HashSet<Vec<usize>>,
     pub selected: Option<Vec<usize>>,
     detail: Option<Detail>,
-    tab: DetailTab,
     pub picking: bool,
+    /// The tab of the chosen element in view, and what the tabs read.
+    tab: DetailTab,
+    data: Data,
+    editing: Option<Edit>,
+    /// The words found, where, and which is shown.
+    searched: String,
+    found: Vec<Vec<usize>>,
+    found_at: usize,
+    /// The page changed while the elements were out of sight.
+    stale: bool,
 }
 
 impl Tree {
@@ -173,25 +172,116 @@ impl Tree {
         }
     }
 
+    /// The node at a path, as last read.
+    fn node(&self, path: &[usize]) -> Option<&Node> {
+        match path.split_last() {
+            None => self.root.as_ref(),
+            Some((last, parent)) => self.children.get(parent)?.get(*last),
+        }
+    }
+
+    /// Everything read again, the tab and its choices kept.
     pub fn clear(&mut self) {
+        let tab = self.tab;
+        let options = self.data.options;
         *self = Tree::default();
+        self.tab = tab;
+        self.data.options = options;
     }
 
     pub fn is_empty(&self) -> bool {
         self.root.is_none()
     }
+
+    pub fn set_tab(&mut self, tab: DetailTab) {
+        self.tab = tab;
+    }
+
+    pub fn is_editing_html(&self) -> bool {
+        self.editing == Some(Edit::Html)
+    }
+
+    /// A node's children read again after the page changed: what was open
+    /// or chosen under it follows its node to where it is now. True when
+    /// the chosen element is among them and changed.
+    fn replace_children(&mut self, path: &[usize], new: Vec<Node>) -> bool {
+        let old = self.children.get(path).cloned().unwrap_or_default();
+        let moves = align(&old, &new);
+        let depth = path.len();
+        let remap = |key: &Vec<usize>| -> Option<Vec<usize>> {
+            if key.len() <= depth || key[..depth] != *path {
+                return Some(key.clone());
+            }
+            let to = moves.get(key[depth]).copied().flatten()?;
+            let mut moved = key.clone();
+            moved[depth] = to;
+            Some(moved)
+        };
+        self.children = std::mem::take(&mut self.children).into_iter().filter_map(|(key, nodes)| Some((remap(&key)?, nodes))).collect();
+        self.open = std::mem::take(&mut self.open).into_iter().filter_map(|key| remap(&key)).collect();
+        let mut changed = false;
+        if let Some(selected) = self.selected.clone() {
+            match remap(&selected) {
+                Some(moved) => {
+                    // The chosen one itself told anew: its details too.
+                    if moved.len() == depth + 1 && moved[..depth] == *path {
+                        changed = old.get(selected[depth]) != new.get(moved[depth]);
+                    }
+                    self.selected = Some(moved);
+                }
+                None => {
+                    self.selected = None;
+                    self.detail = None;
+                    self.data.clear();
+                }
+            }
+        }
+        // The places found may have moved: Enter finds them again.
+        self.found.clear();
+        self.searched.clear();
+        self.children.insert(path.to_vec(), new);
+        changed
+    }
+}
+
+/// Where each old child is among the new ones, if still there: in order,
+/// the same node, or nodes put before it, or itself taken away, or itself
+/// changed in place.
+fn align(old: &[Node], new: &[Node]) -> Vec<Option<usize>> {
+    let mut moves = vec![None; old.len()];
+    let mut next = 0;
+    for (index, node) in old.iter().enumerate() {
+        if next >= new.len() {
+            break;
+        }
+        if new[next] == *node {
+            moves[index] = Some(next);
+            next += 1;
+        } else if let Some(ahead) = new[next..].iter().take(8).position(|candidate| candidate == node) {
+            moves[index] = Some(next + ahead);
+            next += ahead + 1;
+        } else if old.get(index + 1) == Some(&new[next]) {
+            // Taken away.
+        } else if new[next].kind() == node.kind() {
+            moves[index] = Some(next);
+            next += 1;
+        }
+    }
+    moves
 }
 
 /// About how many points a node's row takes, to find the widest.
 fn node_width(node: &Node) -> usize {
     let chars = match node {
-        Node::Element { tag, attrs, inline, .. } => {
+        Node::Element { tag, attrs, inline, layout, .. } => {
             tag.len() * 2
                 + 5
                 + attrs.iter().map(|(name, value)| name.len() + value.chars().count().min(MOST_VALUE) + 4).sum::<usize>()
                 + inline.as_ref().map(|text| text.chars().count()).unwrap_or(0)
+                + if layout.is_empty() { 0 } else { 6 }
         }
         Node::Text(text) | Node::Comment(text) => text.chars().count() + 4,
+        Node::Shadow { mode, .. } => mode.len() + 16,
     };
     chars * 7
 }
@@ -201,12 +291,18 @@ fn js_path(path: &[usize]) -> String {
     serde_json::to_string(path).unwrap_or_else(|_| "[]".into())
 }
 
+fn json(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
+}
+
 impl Browser {
-    /// The tree from the top: `<html>`, open, with `<body>` open too.
+    /// The tree from the top: `<html>`, open, with `<body>` open too; from
+    /// then on the page tells what changes.
     pub(super) fn load_tree(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         tools.tree.clear();
         tools.tree.loading = true;
+        let _ = self.page_call("__sailDomWatch(true)".into());
         let Some(root) = self.page_call("__sailDomRoot()".into()) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = root.await else { return };
@@ -240,9 +336,28 @@ impl Browser {
         .detach();
     }
 
+    /// The elements in view again: if the page changed meanwhile, the tree
+    /// is read again, open down to the element that was chosen.
+    pub(super) fn show_elements(&mut self, cx: &mut Context<Self>) {
+        let Some(tools) = &self.devtools else { return };
+        if tools.tree.is_empty() {
+            if !tools.tree.loading {
+                self.load_tree(cx);
+            }
+            return;
+        }
+        if tools.tree.stale {
+            let selected = tools.tree.selected.clone();
+            self.load_tree(cx);
+            if selected.is_some() {
+                self.reveal_node(selected, cx);
+            }
+        }
+    }
+
     /// «Inspect Element» at a point of the page: the tools open on the
     /// elements, with the one there chosen.
-    pub(in crate::browser) fn inspect_at(&mut self, tab: sail_core::TabId, x: f64, y: f64, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(in crate::browser) fn inspect_at(&mut self, tab: sail_core::TabId, x: f64, y: f64, window: &mut Window, cx: &mut Context<Self>) {
         if self.active != Some(tab) {
             self.activate(Some(tab), window, cx);
         }
@@ -306,16 +421,47 @@ impl Browser {
         }
     }
 
-    /// The arrows in the tree, as in Chrome: up and down to the element
-    /// before or after, right to open (then into it), left to close (then
-    /// to its parent). True when the key was one of them.
-    fn tree_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    /// The keys in the tree, as in Chrome: the arrows move (right opens,
+    /// left closes), H hides, ⌫ takes away, ⌘Z undoes, F2 edits as HTML.
+    /// True when the key was one of them.
+    fn tree_key(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = keystroke.modifiers;
+        let plain = !modifiers.platform && !modifiers.control && !modifiers.alt;
+        let selected = self.devtools.as_ref().and_then(|tools| tools.tree.selected.clone());
+        match keystroke.key.as_str() {
+            "z" if modifiers.platform => {
+                self.undo_dom(cx);
+                return true;
+            }
+            "h" if plain && !modifiers.shift => {
+                if let Some(path) = selected {
+                    self.hide_node(path, cx);
+                }
+                return true;
+            }
+            "backspace" | "delete" if plain => {
+                if let Some(path) = selected {
+                    self.delete_node(path, cx);
+                }
+                return true;
+            }
+            "f2" => {
+                let html = self.devtools.as_ref().and_then(|tools| tools.tree.detail.as_ref().map(|detail| detail.html.clone()));
+                if let Some(html) = html {
+                    self.start_edit(Edit::Html, html, window, cx);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if !plain {
+            return false;
+        }
         let Some(tools) = &self.devtools else { return false };
         let rows = tools.tree.rows();
-        let elements: Vec<&(Vec<usize>, usize, Node)> = rows.iter().filter(|(_, _, node)| matches!(node, Node::Element { .. })).collect();
-        let selected = tools.tree.selected.clone();
+        let elements: Vec<&(Vec<usize>, usize, Node)> = rows.iter().filter(|(_, _, node)| node.is_element()).collect();
         let at = selected.as_ref().and_then(|path| elements.iter().position(|(row, _, _)| row == path));
-        let target: Option<Vec<usize>> = match (key, at) {
+        let target: Option<Vec<usize>> = match (keystroke.key.as_str(), at) {
             ("down", None) | ("up", None) => elements.first().map(|(path, _, _)| path.clone()),
             ("down", Some(at)) => elements.get(at + 1).map(|(path, _, _)| path.clone()),
             ("up", Some(at)) => at.checked_sub(1).and_then(|at| elements.get(at)).map(|(path, _, _)| path.clone()),
@@ -338,7 +484,16 @@ impl Browser {
                     cx.notify();
                     return true;
                 }
-                (!path.is_empty()).then(|| path[..path.len() - 1].to_vec())
+                // To the parent element (past a shadow root).
+                let mut parent = path.clone();
+                loop {
+                    if parent.pop().is_none() {
+                        break None;
+                    }
+                    if tools.tree.node(&parent).is_some_and(Node::is_element) {
+                        break Some(parent);
+                    }
+                }
             }
             _ => return false,
         };
@@ -351,14 +506,29 @@ impl Browser {
         true
     }
 
-    /// Chooses an element: it is lit in the page and told in full below.
+    /// Chooses an element: it is lit in the page, it is $0 in the console,
+    /// and it is told in full below.
     fn select_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
+        if tools.tree.selected.as_ref() != Some(&path) {
+            tools.tree.detail = None;
+            tools.tree.data.clear();
+            tools.tree.editing = None;
+        }
         tools.tree.selected = Some(path.clone());
-        tools.tree.detail = None;
         self.mark_node(Some(&path));
-        // The element chosen is $0 in the console.
         let _ = self.page_call(format!("__sailDomChosen({})", js_path(&path)));
+        self.load_detail(path, true, cx);
+        cx.notify();
+    }
+
+    /// The chosen element read again, as it is now.
+    pub(super) fn refresh_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.devtools.as_ref().and_then(|tools| tools.tree.selected.clone()) else { return };
+        self.load_detail(path, false, cx);
+    }
+
+    fn load_detail(&mut self, path: Vec<usize>, scroll: bool, cx: &mut Context<Self>) {
         let Some(detail) = self.page_call(format!("__sailDomNode({})", js_path(&path))) else { return };
         cx.spawn(async move |this, cx| {
             let Ok(Ok(text)) = detail.await else { return };
@@ -368,7 +538,7 @@ impl Browser {
                     tools.tree.detail = detail;
                     // The details take the bottom of the panel: the row
                     // stays in sight above them.
-                    if let Some(row) = tools.tree.rows().iter().position(|(row, _, _)| *row == path) {
+                    if scroll && let Some(row) = tools.tree.rows().iter().position(|(row, _, _)| *row == path) {
                         tools.elements_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                     }
                 }
@@ -376,7 +546,7 @@ impl Browser {
             });
         })
         .detach();
-        cx.notify();
+        self.load_detail_tab(cx);
     }
 
     /// Lights an element in the page, or none.
@@ -397,11 +567,16 @@ impl Browser {
         cx.notify();
     }
 
-    /// An element chosen in the page: the tree opens down to it.
+    /// An element chosen in the page (or found): the tree opens down to it.
     pub(super) fn reveal_node(&mut self, path: Option<Vec<usize>>, cx: &mut Context<Self>) {
         if let Some(tools) = &mut self.devtools {
             tools.tree.picking = false;
             tools.pane = Pane::Elements;
+        }
+        // A tree not read yet is read now, not after: it would start again
+        // without the element.
+        if self.devtools.as_ref().is_some_and(|tools| tools.tree.is_empty() && !tools.tree.loading) {
+            self.load_tree(cx);
         }
         let Some(path) = path else {
             cx.notify();
@@ -445,6 +620,240 @@ impl Browser {
         .detach();
     }
 
+    // MARK: The page changes
+
+    /// The page changed under these places: those the tree shows are read
+    /// again (all of it later, if the elements are out of sight).
+    pub(super) fn dom_changed(&mut self, paths: Vec<Vec<usize>>, cx: &mut Context<Self>) {
+        let Some(tools) = &mut self.devtools else { return };
+        if tools.tree.is_empty() {
+            return;
+        }
+        if tools.pane != Pane::Elements {
+            tools.tree.stale = true;
+            return;
+        }
+        let mut wanted: Vec<Vec<usize>> = paths.into_iter().filter(|path| tools.tree.children.contains_key(path)).collect();
+        wanted.sort();
+        wanted.dedup();
+        // A place inside another one that changed is read with it.
+        let outer: Vec<Vec<usize>> =
+            wanted.iter().filter(|path| !wanted.iter().any(|other| other.len() < path.len() && path.starts_with(other))).cloned().collect();
+        for path in outer {
+            self.refresh_children(path, cx);
+        }
+    }
+
+    fn refresh_children(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(pending) = self.page_call(format!("__sailDomChildren({})", js_path(&path))) else { return };
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(text)) = pending.await else { return };
+            let nodes = parse_children(&text);
+            let _ = this.update(cx, |this, cx| {
+                let Some(tools) = &mut this.devtools else { return };
+                if !tools.tree.children.contains_key(&path) {
+                    return;
+                }
+                if tools.tree.replace_children(&path, nodes) {
+                    this.refresh_selected(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // MARK: Finding
+
+    /// Enter in the field: the words found (their first place), or the next
+    /// place (⇧ the one before).
+    pub(super) fn search_dom(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        let Some(tools) = &mut self.devtools else { return };
+        let query = tools.dom_search.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            tools.tree.found.clear();
+            tools.tree.searched.clear();
+            cx.notify();
+            return;
+        }
+        if query == tools.tree.searched && !tools.tree.found.is_empty() {
+            let count = tools.tree.found.len();
+            tools.tree.found_at = if backwards { (tools.tree.found_at + count - 1) % count } else { (tools.tree.found_at + 1) % count };
+            let path = tools.tree.found[tools.tree.found_at].clone();
+            self.reveal_node(Some(path), cx);
+            return;
+        }
+        let Some(pending) = self.page_call(format!("__sailDomSearch({})", json(&query))) else { return };
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(text)) = pending.await else { return };
+            let found: Vec<Vec<usize>> = serde_json::from_str(&text).unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                let first = found.first().cloned();
+                if first.is_some() {
+                    this.reveal_node(first, cx);
+                }
+                let Some(tools) = &mut this.devtools else { return };
+                tools.tree.searched = query;
+                tools.tree.found_at = 0;
+                tools.tree.found = found;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn step_search(&mut self, backwards: bool, cx: &mut Context<Self>) {
+        self.search_dom(backwards, cx);
+    }
+
+    // MARK: Changing the page
+
+    fn hide_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(done) = self.page_call(format!("__sailDomHide({})", js_path(&path))) else { return };
+        let parent = path[..path.len().saturating_sub(1)].to_vec();
+        cx.spawn(async move |this, cx| {
+            let _ = done.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_children(parent, cx);
+                this.refresh_selected(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn delete_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        if path.is_empty() {
+            return;
+        }
+        let Some(done) = self.page_call(format!("__sailDomRemove({})", js_path(&path))) else { return };
+        let parent = path[..path.len() - 1].to_vec();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(outcome)) = done.await else { return };
+            if outcome != "ok" {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                // The parent chosen in its place, as the page tells the change.
+                if !parent.is_empty() {
+                    this.select_node(parent, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn undo_dom(&mut self, cx: &mut Context<Self>) {
+        let Some(done) = self.page_call("__sailDomUndo()".into()) else { return };
+        let parent = self.devtools.as_ref().and_then(|tools| tools.tree.selected.clone()).map(|path| path[..path.len().saturating_sub(1)].to_vec());
+        cx.spawn(async move |this, cx| {
+            let _ = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(parent) = parent {
+                    this.refresh_children(parent, cx);
+                }
+                this.refresh_selected(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The element as a global of the console (temp1…), shown there.
+    fn store_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(name) = self.page_call(format!("__sailDomStore({})", js_path(&path))) else { return };
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(name)) = name.await else { return };
+            if name.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(tools) = &mut this.devtools {
+                    tools.pane = Pane::Console;
+                }
+                this.run_console(name, cx);
+            });
+        })
+        .detach();
+    }
+
+    // MARK: The element's menu
+
+    pub(super) fn show_node_menu(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_component::native_menu::NativeMenu;
+
+        use crate::browser::DomAction;
+        let Some(tools) = &self.devtools else { return };
+        let Some(path) = tools.tree.selected.clone() else { return };
+        let element = tools.tree.node(&path).is_some_and(Node::is_element);
+        let hidden = matches!(tools.tree.node(&path), Some(Node::Element { hidden: true, .. }));
+        let states = tools.tree.data.states.clone();
+        let action = |name: &str| -> Box<dyn gpui::Action> { Box::new(DomAction(name.to_string())) };
+        let copy = NativeMenu::new()
+            .menu("Selettore", action("copy-selector"))
+            .menu("Percorso JS", action("copy-jspath"))
+            .menu("XPath", action("copy-xpath"))
+            .menu("XPath completo", action("copy-fullxpath"))
+            .separator()
+            .menu("Elemento (HTML)", action("copy-html"))
+            .menu("HTML interno", action("copy-inner"))
+            .menu("Testo", action("copy-text"))
+            .menu("Stili", action("copy-styles"));
+        let mut force = NativeMenu::new();
+        for state in ["hover", "active", "focus", "focus-visible", "focus-within", "visited", "target"] {
+            force = force.menu_with_check(format!(":{state}"), states.iter().any(|on| on == state), action(&format!("force-{state}")));
+        }
+        let menu = NativeMenu::new()
+            .menu_with_disabled("Modifica come HTML", !element, action("edit-html"))
+            .menu_with_disabled("Aggiungi attributo", !element, action("add-attr"))
+            .submenu("Copia", copy)
+            .separator()
+            .submenu("Forza lo stato", force)
+            .menu_with_disabled("Nuova regola di stile", !element, action("new-rule"))
+            .separator()
+            .menu_with_disabled("Mostra nella pagina", !element, action("show"))
+            .menu_with_disabled(if hidden { "Mostra di nuovo" } else { "Nascondi" }, !element, action("hide"))
+            .menu_with_disabled("Elimina", path.is_empty(), action("delete"))
+            .separator()
+            .menu("Salva come variabile globale", action("store"))
+            .menu("Annulla l'ultima modifica", action("undo"));
+        window.focus(&self.focus, cx);
+        menu.show(position, window, cx);
+    }
+
+    pub(in crate::browser) fn on_dom_action(&mut self, action: &crate::browser::DomAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.devtools.as_ref().and_then(|tools| tools.tree.selected.clone()) else { return };
+        let what = action.0.as_str();
+        let at = js_path(&path);
+        if let Some(kind) = what.strip_prefix("copy-") {
+            let Some(pending) = self.page_call(format!("__sailDomCopy({at}, {})", json(kind))) else { return };
+            cx.spawn(async move |this, cx| {
+                let Ok(Ok(text)) = pending.await else { return };
+                let _ = this.update(cx, |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            })
+            .detach();
+            return;
+        }
+        if let Some(state) = what.strip_prefix("force-") {
+            self.force_state(state.to_string(), cx);
+            return;
+        }
+        match what {
+            "edit-html" => {
+                let html = self.devtools.as_ref().and_then(|tools| tools.tree.detail.as_ref().map(|detail| detail.html.clone()));
+                self.start_edit(Edit::Html, html.unwrap_or_default(), window, cx);
+            }
+            "add-attr" => self.start_edit(Edit::Attr { name: String::new() }, String::new(), window, cx),
+            "new-rule" => self.new_rule(cx),
+            "show" => {
+                let _ = self.page_call(format!("__sailDomShow({at})"));
+            }
+            "hide" => self.hide_node(path, cx),
+            "delete" => self.delete_node(path, cx),
+            "store" => self.store_node(path, cx),
+            "undo" => self.undo_dom(cx),
+            _ => {}
+        }
+    }
+
     // MARK: Drawing
 
     pub(super) fn render_elements(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -461,35 +870,110 @@ impl Browser {
         let tree_focus = tools.tree_focus.clone();
         let picking = tree.picking;
         let scroll = tools.elements_scroll.clone();
-        let detail = tree.detail.clone();
-        let tab = tree.tab;
         let selected = tree.selected.clone();
-        let tools_row = vec![
-            chip("dom-pick", if picking { "Clicca un elemento…" } else { "Scegli nella pagina" }, picking)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(cx)))
-                .into_any_element(),
-            chip("dom-refresh", "Aggiorna", false)
-                .on_click(cx.listener(|this, _, _, cx| this.load_tree(cx)))
-                .into_any_element(),
-        ];
-        let summary = match &detail {
+        let search = tools.dom_search.clone();
+        let found = (!tree.found.is_empty()).then(|| (tree.found_at + 1, tree.found.len()));
+        let searched_nothing = !tree.searched.is_empty() && tree.found.is_empty();
+        let summary = match &tree.detail {
             Some(detail) => format!("{} · {} × {}", detail.selector, trim(detail.width), trim(detail.height)),
             None => "Passa sopra un elemento per vederlo nella pagina".into(),
+        };
+        let crumbs = selected.as_ref().map(|path| crumbs(tree, path, cx));
+        let detail = self.render_detail(cx);
+        let arrow = |id: &'static str, icon: &'static str, backwards: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .size(px(20.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|arrow| arrow.bg(style::veil(0.08)))
+                .on_click(cx.listener(move |this, _, _, cx| this.step_search(backwards, cx)))
+                .child(sized_icon(icon, style::muted(), 12.))
         };
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(toolbar(tools_row, summary))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(style::veil(0.06))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                chip("dom-pick", if picking { "Clicca un elemento…" } else { "Scegli nella pagina" }, picking)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(cx))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(26.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(7.))
+                                    .bg(style::veil(0.05))
+                                    .child(sized_icon("icons/search.svg", style::faint_text(), 12.))
+                                    .child(div().flex_1().min_w_0().child(Input::new(&search).appearance(false).cleanable(false).with_size(field_size())))
+                                    .when_some(found, |field, (at, total)| {
+                                        field.child(div().flex_none().text_size(px(10.5)).text_color(style::faint_text()).child(SharedString::from(format!("{at} di {total}"))))
+                                    })
+                                    .when(searched_nothing, |field| {
+                                        field.child(div().flex_none().text_size(px(10.5)).text_color(style::faint_text()).child("nessuno"))
+                                    }),
+                            )
+                            .child(arrow("dom-search-up", "icons/chevron-up.svg", true, cx))
+                            .child(arrow("dom-search-down", "icons/chevron-down.svg", false, cx))
+                            .child(
+                                div()
+                                    .id("dom-refresh")
+                                    .size(px(22.))
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(style::veil(0.08)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.load_tree(cx)))
+                                    .child(sized_icon("icons/refresh-cw.svg", style::muted(), 12.)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.))
+                            .text_color(style::faint_text())
+                            .child(SharedString::from(summary)),
+                    ),
+            )
             .child(if count == 0 {
                 empty("L'albero della pagina arriva qui. Se resta vuoto, ricarica la pagina con gli strumenti aperti.")
             } else {
                 div()
                     .id("dom-tree")
                     .track_focus(&tree_focus)
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        if this.tree_key(&event.keystroke.key, cx) {
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if this.tree_key(&event.keystroke, window, cx) {
                             cx.stop_propagation();
                         }
                     }))
@@ -505,34 +989,35 @@ impl Browser {
                         }
                     }))
                     .child(
-                uniform_list(
-                    "devtools-elements",
-                    count,
-                    cx.processor(move |this: &mut Browser, range: Range<usize>, _, cx| {
-                        let Some(tools) = &this.devtools else { return Vec::new() };
-                        let rows = tools.tree.rows();
-                        let selected = tools.tree.selected.clone();
-                        let open = tools.tree.open.clone();
-                        rows.get(range.clone())
-                            .unwrap_or_default()
-                            .iter()
-                            .enumerate()
-                            .map(|(offset, (path, depth, node))| {
-                                let row = range.start + offset;
-                                node_row(row, path, *depth, node, open.contains(path), selected.as_ref() == Some(path), cx)
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&scroll)
-                .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
-                .with_width_from_item(widest)
-                .flex_1()
-                .min_h_0()
+                        uniform_list(
+                            "devtools-elements",
+                            count,
+                            cx.processor(move |this: &mut Browser, range: Range<usize>, _, cx| {
+                                let Some(tools) = &this.devtools else { return Vec::new() };
+                                let rows = tools.tree.rows();
+                                let selected = tools.tree.selected.clone();
+                                let open = tools.tree.open.clone();
+                                rows.get(range.clone())
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(offset, (path, depth, node))| {
+                                        let row = range.start + offset;
+                                        node_row(row, path, *depth, node, open.contains(path), selected.as_ref() == Some(path), cx)
+                                    })
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&scroll)
+                        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+                        .with_width_from_item(widest)
+                        .flex_1()
+                        .min_h_0(),
                     )
-                .into_any_element()
+                    .into_any_element()
             })
-            .children(detail.zip(selected).map(|(detail, path)| render_detail(&detail, tab, path, cx)))
+            .children(crumbs)
+            .children(detail)
             .into_any_element()
     }
 }
@@ -563,21 +1048,72 @@ fn piece(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     div().flex_none().text_color(color).child(text.into()).into_any_element()
 }
 
+/// The chosen element's ancestors, from the top: each a click away.
+fn crumbs(tree: &Tree, path: &[usize], cx: &mut Context<Browser>) -> AnyElement {
+    let mut items: Vec<(Vec<usize>, String, bool)> = (0..=path.len())
+        .filter_map(|depth| {
+            let prefix = path[..depth].to_vec();
+            let node = tree.node(&prefix)?;
+            Some((prefix, node.crumb(), node.is_element()))
+        })
+        .collect();
+    // The last ones, when the path is long.
+    let cut = items.len() > 6;
+    if cut {
+        items.drain(..items.len() - 6);
+    }
+    let last = items.len().saturating_sub(1);
+    div()
+        .id("dom-crumbs")
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .overflow_x_scroll()
+        .border_t_1()
+        .border_color(style::veil(0.06))
+        .font_family(MONO)
+        .text_size(px(11.))
+        .when(cut, |row| row.child(div().flex_none().text_color(style::faint_text()).child("… ›")))
+        .children(items.into_iter().enumerate().map(|(index, (prefix, label, element))| {
+            div()
+                .id(("crumb", index))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .id(("crumb-label", index))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .whitespace_nowrap()
+                        .text_color(if index == last { style::text() } else { tag_color() })
+                        .when(index == last, |crumb| crumb.bg(style::accent().opacity(0.18)))
+                        .when(element && index != last, |crumb| {
+                            crumb.cursor_pointer().hover(|crumb| crumb.bg(style::veil(0.07))).on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_node(prefix.clone(), cx);
+                            }))
+                        })
+                        .child(SharedString::from(label)),
+                )
+                .when(index != last, |crumb| crumb.child(div().text_color(style::faint_text()).child("›")))
+        }))
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
-fn node_row(
-    row: usize,
-    path: &[usize],
-    depth: usize,
-    node: &Node,
-    open: bool,
-    selected: bool,
-    cx: &mut Context<Browser>,
-) -> AnyElement {
+fn node_row(row: usize, path: &[usize], depth: usize, node: &Node, open: bool, selected: bool, cx: &mut Context<Browser>) -> AnyElement {
     let opens = node.opens();
     let mut pieces: Vec<AnyElement> = Vec::new();
     let punctuation = style::faint_text();
+    let mut hidden = false;
     match node {
-        Node::Element { tag, attrs, inline, .. } => {
+        Node::Element { tag, attrs, inline, layout, hidden: is_hidden, .. } => {
+            hidden = *is_hidden;
             pieces.push(piece("<", punctuation));
             pieces.push(piece(tag.clone(), tag_color()));
             for (name, value) in attrs {
@@ -598,14 +1134,19 @@ fn node_row(
                 None if !opens => pieces.push(piece(format!("</{tag}>"), punctuation)),
                 None => {}
             }
+            if !layout.is_empty() {
+                pieces.push(div().flex_none().ml(px(6.)).child(small_badge(layout.clone(), hsla(270. / 360., 0.55, 0.72, 1.))).into_any_element());
+            }
         }
         Node::Text(text) => pieces.push(piece(format!("\"{text}\""), style::text())),
         Node::Comment(text) => pieces.push(piece(format!("<!-- {text} -->"), hsla(150. / 360., 0.30, 0.55, 1.))),
+        Node::Shadow { mode, .. } => pieces.push(piece(format!("#shadow-root ({mode})"), style::muted())),
     }
     let path = path.to_vec();
     let toggled = path.clone();
     let hovered = path.clone();
-    let element = matches!(node, Node::Element { .. });
+    let chosen = path.clone();
+    let element = node.is_element();
     div()
         .id(("dom-row", row))
         .w_full()
@@ -618,6 +1159,7 @@ fn node_row(
         .font_family(MONO)
         .text_size(px(11.5))
         .cursor_pointer()
+        .when(hidden, |row| row.opacity(0.45))
         .when(selected, |row| row.bg(style::accent().opacity(0.20)))
         .when(!selected, |row| row.hover(|row| row.bg(style::veil(0.06))))
         .on_hover(cx.listener(move |this, inside: &bool, _, _| {
@@ -633,6 +1175,18 @@ fn node_row(
                 this.select_node(path.clone(), cx);
             }
         }))
+        // The right click: the element's menu.
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                if !element {
+                    return;
+                }
+                cx.stop_propagation();
+                this.select_node(chosen.clone(), cx);
+                this.show_node_menu(event.position, window, cx);
+            }),
+        )
         .child(
             div()
                 .id(("dom-toggle", row))
@@ -647,169 +1201,10 @@ fn node_row(
                             cx.stop_propagation();
                             this.toggle_node(toggled.clone(), cx);
                         }))
-                        .child(sized_icon(
-                            if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" },
-                            style::faint_text(),
-                            10.,
-                        ))
+                        .child(sized_icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, style::faint_text(), 10.))
                 }),
         )
         .children(pieces)
-        .into_any_element()
-}
-
-fn render_detail(detail: &Detail, tab: DetailTab, path: Vec<usize>, cx: &mut Context<Browser>) -> AnyElement {
-    let tabs = [(DetailTab::Box, "Box"), (DetailTab::Styles, "Stili"), (DetailTab::Attributes, "Attributi")].map(
-        |(id, label)| {
-            chip(SharedString::from(format!("detail-{label}")), label, tab == id).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(tools) = &mut this.devtools {
-                    tools.tree.tab = id;
-                }
-                cx.notify();
-            }))
-        },
-    );
-    let body: AnyElement = match tab {
-        DetailTab::Box => box_model(detail),
-        DetailTab::Styles => pairs(&detail.styles, "Nessuno stile particolare."),
-        DetailTab::Attributes => pairs(&detail.attrs, "Nessun attributo."),
-    };
-    let selector = detail.selector.clone();
-    let html = detail.html.clone();
-    div()
-        .id("dom-detail")
-        .h(px(270.))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .border_t_1()
-        .border_color(style::veil(0.08))
-        .bg(style::veil(0.03))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(3.))
-                .px(px(8.))
-                .py(px(6.))
-                .children(tabs)
-                .child(div().flex_1())
-                .child(action_link("copy-selector", "Selettore", move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(selector.clone()));
-                }))
-                .child(div().w(px(10.)))
-                .child(action_link("copy-html", "HTML", move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(html.clone()));
-                }))
-                .child(div().w(px(10.)))
-                .child(action_link(
-                    "show-node",
-                    "Mostra",
-                    cx.listener(move |this, _, _, _| {
-                        let _ = this.page_call(format!("__sailDomShow({})", js_path(&path)));
-                    }),
-                )),
-        )
-        .child(div().id("dom-detail-body").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb(px(12.)).child(body))
-        .into_any_element()
-}
-
-/// The box model: margin, border, padding around the content, as boxes
-/// one inside the other with their sizes on each side.
-fn box_model(detail: &Detail) -> AnyElement {
-    fn layer(label: &'static str, sides: [f64; 4], tint: Hsla, inner: AnyElement) -> AnyElement {
-        let value = |number: f64| -> SharedString { if number == 0. { "–".into() } else { trim(number).into() } };
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(px(4.))
-            .py(px(2.))
-            .rounded(px(6.))
-            .bg(tint)
-            .border_1()
-            .border_color(hsla(tint.h, tint.s, tint.l, 0.35))
-            .text_size(px(10.5))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .child(div().flex_none().text_size(px(9.5)).text_color(style::faint_text()).child(label))
-                    .child(div().flex_1().flex().justify_center().child(value(sides[0])))
-                    .child(div().w(px(36.))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().w(px(26.)).flex().justify_center().child(value(sides[3])))
-                    .child(inner)
-                    .child(div().w(px(26.)).flex().justify_center().child(value(sides[1]))),
-            )
-            .child(div().child(value(sides[2])))
-            .into_any_element()
-    }
-    let content = div()
-        .px(px(14.))
-        .py(px(8.))
-        .rounded(px(4.))
-        .bg(hsla(212. / 360., 0.70, 0.60, 0.25))
-        .text_size(px(11.))
-        .child(SharedString::from(format!("{} × {}", trim(detail.width), trim(detail.height))))
-        .into_any_element();
-    let padding = layer("padding", detail.padding, hsla(150. / 360., 0.55, 0.50, 0.16), content);
-    let border = layer("border", detail.border, hsla(48. / 360., 0.80, 0.55, 0.14), padding);
-    let margin = layer("margin", detail.margin, hsla(25. / 360., 0.85, 0.55, 0.14), border);
-    div()
-        .pt(px(4.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(10.))
-        .child(margin)
-        .child(
-            div()
-                .font_family(MONO)
-                .text_size(px(11.))
-                .text_color(style::muted())
-                .child(SharedString::from(
-                    format!(
-                        "<{}{}{}>",
-                        detail.tag,
-                        if detail.id.is_empty() { String::new() } else { format!(" id=\"{}\"", detail.id) },
-                        if detail.classes.is_empty() { String::new() } else { format!(" class=\"{}\"", detail.classes) }
-                    )
-                    .chars()
-                    .take(160)
-                    .collect::<String>(),
-                )),
-        )
-        .into_any_element()
-}
-
-fn pairs(rows: &[(String, String)], nothing: &'static str) -> AnyElement {
-    if rows.is_empty() {
-        return div().pt(px(6.)).text_size(px(12.)).text_color(style::faint_text()).child(nothing).into_any_element();
-    }
-    div()
-        .pt(px(2.))
-        .flex()
-        .flex_col()
-        .children(rows.iter().map(|(name, value)| {
-            div()
-                .py(px(3.))
-                .flex()
-                .gap(px(10.))
-                .border_b_1()
-                .border_color(style::veil(0.04))
-                .font_family(MONO)
-                .text_size(px(11.5))
-                .child(div().w(px(150.)).flex_none().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(name_color()).child(SharedString::from(name.clone())))
-                .child(div().flex_1().min_w_0().child(SharedString::from(value.chars().take(600).collect::<String>())))
-        }))
         .into_any_element()
 }
 
@@ -817,12 +1212,26 @@ fn pairs(rows: &[(String, String)], nothing: &'static str) -> AnyElement {
 mod tests {
     use super::*;
 
+    fn element(tag: &str, class: &str) -> Node {
+        Node::Element {
+            tag: tag.into(),
+            attrs: if class.is_empty() { Vec::new() } else { vec![("class".into(), class.into())] },
+            children: 0,
+            inline: None,
+            layout: String::new(),
+            hidden: false,
+        }
+    }
+
     #[test]
     fn reads_nodes_and_rows() {
         let html = Node::from(&serde_json::json!({"t": "el", "tag": "html", "attrs": [["lang", "it"]], "n": 2}));
         assert!(html.opens());
-        let title = Node::from(&serde_json::json!({"t": "el", "tag": "title", "attrs": [], "n": 1, "inline": "Ciao"}));
+        let title = Node::from(&serde_json::json!({"t": "el", "tag": "title", "attrs": [], "n": 1, "inline": "Ciao", "lay": "flex"}));
         assert!(!title.opens());
+        assert!(matches!(&title, Node::Element { layout, .. } if layout == "flex"));
+        let shadow = Node::from(&serde_json::json!({"t": "shadow", "text": "open", "n": 2}));
+        assert!(shadow.opens());
         let mut tree = Tree { root: Some(html), ..Default::default() };
         tree.open.insert(Vec::new());
         tree.children.insert(Vec::new(), vec![title, Node::Text("testo".into())]);
@@ -833,14 +1242,31 @@ mod tests {
         assert_eq!(js_path(&[0, 3]), "[0,3]");
         assert_eq!(trim(12.0), "12");
         assert_eq!(trim(12.25), "12.2");
+        assert_eq!(element("div", "a b").crumb(), "div.a");
     }
 
     #[test]
-    fn reads_a_detail() {
-        let detail = Detail::from(r##"{"tag":"div","id":"x","classes":"a b","selector":"#x","width":100,"height":20.5,
-            "margin":[1,2,3,4],"border":[0,0,0,0],"padding":[8,8,8,8],"styles":[["display","flex"]],"attrs":[["id","x"]],"html":"<div id=\"x\"></div>"}"##)
-        .expect("a detail");
-        assert_eq!(detail.margin, [1., 2., 3., 4.]);
-        assert_eq!(detail.styles[0].1, "flex");
+    fn follows_nodes_when_the_page_changes() {
+        let a = element("li", "a");
+        let b = element("li", "b");
+        let c = element("li", "c");
+        let new = element("p", "");
+        // Put before: the others move on.
+        assert_eq!(align(&[a.clone(), b.clone()], &[new.clone(), a.clone(), b.clone()]), vec![Some(1), Some(2)]);
+        // Taken away: the rest moves back.
+        assert_eq!(align(&[a.clone(), b.clone(), c.clone()], &[b.clone(), c.clone()]), vec![None, Some(0), Some(1)]);
+        // Changed in place.
+        assert_eq!(align(&[a.clone(), b.clone()], &[a.clone(), element("li", "x")]), vec![Some(0), Some(1)]);
+
+        let mut tree = Tree::default();
+        tree.children.insert(vec![1], vec![a.clone(), b.clone(), c.clone()]);
+        tree.children.insert(vec![1, 2], vec![element("span", "")]);
+        tree.open.insert(vec![1, 2]);
+        tree.selected = Some(vec![1, 2, 0]);
+        let changed = tree.replace_children(&[1], vec![b.clone(), c.clone()]);
+        assert!(!changed);
+        assert!(tree.open.contains(&vec![1, 1]));
+        assert!(tree.children.contains_key(&vec![1, 1]));
+        assert_eq!(tree.selected, Some(vec![1, 1, 0]));
     }
 }

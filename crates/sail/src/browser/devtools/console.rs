@@ -170,7 +170,7 @@ impl Browser {
     }
 
     /// Opens an object's properties, read from the page the first time.
-    fn toggle_object(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(super) fn toggle_object(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         if !tools.console_open.remove(&id) {
             tools.console_open.insert(id);
@@ -218,7 +218,7 @@ impl Browser {
     }
 }
 
-fn value_rows(arg: &Arg, depth: usize, tools: &super::Devtools, rows: &mut Vec<AnyElement>, cx: &mut Context<Browser>) {
+pub(super) fn value_rows(arg: &Arg, depth: usize, tools: &super::Devtools, rows: &mut Vec<AnyElement>, cx: &mut Context<Browser>) {
     if rows.len() > 1500 || depth > 12 {
         return;
     }

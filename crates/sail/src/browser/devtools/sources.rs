@@ -65,6 +65,13 @@ impl SourceFile {
     }
 }
 
+/// Where to go in a file.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Line(usize),
+    Words(String),
+}
+
 /// The lines in view: of which file, laid out or not, for which search.
 struct View {
     key: String,
@@ -85,8 +92,9 @@ pub struct Sources {
     pretty: bool,
     view: Option<View>,
     scroll: UniformListScrollHandle,
-    /// A line to bring in sight once its file is read, and the line lit.
-    target: Option<(String, usize)>,
+    /// A line to bring in sight once its file is read (or the first with
+    /// these words), and the line lit.
+    target: Option<(String, Target)>,
     lit: Option<usize>,
 }
 
@@ -113,8 +121,16 @@ impl Sources {
     /// out, for the numbers to match.
     pub fn go_to(&mut self, key: String, line: usize) {
         self.pretty = false;
-        self.target = Some((key, line));
+        self.target = Some((key, Target::Line(line)));
         self.lit = Some(line);
+    }
+
+    /// A file where these words first are (a rule's selector), laid out
+    /// for minified style sheets to read.
+    pub fn go_to_text(&mut self, key: String, words: String) {
+        self.pretty = true;
+        self.target = Some((key, Target::Words(words)));
+        self.lit = None;
     }
 
     fn file(&self, key: &str) -> Option<SourceFile> {
@@ -216,11 +232,16 @@ impl Browser {
             sources.view = Some(View { key: key.clone(), pretty: sources.pretty, query: query.clone(), lines, total, widest });
         }
         // The line a message pointed to, in sight once its file is read.
-        if let (Some((key, line)), Some(view)) = (&sources.target, &sources.view)
+        if let (Some((key, target)), Some(view)) = (&sources.target, &sources.view)
             && *key == view.key
         {
-            if let Some(position) = view.lines.iter().position(|(number, _)| number == line) {
+            let position = match target {
+                Target::Line(line) => view.lines.iter().position(|(number, _)| number == line),
+                Target::Words(words) => view.lines.iter().position(|(_, text)| text.contains(words.as_str())),
+            };
+            if let Some(position) = position {
                 sources.scroll.scroll_to_item(position, ScrollStrategy::Center);
+                sources.lit = view.lines.get(position).map(|(number, _)| *number);
             }
             sources.target = None;
         }

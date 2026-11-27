@@ -181,6 +181,12 @@ pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
 #[action(namespace = sail, no_json)]
 pub struct CopyRequest(pub String);
 
+/// Something done to the element chosen in the tools' tree, from its
+/// menu: `copy-selector`, `edit-html`, `force-hover`, `hide`, `delete`…
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct DomAction(pub String);
+
 /// The page in the dark appearance, the light one, or as Sail is.
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
@@ -915,7 +921,7 @@ impl Browser {
                 if self.devtools.is_none() {
                     self.toggle_devtools(window, cx);
                 }
-                self.devtools_debug(&argument, cx);
+                self.devtools_debug(&argument, window, cx);
             }
             // «Inspect Element» at a point of the page, as the right click.
             "inspect" => {

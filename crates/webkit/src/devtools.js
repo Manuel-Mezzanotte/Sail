@@ -91,9 +91,9 @@
     const captureOf = (options) => typeof options === "boolean" ? options : !!options?.capture;
     EventTarget.prototype.addEventListener = function (type, listener, options) {
         try {
-            // The page's own: the tools' listeners come from no address.
-            const src = listener ? caller() : "";
-            if (src) {
+            // The tools' own listeners do not come through here.
+            if (listener) {
+                const src = caller();
                 const list = listenersOf.get(this) || [];
                 const capture = captureOf(options);
                 if (!list.some((entry) => entry.type === type && entry.listener === listener && entry.capture === capture)) {
@@ -564,12 +564,39 @@
     } });
 
     // The elements: the tree, given a level at a time by path (the child
-    // indices from <html>), the box over the one under the pointer, the
-    // picker, and what one element is.
-    const kids = (node) => [...node.childNodes].filter((child) =>
-        (child.nodeType === 1 && !child.hasAttribute("data-sail-devtools"))
-        || child.nodeType === 8
-        || (child.nodeType === 3 && child.textContent.trim()));
+    // indices from <html>; a shadow root comes first among its host's, a
+    // frame's page is its frame's one child), the boxes over the one under
+    // the pointer, the picker, and what one element is.
+    const shadows = new WeakMap();
+    const nativeAttach = Element.prototype.attachShadow;
+    if (nativeAttach) {
+        // Closed shadow roots too, from when the tools are open.
+        Element.prototype.attachShadow = function () {
+            const root = nativeAttach.apply(this, arguments);
+            try { shadows.set(this, root); } catch (error) {}
+            return root;
+        };
+    }
+    const shadowOf = (node) => node.nodeType === 1 ? (node.shadowRoot || shadows.get(node) || null) : null;
+    const ours = (node) => node.nodeType === 1 && node.hasAttribute("data-sail-devtools");
+    const inOurs = (node) => {
+        const element = node.nodeType === 1 ? node : node.parentElement;
+        return !!element?.closest?.("[data-sail-devtools]");
+    };
+    const frameDocument = (node) => {
+        if (node.nodeType !== 1 || (node.tagName !== "IFRAME" && node.tagName !== "FRAME")) return null;
+        try { return node.contentDocument?.documentElement || null; } catch (error) { return null; }
+    };
+    const kids = (node) => {
+        const inner = frameDocument(node);
+        if (inner) return [inner];
+        const list = [...node.childNodes].filter((child) =>
+            (child.nodeType === 1 && !ours(child))
+            || child.nodeType === 8
+            || (child.nodeType === 3 && child.textContent.trim()));
+        const shadow = shadowOf(node);
+        return shadow ? [shadow, ...list] : list;
+    };
     const at = (path) => {
         let node = document.documentElement;
         for (const index of path || []) {
@@ -577,10 +604,16 @@
         }
         return node || null;
     };
+    const parentOf = (node) => {
+        if (node.nodeType === 11) return node.host || null;
+        const parent = node.parentNode;
+        if (parent && parent.nodeType === 9) return parent.defaultView?.frameElement || null;
+        return parent;
+    };
     const pathOf = (node) => {
         const path = [];
         while (node && node !== document.documentElement) {
-            const parent = node.parentNode;
+            const parent = parentOf(node);
             if (!parent) return null;
             const index = kids(parent).indexOf(node);
             if (index < 0) return null;
@@ -589,15 +622,23 @@
         }
         return node ? path : null;
     };
+    const viewOf = (node) => node.ownerDocument?.defaultView || window;
+    const attributesOf = (node) => [...node.attributes].filter((attr) => !attr.name.startsWith("data-sail-"));
     const summary = (node, index) => {
         if (node.nodeType === 3) return { i: index, t: "text", text: node.textContent.trim().replace(/\s+/g, " ").slice(0, 200) };
         if (node.nodeType === 8) return { i: index, t: "comment", text: node.textContent.trim().slice(0, 120) };
+        if (node.nodeType === 11) return { i: index, t: "shadow", text: node.mode || "open", n: kids(node).length };
         const children = kids(node);
         const only = children.length === 1 && children[0].nodeType === 3 ? children[0].textContent.trim().replace(/\s+/g, " ").slice(0, 80) : null;
+        let lay = "";
+        try {
+            const display = viewOf(node).getComputedStyle(node).display;
+            lay = display.includes("grid") ? "grid" : display.includes("flex") ? "flex" : "";
+        } catch (error) {}
         return {
             i: index, t: "el", tag: node.tagName.toLowerCase(),
-            attrs: [...node.attributes].slice(0, 8).map((attr) => [attr.name, attr.value.slice(0, 120)]),
-            n: children.length, inline: only,
+            attrs: attributesOf(node).slice(0, 8).map((attr) => [attr.name, attr.value.slice(0, 120)]),
+            n: children.length, inline: only, lay, hid: node.hasAttribute("data-sail-hidden"),
         };
     };
     const selectorOf = (node) => {
@@ -615,45 +656,93 @@
         }
         return parts.join(" > ");
     };
+    const labelOf = (node) => {
+        if (!node || node.nodeType !== 1) return node?.nodeType === 9 ? "document" : "window";
+        const classes = typeof node.className === "string" && node.className.trim()
+            ? "." + node.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
+        return node.tagName.toLowerCase() + (node.id ? "#" + node.id : "") + classes;
+    };
+    // Where a frame's page sits in the top page.
+    const frameOffset = (node) => {
+        let x = 0, y = 0;
+        let view = node.ownerDocument?.defaultView;
+        while (view && view !== window) {
+            const frame = view.frameElement;
+            if (!frame) break;
+            const rect = frame.getBoundingClientRect();
+            x += rect.left + frame.clientLeft;
+            y += rect.top + frame.clientTop;
+            view = view.parent;
+        }
+        return { x, y };
+    };
 
+    // The boxes over an element, as Chrome draws them: margin, border,
+    // padding and content, each in its color, and the element's name.
     let box = null;
+    const layers = {};
     let tag = null;
     const mark = (node) => {
         if (!node || node.nodeType !== 1) { box?.remove(); return; }
         if (!box) {
             box = document.createElement("div");
             box.setAttribute("data-sail-devtools", "");
-            Object.assign(box.style, {
-                position: "fixed", zIndex: "2147483647", pointerEvents: "none", boxSizing: "border-box",
-                background: "rgba(80, 130, 255, 0.16)", outline: "1.5px solid rgba(110, 150, 255, 0.95)",
-                borderRadius: "3px", transition: "all 70ms ease-out",
-            });
+            Object.assign(box.style, { position: "fixed", inset: "0", zIndex: "2147483647", pointerEvents: "none" });
+            const colors = { margin: "rgba(246, 178, 107, 0.55)", border: "rgba(255, 229, 153, 0.6)", padding: "rgba(147, 196, 125, 0.5)" };
+            for (const name of ["margin", "border", "padding", "content"]) {
+                const layer = document.createElement("div");
+                Object.assign(layer.style, { position: "fixed", boxSizing: "border-box", borderStyle: "solid", borderColor: colors[name] || "transparent" });
+                if (name === "content") layer.style.background = "rgba(111, 168, 220, 0.5)";
+                layers[name] = layer;
+                box.appendChild(layer);
+            }
             tag = document.createElement("div");
             Object.assign(tag.style, {
-                position: "absolute", left: "0", top: "-24px", padding: "3px 7px", borderRadius: "6px",
+                position: "fixed", padding: "3px 7px", borderRadius: "6px",
                 font: "11px/1.3 -apple-system, sans-serif", whiteSpace: "nowrap",
                 background: "#0b1426", color: "#dfe6f5", boxShadow: "0 2px 8px rgba(0,0,0,0.35)",
             });
             box.appendChild(tag);
         }
+        const style = viewOf(node).getComputedStyle(node);
+        const offset = frameOffset(node);
         const rect = node.getBoundingClientRect();
-        Object.assign(box.style, { left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px" });
-        const classes = typeof node.className === "string" && node.className.trim()
-            ? "." + node.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
-        let name = node.tagName.toLowerCase() + (node.id ? "#" + node.id : "") + classes;
+        const sides = (prefix, suffix = "") => ["top", "right", "bottom", "left"].map((side) => parseFloat(style.getPropertyValue(prefix + side + suffix)) || 0);
+        const margin = sides("margin-"), border = sides("border-", "-width"), padding = sides("padding-");
+        const x = rect.left + offset.x, y = rect.top + offset.y;
+        const place = (layer, left, top, width, height, ring) => Object.assign(layer.style, {
+            left: left + "px", top: top + "px", width: Math.max(0, width) + "px", height: Math.max(0, height) + "px",
+            borderWidth: ring ? ring.map((width) => Math.max(0, width) + "px").join(" ") : "0",
+        });
+        place(layers.margin, x - Math.max(0, margin[3]), y - Math.max(0, margin[0]),
+            rect.width + Math.max(0, margin[1]) + Math.max(0, margin[3]), rect.height + Math.max(0, margin[0]) + Math.max(0, margin[2]), margin);
+        place(layers.border, x, y, rect.width, rect.height, border);
+        place(layers.padding, x + border[3], y + border[0], rect.width - border[1] - border[3], rect.height - border[0] - border[2], padding);
+        place(layers.content, x + border[3] + padding[3], y + border[0] + padding[0],
+            rect.width - border[1] - border[3] - padding[1] - padding[3], rect.height - border[0] - border[2] - padding[0] - padding[2], null);
+        let name = labelOf(node);
         if (name.length > 48) name = name.slice(0, 47) + "…";
-        tag.textContent = name + "  " + Math.round(rect.width) + " × " + Math.round(rect.height);
-        tag.style.top = rect.top < 28 ? rect.height + 4 + "px" : "-24px";
+        tag.textContent = name + "  " + Math.round(rect.width * 100) / 100 + " × " + Math.round(rect.height * 100) / 100;
+        const above = y - Math.max(0, margin[0]) > 30;
+        Object.assign(tag.style, {
+            left: Math.max(4, Math.min(x, innerWidth - 260)) + "px",
+            top: (above ? y - Math.max(0, margin[0]) - 26 : Math.min(innerHeight - 26, y + rect.height + Math.max(0, margin[2]) + 4)) + "px",
+        });
         if (!box.isConnected) document.documentElement.appendChild(box);
     };
 
     let picking = false;
-    const over = (event) => mark(event.target);
+    // The element itself, inside shadow roots too.
+    const targetOf = (event) => {
+        const first = event.composedPath ? event.composedPath()[0] : event.target;
+        return first && first.nodeType === 1 ? first : event.target;
+    };
+    const over = (event) => mark(targetOf(event));
     const chosen = (event) => {
         event.preventDefault();
         event.stopPropagation();
         stop();
-        push({ k: "pick", path: pathOf(event.target) });
+        push({ k: "pick", path: pathOf(targetOf(event)) });
     };
     const escape = (event) => { if (event.key === "Escape") { stop(); push({ k: "pick", path: null }); } };
     const stop = () => {
@@ -668,7 +757,16 @@
         try { Object.defineProperty(window, "$0", { value: at(path), configurable: true, writable: true, enumerable: false }); } catch (error) {}
         return "";
     });
-    hidden("__sailDomPathAt", (x, y) => JSON.stringify(pathOf(document.elementFromPoint(x, y))));
+    hidden("__sailDomPathAt", (x, y) => {
+        let node = document.elementFromPoint(x, y);
+        // Down through shadow roots, to the element itself.
+        for (let depth = 0; node && depth < 20; depth++) {
+            const inner = shadowOf(node)?.elementFromPoint?.(x, y);
+            if (!inner || inner === node) break;
+            node = inner;
+        }
+        return JSON.stringify(node ? pathOf(node) : null);
+    });
     hidden("__sailDomRoot", () => JSON.stringify(summary(document.documentElement, 0)));
     hidden("__sailDomChildren", (path) => {
         const node = at(path);
@@ -694,27 +792,799 @@
         }
         return "";
     });
+    hidden("__sailDomDescribe", (path) => {
+        const node = at(path);
+        return node ? JSON.stringify(describe(node)) : "";
+    });
+
+    // CSS: the rules that reach an element, in the cascade's order, with
+    // what each one gives and what is overridden. Style sheets of other
+    // sites cannot be read by the page: Sail reads them and hands them in,
+    // parsed apart (not applied) to be read like the others.
+    const parsedSheets = new Map();
+    let ruleRefs = [];
+    const disabled = new WeakMap();
+    const rulesOf = (sheet) => {
+        try { return sheet.cssRules; } catch (error) {
+            const copy = sheet.href && parsedSheets.get(sheet.href);
+            return copy ? copy.cssRules : null;
+        }
+    };
+    const readOnly = (sheet) => { try { sheet.cssRules; return false; } catch (error) { return true; } };
+    // A list at its top level (commas outside brackets and strings).
+    const splitList = (text, separator = ",") => {
+        const parts = [];
+        let depth = 0, quote = "", start = 0;
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (quote) { if (ch === "\\") i++; else if (ch === quote) quote = ""; continue; }
+            if (ch === "\"" || ch === "'") quote = ch;
+            else if (ch === "(" || ch === "[") depth++;
+            else if (ch === ")" || ch === "]") depth--;
+            else if (ch === separator && depth === 0) { parts.push(text.slice(start, i)); start = i + 1; }
+        }
+        parts.push(text.slice(start));
+        return parts.map((part) => part.trim()).filter(Boolean);
+    };
+    const IDENT = /[\w\- -￿]|\\./;
+    const skipIdent = (text, i) => { while (i < text.length && IDENT.test(text[i] === "\\" ? text.slice(i, i + 2) : text[i])) i += text[i] === "\\" ? 2 : 1; return i; };
+    const closing = (text, i) => {
+        let depth = 0;
+        for (; i < text.length; i++) {
+            if (text[i] === "(") depth++;
+            else if (text[i] === ")" && --depth === 0) return i;
+        }
+        return text.length - 1;
+    };
+    const compare = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    const ELEMENT_PSEUDO = new Set(["before", "after", "first-line", "first-letter"]);
+    // A selector's specificity: ids, classes (attributes, pseudo-classes),
+    // types (pseudo-elements).
+    const specificity = (selector) => {
+        let a = 0, b = 0, c = 0;
+        for (let i = 0; i < selector.length;) {
+            const ch = selector[i];
+            if (ch === "\\") { i += 2; continue; }
+            if (ch === "#") { a++; i = skipIdent(selector, i + 1); continue; }
+            if (ch === ".") { b++; i = skipIdent(selector, i + 1); continue; }
+            if (ch === "[") { b++; while (i < selector.length && selector[i] !== "]") i++; i++; continue; }
+            if (ch === ":") {
+                const element = selector[i + 1] === ":";
+                i += element ? 2 : 1;
+                const start = i;
+                i = skipIdent(selector, i);
+                const name = selector.slice(start, i).toLowerCase();
+                let args = null;
+                if (selector[i] === "(") { const end = closing(selector, i); args = selector.slice(i + 1, end); i = end + 1; }
+                if (element || ELEMENT_PSEUDO.has(name)) { c++; continue; }
+                if (name === "where") continue;
+                if (["is", "not", "has", "matches", "-webkit-any"].includes(name) && args) {
+                    const best = splitList(args).map(specificity).sort(compare).pop() || [0, 0, 0];
+                    a += best[0]; b += best[1]; c += best[2];
+                    continue;
+                }
+                b++;
+                if ((name === "nth-child" || name === "nth-last-child") && args) {
+                    const of = args.match(/\bof\b(.*)$/i);
+                    if (of) { const best = splitList(of[1]).map(specificity).sort(compare).pop() || [0, 0, 0]; a += best[0]; b += best[1]; c += best[2]; }
+                }
+                continue;
+            }
+            if (ch === "*") { i++; continue; }
+            if (IDENT.test(ch)) { c++; i = skipIdent(selector, i); continue; }
+            i++;
+        }
+        return [a, b, c];
+    };
+    const PSEUDO_ELEMENT = /::?(before|after|marker|placeholder|selection|first-line|first-letter|backdrop|file-selector-button)\b[^,]*$/i;
+    // A selector as the forced states make it match: :hover is the
+    // attribute the forced elements carry.
+    const FORCED_STATE = /:(hover|active|focus-visible|focus-within|focus|visited|target)(?![\w-])/g;
+    const forcedSelector = (selector) => {
+        if (![...forced.values()].some((set) => set.size)) return selector;
+        return selector.replace(FORCED_STATE, (all, state) => forced.get(state)?.size ? "[data-sail-force-" + state + "]" : all);
+    };
+    // The parts of a rule's selector this element matches, by pseudo-element.
+    const matching = (node, selectorText) => {
+        const found = new Map();
+        for (const part of splitList(selectorText)) {
+            const pseudo = part.match(PSEUDO_ELEMENT);
+            const base = pseudo ? (part.slice(0, pseudo.index).trim() || "*") : part;
+            try { if (!node.matches(forcedSelector(base))) continue; } catch (error) { continue; }
+            const key = pseudo ? "::" + pseudo[1].toLowerCase() : "";
+            const spec = specificity(part);
+            const best = found.get(key);
+            if (!best || compare(spec, best.spec) > 0) found.set(key, { part, spec });
+        }
+        return found;
+    };
+    // A declaration block as written: the shorthands kept (WebKit tells
+    // which shorthand set each longhand).
+    const declarations = (style) => {
+        const out = [];
+        if (typeof style.getPropertyShorthand === "function") {
+            const seen = new Set();
+            for (let i = 0; i < style.length; i++) {
+                const longhand = style[i];
+                const shorthand = style.getPropertyShorthand(longhand);
+                const name = shorthand && style.getPropertyValue(shorthand) ? shorthand : longhand;
+                if (seen.has(name)) continue;
+                seen.add(name);
+                out.push({ name, value: style.getPropertyValue(name), important: style.getPropertyPriority(name) === "important" });
+            }
+            return out;
+        }
+        for (const chunk of splitList(style.cssText || "", ";")) {
+            const colon = chunk.indexOf(":");
+            if (colon < 1) continue;
+            const name = chunk.slice(0, colon).trim();
+            let value = chunk.slice(colon + 1).trim();
+            const important = /!\s*important$/i.test(value);
+            if (important) value = value.replace(/!\s*important$/i, "").trim();
+            out.push({ name, value, important });
+        }
+        return out;
+    };
+    const longhandCache = new Map();
+    const longhands = (name) => {
+        if (name.startsWith("--")) return [name];
+        let list = longhandCache.get(name);
+        if (!list) {
+            const probe = document.createElement("div").style;
+            probe.setProperty(name, "inherit");
+            list = probe.length ? Array.from({ length: probe.length }, (_, i) => probe[i]) : [name];
+            longhandCache.set(name, list);
+        }
+        return list;
+    };
+    const INHERITED = new Set(["border-collapse", "border-spacing", "caption-side", "color", "cursor", "direction", "empty-cells",
+        "letter-spacing", "line-height", "list-style-image", "list-style-position", "list-style-type", "orphans", "quotes",
+        "tab-size", "text-align", "text-align-last", "text-indent", "text-transform", "text-shadow", "text-rendering",
+        "text-underline-position", "text-decoration-skip-ink", "text-wrap", "text-wrap-mode", "text-wrap-style", "visibility",
+        "white-space", "white-space-collapse", "widows", "word-break", "word-spacing", "overflow-wrap", "word-wrap",
+        "writing-mode", "hyphens", "caret-color", "accent-color", "color-scheme", "image-rendering", "pointer-events",
+        "paint-order", "line-break", "hanging-punctuation", "ruby-position", "fill", "fill-opacity", "fill-rule", "stroke",
+        "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+        "-webkit-font-smoothing", "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width",
+        "-webkit-line-clamp", "-webkit-user-select", "user-select", "font-palette"]);
+    const inherited = (name) => name.startsWith("--") || name.startsWith("font") || name.startsWith("text-emphasis") || INHERITED.has(name);
+    const fileOf = (href) => {
+        try { const url = new URL(href); return url.pathname.split("/").filter(Boolean).pop() || url.host; } catch (error) { return href; }
+    };
+    // The page's style sheets in their order, with their key in the sources.
+    const sheetsOf = (node) => {
+        const root = node.getRootNode ? node.getRootNode() : document;
+        const owner = root.nodeType === 11 ? root : (node.ownerDocument || document);
+        // The tools' own sheets (forced states, hidden elements) are not the
+        // page's; the new rules written in the tools are.
+        const list = [...(owner.styleSheets || []), ...(owner.adoptedStyleSheets || [])].filter((sheet) =>
+            !(sheet.ownerNode?.hasAttribute?.("data-sail-devtools") && sheet.ownerNode.id !== "sail-devtools-rules"));
+        const elements = [...(node.ownerDocument || document).querySelectorAll("style, link[rel~=stylesheet]")];
+        return list.map((sheet) => {
+            const index = sheet.ownerNode ? elements.indexOf(sheet.ownerNode) : -1;
+            const key = sheet.href || (index >= 0 ? "inline-style:" + index : "");
+            const source = sheet.href ? fileOf(sheet.href) : sheet.ownerNode?.id === "sail-devtools-rules" ? "regole nuove"
+                : sheet.ownerNode ? "<style>" : "foglio costruito";
+            return { sheet, key, source };
+        });
+    };
+    // Every style rule that may apply, with where it comes from.
+    const collect = (rules, from, context, out, missing) => {
+        for (const rule of rules) {
+            const kind = rule.constructor?.name || "";
+            if (kind === "CSSStyleRule") {
+                out.push({ rule, from, context });
+            } else if (kind === "CSSMediaRule") {
+                const media = rule.media?.mediaText || "";
+                let applies = true;
+                try { applies = !media || matchMedia(media).matches; } catch (error) {}
+                if (applies) collect(rule.cssRules, from, (context ? context + " · " : "") + "@media " + media, out, missing);
+            } else if (kind === "CSSSupportsRule") {
+                let applies = true;
+                try { applies = CSS.supports(rule.conditionText); } catch (error) {}
+                if (applies) collect(rule.cssRules, from, (context ? context + " · " : "") + "@supports " + rule.conditionText, out, missing);
+            } else if (kind === "CSSImportRule") {
+                if (!rule.styleSheet) continue;
+                const inner = rulesOf(rule.styleSheet);
+                if (inner) collect(inner, { ...from, key: rule.styleSheet.href || from.key, source: fileOf(rule.styleSheet.href || ""), ro: from.ro || readOnly(rule.styleSheet) }, context, out, missing);
+                else if (rule.styleSheet.href) missing.add(rule.styleSheet.href);
+            } else if (kind === "CSSLayerBlockRule") {
+                collect(rule.cssRules, from, (context ? context + " · " : "") + "@layer " + (rule.name || ""), out, missing);
+            } else if (kind === "CSSContainerRule") {
+                collect(rule.cssRules, from, (context ? context + " · " : "") + "@container " + (rule.conditionText || ""), out, missing);
+            } else if (rule.cssRules && kind !== "CSSKeyframesRule" && kind !== "CSSStartingStyleRule") {
+                collect(rule.cssRules, from, context, out, missing);
+            }
+        }
+    };
+    const allRules = (node, missing) => {
+        const out = [];
+        for (const { sheet, key, source } of sheetsOf(node)) {
+            const rules = rulesOf(sheet);
+            if (!rules) { if (sheet.href) missing.add(sheet.href); continue; }
+            collect(rules, { key, source, ro: readOnly(sheet) }, "", out, missing);
+        }
+        return out;
+    };
+    const register = (style, ro) => { ruleRefs.push({ style, ro }); return ruleRefs.length - 1; };
+    // The rules an element matches (its pseudo-elements' too), the most
+    // specific first, the later first when equal.
+    const matchesFor = (node, all) => {
+        const found = [];
+        all.forEach((entry, order) => {
+            let matched;
+            try { matched = matching(node, entry.rule.selectorText); } catch (error) { return; }
+            for (const [pseudo, best] of matched) found.push({ entry, order, pseudo, part: best.part, spec: best.spec });
+        });
+        found.sort((a, b) => compare(b.spec, a.spec) || b.order - a.order);
+        return found;
+    };
+    // Which declaration wins each property, in the cascade's order:
+    // !important first, then the element's own style, then specificity,
+    // then the later one.
+    const winners = (rules) => {
+        const best = new Map();
+        for (const rule of rules) {
+            for (const decl of rule.decls) {
+                if (decl.dis) continue;
+                const rank = [decl.imp ? 1 : 0, rule.inline ? 1 : 0, ...rule.spec, rule.order];
+                for (const longhand of longhands(decl.n)) {
+                    const current = best.get(longhand);
+                    // Equal: the later in the same rule.
+                    if (!current || !greater(current.rank, rank)) best.set(longhand, { rank, decl });
+                }
+            }
+        }
+        return best;
+    };
+    const greater = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
+    const ruleOut = (style, info) => {
+        const decls = declarations(style).map((decl) => ({ n: decl.name, v: decl.value, imp: decl.important, off: false, dis: false }));
+        for (const entry of disabled.get(style) || []) {
+            decls.splice(Math.min(entry.index, decls.length), 0, { n: entry.name, v: entry.value, imp: entry.important, off: false, dis: true });
+        }
+        return { id: register(style, info.ro), decls, ...info };
+    };
+    const rulesJson = (node, found, inlineStyle) => {
+        const out = [];
+        if (inlineStyle && node.style) {
+            out.push(ruleOut(node.style, { sel: "element.style", spec: [1, 0, 0], src: "", key: "", ctx: "", ro: false, inline: true, order: 1e9 }));
+        }
+        for (const { entry, part, spec, order, pseudo } of found) {
+            out.push(ruleOut(entry.rule.style, {
+                sel: entry.rule.selectorText, part, spec, src: entry.from.source, key: entry.from.key,
+                ctx: entry.context, ro: entry.from.ro, inline: false, order, pseudo,
+            }));
+        }
+        return out;
+    };
+    const cascade = (node) => {
+        const missing = new Set();
+        const all = allRules(node, missing);
+        const sections = [];
+        // The element.
+        const mine = matchesFor(node, all);
+        const own = rulesJson(node, mine.filter((found) => !found.pseudo), true);
+        const ownWinners = winners(own);
+        for (const rule of own) for (const decl of rule.decls) {
+            decl.off = !decl.dis && !longhands(decl.n).some((longhand) => ownWinners.get(longhand)?.decl === decl);
+        }
+        sections.push({ title: "", rules: own });
+        // Its pseudo-elements.
+        const pseudos = [...new Set(mine.filter((found) => found.pseudo).map((found) => found.pseudo))];
+        for (const name of pseudos) {
+            const rules = rulesJson(node, mine.filter((found) => found.pseudo === name), false);
+            const best = winners(rules);
+            for (const rule of rules) for (const decl of rule.decls) {
+                decl.off = !decl.dis && !longhands(decl.n).some((longhand) => best.get(longhand)?.decl === decl);
+            }
+            sections.push({ title: "Pseudo-elemento " + name, rules });
+        }
+        // What its ancestors hand down.
+        const taken = new Set(ownWinners.keys());
+        let ancestor = node.parentElement;
+        for (let depth = 0; ancestor && depth < 10; depth++, ancestor = ancestor.parentElement) {
+            const rules = rulesJson(ancestor, matchesFor(ancestor, all).filter((found) => !found.pseudo), true);
+            const best = winners(rules);
+            const kept = [];
+            for (const rule of rules) {
+                const decls = rule.decls.filter((decl) => longhands(decl.n).some(inherited));
+                if (!decls.length) continue;
+                for (const decl of decls) {
+                    decl.off = decl.dis || !longhands(decl.n).some((longhand) => inherited(longhand) && !taken.has(longhand) && best.get(longhand)?.decl === decl);
+                }
+                kept.push({ ...rule, decls });
+            }
+            for (const [longhand] of best) if (inherited(longhand)) taken.add(longhand);
+            if (kept.length) sections.push({ title: "Ereditato da " + labelOf(ancestor), path: pathOf(ancestor), rules: kept });
+        }
+        return { sections, missing: [...missing], winners: ownWinners, own };
+    };
+    hidden("__sailDomRules", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "{}";
+        ruleRefs = [];
+        const { sections, missing } = cascade(node);
+        for (const section of sections) for (const rule of section.rules) delete rule.order;
+        return JSON.stringify({ sections, missing, states: forcedOn(node) });
+    });
+    hidden("__sailDomAddSheet", (href, text) => {
+        try {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync(text);
+            parsedSheets.set(href, sheet);
+        } catch (error) {}
+        return "";
+    });
+    // A declaration on and off, as the box before it in Chrome.
+    hidden("__sailDomToggle", (id, name, on) => {
+        const ref = ruleRefs[id];
+        if (!ref || ref.ro) return "";
+        const list = disabled.get(ref.style) || [];
+        disabled.set(ref.style, list);
+        if (on) {
+            const index = list.findIndex((entry) => entry.name === name);
+            if (index < 0) return "";
+            const [entry] = list.splice(index, 1);
+            ref.style.setProperty(entry.name, entry.value, entry.important ? "important" : "");
+        } else {
+            const decls = declarations(ref.style);
+            const index = decls.findIndex((decl) => decl.name === name);
+            if (index < 0) return "";
+            list.push({ ...decls[index], index });
+            ref.style.removeProperty(name);
+        }
+        return "ok";
+    });
+    // A declaration written again (`name: value`), added, or taken away
+    // (nothing written).
+    hidden("__sailDomSetDecl", (id, old, text) => {
+        const ref = ruleRefs[id];
+        if (!ref || ref.ro) return "";
+        const colon = text.indexOf(":");
+        const name = (colon > 0 ? text.slice(0, colon) : "").trim();
+        let value = colon > 0 ? text.slice(colon + 1).trim().replace(/;$/, "").trim() : "";
+        const important = /!\s*important$/i.test(value);
+        if (important) value = value.replace(/!\s*important$/i, "").trim();
+        if (old && old !== name) ref.style.removeProperty(old);
+        if (name && value) ref.style.setProperty(name, value, important ? "important" : "");
+        else if (old) ref.style.removeProperty(old);
+        return "ok";
+    });
+    // A rule of its own for the element, in Sail's sheet, to write in.
+    hidden("__sailDomNewRule", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "";
+        let sheet = document.getElementById("sail-devtools-rules");
+        if (!sheet) {
+            sheet = document.createElement("style");
+            sheet.id = "sail-devtools-rules";
+            sheet.setAttribute("data-sail-devtools", "");
+            document.head ? document.head.appendChild(sheet) : document.documentElement.appendChild(sheet);
+        }
+        const selector = node.id ? "#" + CSS.escape(node.id) : node.classList.length
+            ? node.tagName.toLowerCase() + "." + [...node.classList].map((name) => CSS.escape(name)).join(".") : selectorOf(node);
+        sheet.sheet.insertRule(selector + " {}", sheet.sheet.cssRules.length);
+        return "ok";
+    });
+
+    // Every computed property, those the element's kind would not have on
+    // its own marked, and the rule that set each.
+    const defaultStyles = new Map();
+    const defaultsOf = (name) => {
+        if (defaultStyles.has(name)) return defaultStyles.get(name);
+        const values = {};
+        const frame = document.createElement("iframe");
+        frame.setAttribute("data-sail-devtools", "");
+        Object.assign(frame.style, { position: "fixed", left: "-200px", top: "-200px", width: "100px", height: "100px", visibility: "hidden", border: "0" });
+        try {
+            document.documentElement.appendChild(frame);
+            const doc = frame.contentDocument;
+            const element = doc.createElement(name);
+            doc.body.appendChild(element);
+            const style = frame.contentWindow.getComputedStyle(element);
+            for (let i = 0; i < style.length; i++) values[style[i]] = style.getPropertyValue(style[i]);
+        } catch (error) {}
+        frame.remove();
+        defaultStyles.set(name, values);
+        return values;
+    };
+    hidden("__sailDomComputed", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "[]";
+        const style = viewOf(node).getComputedStyle(node);
+        const defaults = defaultsOf(node.tagName.toLowerCase());
+        const traced = new Map();
+        // The rules' numbers stay those of the styles in view.
+        const saved = ruleRefs;
+        try {
+            const { winners: best, own } = cascade(node);
+            for (const [longhand, win] of best) {
+                const rule = own.find((rule) => rule.decls.includes(win.decl));
+                if (rule) traced.set(longhand, rule.sel + (rule.src ? " · " + rule.src : ""));
+            }
+        } catch (error) {}
+        ruleRefs = saved;
+        const out = [];
+        for (let i = 0; i < style.length; i++) {
+            const name = style[i];
+            const value = style.getPropertyValue(name);
+            out.push([name, value, defaults[name] === value, traced.get(name) || ""]);
+        }
+        out.sort((a, b) => (a[0].startsWith("-") - b[0].startsWith("-")) || a[0].localeCompare(b[0]));
+        return JSON.stringify(out);
+    });
+
+    // The element's listeners, and its ancestors', as the page added them.
+    let listenerRefs = [];
+    const handlerText = (listener) => {
+        try {
+            if (typeof listener === "function") return listener.toString().replace(/\s+/g, " ").slice(0, 300);
+            if (listener && typeof listener.handleEvent === "function") return "handleEvent: " + listener.handleEvent.toString().replace(/\s+/g, " ").slice(0, 280);
+        } catch (error) {}
+        return String(listener);
+    };
+    hidden("__sailDomListeners", (path) => {
+        const node = at(path);
+        if (!node) return "[]";
+        listenerRefs = [];
+        const out = [];
+        const add = (target, own) => {
+            for (const entry of listenersOf.get(target) || []) {
+                listenerRefs.push({ target, entry });
+                out.push({ id: listenerRefs.length - 1, type: entry.type, on: labelOf(target), own, capture: entry.capture,
+                           once: entry.once, passive: entry.passive, src: entry.src, code: handlerText(entry.listener) });
+            }
+            // on… handlers, written in the HTML or set by scripts.
+            try {
+                for (const key in target) {
+                    if (!key.startsWith("on") || typeof target[key] !== "function") continue;
+                    out.push({ id: -1, type: key.slice(2), on: labelOf(target), own, capture: false, once: false, passive: false,
+                               src: target.nodeType === 1 && target.hasAttribute(key) ? "attributo " + key : "proprietà " + key, code: handlerText(target[key]) });
+                }
+            } catch (error) {}
+        };
+        add(node, true);
+        for (let ancestor = parentOf(node); ancestor; ancestor = parentOf(ancestor)) add(ancestor, false);
+        add(document, false);
+        add(window, false);
+        return JSON.stringify(out);
+    });
+    hidden("__sailDomRemoveListener", (id) => {
+        const ref = listenerRefs[id];
+        if (!ref) return "";
+        ref.target.removeEventListener(ref.entry.type, ref.entry.listener, { capture: ref.entry.capture });
+        return "ok";
+    });
+
+    // What assistive technologies are told of the element: its role and
+    // name as the ARIA rules compute them, its ARIA attributes and states.
+    const IMPLICIT = { a: (node) => node.hasAttribute("href") ? "link" : "generic", area: (node) => node.hasAttribute("href") ? "link" : "generic",
+        article: "article", aside: "complementary", button: "button", datalist: "listbox", dd: "definition", details: "group",
+        dialog: "dialog", dt: "term", fieldset: "group", figure: "figure", form: "form", h1: "heading", h2: "heading", h3: "heading",
+        h4: "heading", h5: "heading", h6: "heading", hr: "separator", img: (node) => node.getAttribute("alt") === "" ? "presentation" : "img",
+        li: "listitem", main: "main", math: "math", menu: "list", meter: "meter", nav: "navigation", ol: "list", optgroup: "group",
+        option: "option", output: "status", p: "paragraph", progress: "progressbar", search: "search", section: "region",
+        select: (node) => node.multiple || node.size > 1 ? "listbox" : "combobox", summary: "button", table: "table", tbody: "rowgroup",
+        td: "cell", textarea: "textbox", tfoot: "rowgroup", th: "columnheader", thead: "rowgroup", tr: "row", ul: "list",
+        header: (node) => node.closest("article, aside, main, nav, section") ? "generic" : "banner",
+        footer: (node) => node.closest("article, aside, main, nav, section") ? "generic" : "contentinfo",
+        input: (node) => ({ button: "button", checkbox: "checkbox", email: "textbox", image: "button", number: "spinbutton", radio: "radio",
+            range: "slider", reset: "button", search: "searchbox", submit: "button", tel: "textbox", text: "textbox", url: "textbox" })[node.type] || "textbox" };
+    const roleOf = (node) => {
+        const explicit = (node.getAttribute("role") || "").trim().split(/\s+/)[0];
+        if (explicit) return explicit;
+        const implicit = IMPLICIT[node.tagName.toLowerCase()];
+        return typeof implicit === "function" ? implicit(node) : implicit || "generic";
+    };
+    const NAMED_BY_CONTENT = new Set(["button", "cell", "checkbox", "columnheader", "heading", "link", "menuitem", "option", "radio",
+        "row", "rowheader", "switch", "tab", "tooltip", "treeitem", "listitem", "term"]);
+    const textOf = (node) => (node.innerText ?? node.textContent ?? "").replace(/\s+/g, " ").trim();
+    const nameOf = (node) => {
+        const byIds = (node.getAttribute("aria-labelledby") || "").trim();
+        if (byIds) {
+            const text = byIds.split(/\s+/).map((id) => node.ownerDocument.getElementById(id)).filter(Boolean).map(textOf).join(" ").trim();
+            if (text) return [text, "aria-labelledby"];
+        }
+        const label = (node.getAttribute("aria-label") || "").trim();
+        if (label) return [label, "aria-label"];
+        if (node.labels && node.labels.length) {
+            const text = [...node.labels].map(textOf).join(" ").trim();
+            if (text) return [text, "<label>"];
+        }
+        if (node.tagName === "IMG" || node.tagName === "AREA" || (node.tagName === "INPUT" && node.type === "image")) {
+            const alt = node.getAttribute("alt");
+            if (alt) return [alt, "alt"];
+        }
+        if (node.tagName === "INPUT" && ["button", "submit", "reset"].includes(node.type)) {
+            return [node.value || (node.type === "submit" ? "Invia" : node.type === "reset" ? "Reimposta" : ""), "value"];
+        }
+        if (node.tagName === "FIELDSET") { const legend = node.querySelector(":scope > legend"); if (legend) return [textOf(legend), "<legend>"]; }
+        if (node.tagName === "TABLE") { const caption = node.querySelector(":scope > caption"); if (caption) return [textOf(caption), "<caption>"]; }
+        if (node.tagName === "FIGURE") { const caption = node.querySelector(":scope > figcaption"); if (caption) return [textOf(caption), "<figcaption>"]; }
+        if (NAMED_BY_CONTENT.has(roleOf(node))) { const text = textOf(node); if (text) return [text.slice(0, 300), "contenuto"]; }
+        const title = (node.getAttribute("title") || "").trim();
+        if (title) return [title, "title"];
+        const placeholder = (node.getAttribute("placeholder") || "").trim();
+        if (placeholder) return [placeholder, "placeholder"];
+        return ["", ""];
+    };
+    hidden("__sailDomA11y", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "{}";
+        const style = viewOf(node).getComputedStyle(node);
+        const [name, from] = nameOf(node);
+        const hiddenBy = node.closest("[aria-hidden=true]") ? "aria-hidden" : style.display === "none" ? "display: none"
+            : style.visibility === "hidden" ? "visibility: hidden" : node.closest("[inert]") ? "inert" : node.hidden ? "hidden" : "";
+        const described = (node.getAttribute("aria-describedby") || "").trim().split(/\s+/).filter(Boolean)
+            .map((id) => node.ownerDocument.getElementById(id)).filter(Boolean).map(textOf).join(" ").trim();
+        const states = [];
+        const state = (label, value) => { if (value !== null && value !== undefined && value !== "") states.push([label, String(value)]); };
+        if ("checked" in node && ["checkbox", "radio"].includes(node.type)) state("selezionato", node.checked);
+        if ("disabled" in node) state("disattivato", node.disabled || null);
+        if ("required" in node) state("obbligatorio", node.required || null);
+        if ("readOnly" in node && node.readOnly) state("sola lettura", true);
+        if (/^H[1-6]$/.test(node.tagName)) state("livello", node.tagName[1]);
+        if (node.tagName === "DETAILS") state("aperto", node.open);
+        const chain = [];
+        for (let ancestor = node.parentElement; ancestor && chain.length < 12; ancestor = ancestor.parentElement) {
+            const role = roleOf(ancestor);
+            if (role !== "generic" && role !== "paragraph") chain.unshift([role, nameOf(ancestor)[0].slice(0, 60)]);
+        }
+        return JSON.stringify({
+            role: roleOf(node), name, from, description: described || (node.getAttribute("title") && from !== "title" ? node.getAttribute("title") : ""),
+            engine: [node.computedRole ?? "", node.computedLabel ?? ""],
+            aria: [...node.attributes].filter((attr) => attr.name.startsWith("aria-") || attr.name === "role" || attr.name === "tabindex").map((attr) => [attr.name, attr.value]),
+            hidden: hiddenBy, focusable: node.tabIndex >= 0 && !node.disabled, states, chain,
+        });
+    });
+
+    // Changes to the page, undone in turn with ⌘Z.
+    const undo = [];
+    const remember = (back) => { undo.push(back); if (undo.length > 100) undo.shift(); };
+    hidden("__sailDomUndo", () => {
+        const back = undo.pop();
+        if (!back) return "";
+        try { back(); } catch (error) {}
+        return "ok";
+    });
+    hidden("__sailDomSetAttr", (path, old, text) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "";
+        const equal = text.indexOf("=");
+        const name = (equal > 0 ? text.slice(0, equal) : text).trim();
+        let value = equal > 0 ? text.slice(equal + 1).trim() : "";
+        if (/^(".*"|'.*')$/s.test(value)) value = value.slice(1, -1);
+        const before = [...node.attributes].map((attr) => [attr.name, attr.value]);
+        remember(() => {
+            for (const attr of [...node.attributes]) if (!attr.name.startsWith("data-sail-")) node.removeAttribute(attr.name);
+            for (const [key, item] of before) node.setAttribute(key, item);
+        });
+        if (old && old !== name) node.removeAttribute(old);
+        if (name) node.setAttribute(name, value);
+        return "ok";
+    });
+    hidden("__sailDomSetHTML", (path, html) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1 || node === document.documentElement) return "";
+        const parent = node.parentNode, previous = node.previousSibling, next = node.nextSibling;
+        node.outerHTML = html;
+        remember(() => {
+            let cursor = previous ? previous.nextSibling : parent.firstChild;
+            while (cursor && cursor !== next) { const after = cursor.nextSibling; cursor.remove(); cursor = after; }
+            parent.insertBefore(node, next);
+        });
+        return "ok";
+    });
+    hidden("__sailDomRemove", (path) => {
+        const node = at(path);
+        if (!node || node === document.documentElement || node.nodeType === 11) return "";
+        const parent = node.parentNode, next = node.nextSibling;
+        node.remove();
+        remember(() => parent.insertBefore(node, next));
+        return "ok";
+    });
+    // Hidden as Chrome's H: there but not seen.
+    hidden("__sailDomHide", (path) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1) return "";
+        if (!document.getElementById("sail-devtools-hide")) {
+            const style = document.createElement("style");
+            style.id = "sail-devtools-hide";
+            style.setAttribute("data-sail-devtools", "");
+            style.textContent = "[data-sail-hidden]{visibility:hidden!important}";
+            document.documentElement.appendChild(style);
+        }
+        node.toggleAttribute("data-sail-hidden");
+        remember(() => node.toggleAttribute("data-sail-hidden"));
+        return "ok";
+    });
+    // The element kept in a global of the console, temp1, temp2…
+    hidden("__sailDomStore", (path) => {
+        const node = at(path);
+        if (!node) return "";
+        let index = 1;
+        while (("temp" + index) in window) index++;
+        window["temp" + index] = node;
+        return "temp" + index;
+    });
+
+    // :hover, :focus and the others, forced on an element: the rules that
+    // name them are copied with an attribute in their place.
+    const FORCEABLE = ["hover", "active", "focus", "focus-visible", "focus-within", "visited", "target"];
+    const forced = new Map(FORCEABLE.map((state) => [state, new Set()]));
+    const forcedOn = (node) => FORCEABLE.filter((state) => forced.get(state).has(node));
+    const forceRules = (rules, states, out) => {
+        for (const rule of rules) {
+            const kind = rule.constructor?.name || "";
+            if (kind === "CSSStyleRule") {
+                const pattern = new RegExp(":(" + states.join("|") + ")(?![\\w-])", "g");
+                if (!pattern.test(rule.selectorText)) continue;
+                out.push(rule.selectorText.replace(pattern, (all, state) => "[data-sail-force-" + state + "]") + "{" + rule.style.cssText + "}");
+            } else if (kind === "CSSMediaRule") {
+                const inner = [];
+                forceRules(rule.cssRules, states, inner);
+                if (inner.length) out.push("@media " + rule.media.mediaText + "{" + inner.join("") + "}");
+            } else if (rule.cssRules && kind !== "CSSKeyframesRule") {
+                forceRules(rule.cssRules, states, out);
+            }
+        }
+    };
+    hidden("__sailDomForce", (path, state, on) => {
+        const node = at(path);
+        if (!node || node.nodeType !== 1 || !forced.has(state)) return "[]";
+        if (on) { forced.get(state).add(node); node.setAttribute("data-sail-force-" + state, ""); }
+        else { forced.get(state).delete(node); node.removeAttribute("data-sail-force-" + state); }
+        const states = FORCEABLE.filter((name) => forced.get(name).size);
+        const css = [];
+        if (states.length) {
+            for (const { sheet } of sheetsOf(node)) {
+                const rules = rulesOf(sheet);
+                if (rules) forceRules(rules, states, css);
+            }
+        }
+        let style = document.getElementById("sail-devtools-force");
+        if (!style) {
+            style = document.createElement("style");
+            style.id = "sail-devtools-force";
+            style.setAttribute("data-sail-devtools", "");
+            document.documentElement.appendChild(style);
+        }
+        style.textContent = css.join("\n");
+        return JSON.stringify(forcedOn(node));
+    });
+
+    // The element told in a way to find it again.
+    const xpathOf = (node, short) => {
+        const parts = [];
+        for (; node && node.nodeType === 1; node = node.parentElement) {
+            if (short && node.id) { parts.unshift("//*[@id=\"" + node.id + "\"]"); return parts.join("/"); }
+            const same = node.parentElement ? [...node.parentElement.children].filter((child) => child.tagName === node.tagName) : [node];
+            parts.unshift(node.tagName.toLowerCase() + (same.length > 1 ? "[" + (same.indexOf(node) + 1) + "]" : ""));
+        }
+        return "/" + parts.join("/");
+    };
+    const jsPathOf = (node) => {
+        const hops = [];
+        let current = node;
+        while (current) {
+            const root = current.getRootNode();
+            hops.unshift(selectorOf(current));
+            if (root.nodeType === 11 && root.host) { current = root.host; hops[0] = ".shadowRoot.querySelector(" + JSON.stringify(hops[0]) + ")"; }
+            else break;
+        }
+        return "document.querySelector(" + JSON.stringify(selectorOf(current)) + ")" + hops.slice(1).join("");
+    };
+    hidden("__sailDomCopy", (path, what) => {
+        const node = at(path);
+        if (!node) return "";
+        switch (what) {
+            case "selector": return node.nodeType === 1 ? selectorOf(node) : "";
+            case "jspath": return node.nodeType === 1 ? jsPathOf(node) : "";
+            case "xpath": return xpathOf(node, true);
+            case "fullxpath": return xpathOf(node, false);
+            case "html": return node.outerHTML ?? node.textContent ?? "";
+            case "inner": return node.innerHTML ?? "";
+            case "text": return node.textContent ?? "";
+            case "styles": {
+                if (node.nodeType !== 1) return "";
+                const saved = ruleRefs;
+                const { winners: best } = cascade(node);
+                ruleRefs = saved;
+                const lines = new Map();
+                for (const [, win] of best) lines.set(win.decl.n, win.decl.n + ": " + win.decl.v + (win.decl.imp ? " !important" : "") + ";");
+                return [...lines.values()].join("\n");
+            }
+            default: return "";
+        }
+    });
+
+    // Finding in the tree: words in names, attributes and text, a CSS
+    // selector, an XPath. The places in the tree's order.
+    const walkAll = (node, visit) => {
+        visit(node);
+        for (const child of kids(node)) walkAll(child, visit);
+    };
+    hidden("__sailDomSearch", (query) => {
+        const found = new Map();
+        const add = (node) => {
+            if (found.size >= 2000 || !node) return;
+            const element = node.nodeType === 3 ? parentOf(node) : node;
+            const path = element ? pathOf(element) : null;
+            if (path) found.set(path.join(","), path);
+        };
+        const lower = query.toLowerCase();
+        walkAll(document.documentElement, (node) => {
+            if (node.nodeType === 1) {
+                if (node.tagName.toLowerCase().includes(lower) || attributesOf(node).some((attr) => attr.name.toLowerCase().includes(lower) || attr.value.toLowerCase().includes(lower))) add(node);
+            } else if (node.nodeType === 3 || node.nodeType === 8) {
+                if (node.textContent.toLowerCase().includes(lower)) add(node);
+            }
+        });
+        try { document.querySelectorAll(query).forEach(add); } catch (error) {}
+        if (/^[\/(.]/.test(query)) {
+            try {
+                const result = document.evaluate(query, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                for (let i = 0; i < result.snapshotLength; i++) add(result.snapshotItem(i));
+            } catch (error) {}
+        }
+        const paths = [...found.values()];
+        paths.sort((a, b) => { for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i]; return a.length - b.length; });
+        return JSON.stringify(paths);
+    });
+
+    // The tree kept as the page changes: the places that changed, told
+    // together a moment later.
+    let watcher = null;
+    const changed = new Set();
+    let watchTimer = 0;
+    hidden("__sailDomWatch", (on) => {
+        if (on && !watcher) {
+            watcher = new MutationObserver((records) => {
+                for (const record of records) {
+                    if (inOurs(record.target)) continue;
+                    if (record.type === "attributes" && record.attributeName?.startsWith("data-sail-")) continue;
+                    if (record.type === "childList" && [...record.addedNodes, ...record.removedNodes].every((node) => node.nodeType === 1 && ours(node))) continue;
+                    const target = record.type === "childList" ? record.target : parentOf(record.target);
+                    if (target) changed.add(target);
+                }
+                if (changed.size && !watchTimer) {
+                    watchTimer = setTimeout(() => {
+                        watchTimer = 0;
+                        const paths = [];
+                        for (const node of changed) {
+                            const path = node === document.documentElement ? [] : pathOf(node);
+                            if (path) paths.push(path);
+                        }
+                        changed.clear();
+                        if (paths.length) push({ k: "dom", paths: paths.slice(0, 100) });
+                    }, 400);
+                }
+            });
+            watcher.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+        } else if (!on && watcher) {
+            watcher.disconnect();
+            watcher = null;
+        }
+        return "";
+    });
+
     hidden("__sailDomNode", (path) => {
         const node = at(path);
         if (!node || node.nodeType !== 1) return "{}";
-        const style = getComputedStyle(node);
+        const style = viewOf(node).getComputedStyle(node);
         const rect = node.getBoundingClientRect();
         const sides = (prefix, suffix = "") => ["top", "right", "bottom", "left"]
             .map((side) => Math.round((parseFloat(style.getPropertyValue(prefix + side + suffix)) || 0) * 10) / 10);
-        const wanted = ["display", "position", "box-sizing", "width", "height", "margin", "padding", "border",
-            "border-radius", "color", "background-color", "background-image", "font-family", "font-size",
-            "font-weight", "line-height", "letter-spacing", "text-align", "opacity", "z-index", "overflow",
-            "flex-direction", "flex-wrap", "justify-content", "align-items", "gap", "grid-template-columns",
-            "top", "left", "transform", "transition", "box-shadow", "cursor", "visibility"];
-        const quiet = new Set(["none", "normal", "auto", "0px", "visible", "static", "0s ease 0s", "rgba(0, 0, 0, 0)", "start", "nowrap", ""]);
-        const styles = wanted.map((name) => [name, style.getPropertyValue(name)]).filter(([, value]) => !quiet.has(value));
         return JSON.stringify({
             tag: node.tagName.toLowerCase(), id: node.id || "",
             classes: typeof node.className === "string" ? node.className.trim() : "",
             selector: selectorOf(node), width: Math.round(rect.width * 10) / 10, height: Math.round(rect.height * 10) / 10,
             margin: sides("margin-"), border: sides("border-", "-width"), padding: sides("padding-"),
-            styles, attrs: [...node.attributes].map((attr) => [attr.name, attr.value.slice(0, 500)]),
-            html: node.outerHTML.slice(0, 100000),
+            position: style.position, boxSizing: style.boxSizing,
+            attrs: attributesOf(node).map((attr) => [attr.name, attr.value.slice(0, 2000)]),
+            html: node.outerHTML.slice(0, 200000),
+            hidden: node.hasAttribute("data-sail-hidden"),
         });
     });
 
