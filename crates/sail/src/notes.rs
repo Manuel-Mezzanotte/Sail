@@ -62,6 +62,10 @@ pub fn list() -> Vec<Note> {
         .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
         .filter_map(|path| {
             let text = std::fs::read_to_string(&path).ok()?;
+            // A note left empty, as a new one is before its first word.
+            if text.trim().trim_start_matches('#').trim().is_empty() {
+                return None;
+            }
             let modified = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok()?;
             Some(Note { title: title_of(&text), preview: preview_of(&text), modified, path })
         })

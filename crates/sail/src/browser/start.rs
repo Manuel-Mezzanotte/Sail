@@ -26,13 +26,13 @@ fn plain() -> bool {
 }
 
 /// The words' color: white over a picture, the theme's text without one.
-fn light(alpha: f32) -> Hsla {
+pub(super) fn light(alpha: f32) -> Hsla {
     if plain() { style::text().opacity(alpha) } else { hsla(0., 0., 1., alpha) }
 }
 
 /// The glass of the things on the picture: a little darker than it, with
 /// a thread of light along the edge; a veil of the theme without one.
-fn glass<E: Styled>(element: E) -> E {
+pub(super) fn glass<E: Styled>(element: E) -> E {
     if plain() {
         return element.bg(style::veil(0.05)).border_1().border_color(style::veil(0.09));
     }
@@ -43,14 +43,32 @@ fn glass<E: Styled>(element: E) -> E {
 }
 
 /// The darker glass under the pointer.
-fn glass_hover() -> Hsla {
+pub(super) fn glass_hover() -> Hsla {
     if plain() { style::veil(0.09) } else { hsla(220. / 360., 0.35, 0.08, 0.38) }
+}
+
+/// The sites on the new tab, in one row.
+const MOST_SITES: usize = 6;
+
+/// A greeting for the hour.
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..=11 => "Buongiorno",
+        12..=17 => "Buon pomeriggio",
+        18..=22 => "Buonasera",
+        _ => "Buonanotte",
+    }
 }
 
 impl Browser {
     pub(super) fn render_start(&self, cx: &mut Context<Self>) -> AnyElement {
         let now = clock::now();
         let backdrop = crate::backdrop::current(cx);
+        // The cards of the day only where they fit.
+        let room_for_cards = self
+            .content
+            .get()
+            .is_none_or(|page| f32::from(page.size.height) >= super::start_cards::ROOM_FOR_CARDS);
         PLAIN.with(|cell| cell.set(backdrop == Backdrop::Plain));
         let picture: Option<AnyElement> = match backdrop {
             Backdrop::Sky | Backdrop::Painting => Some(
@@ -98,6 +116,13 @@ impl Browser {
                     .items_center()
                     .justify_center()
                     .pb(px(40.))
+                    .child(
+                        div()
+                            .mb(px(4.))
+                            .text_size(px(15.))
+                            .text_color(light(0.78))
+                            .child(greeting(now.hour)),
+                    )
                     .child(div().flex().gap(px(22.)).children(letters))
                     .child(
                         div()
@@ -115,7 +140,8 @@ impl Browser {
                             .child(SharedString::from(now.date())),
                     )
                     .child(self.render_search(cx))
-                    .children(self.render_top_sites(cx)),
+                    .children(self.render_top_sites(cx))
+                    .when(room_for_cards, |column| column.child(self.render_cards(cx))),
             )
             .child(self.render_chips(cx))
             .child(self.render_backdrop_button(cx))
@@ -172,6 +198,16 @@ impl Browser {
         menu.show(position, window, cx);
     }
 
+    pub(super) fn on_hide_top_site(&mut self, action: &super::HideTopSite, _: &mut gpui::Window, cx: &mut Context<Self>) {
+        let url = action.0.clone();
+        crate::settings::update(cx, |settings| {
+            if !settings.hidden_top_sites.contains(&url) {
+                settings.hidden_top_sites.push(url);
+            }
+        });
+        cx.notify();
+    }
+
     pub(super) fn on_set_backdrop(&mut self, action: &super::SetBackdrop, _: &mut gpui::Window, cx: &mut Context<Self>) {
         crate::backdrop::set(&action.0, cx);
     }
@@ -214,7 +250,13 @@ impl Browser {
 
     /// The sites visited most, a click away.
     fn render_top_sites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pages = HistoryStore::most_visited(cx, 8);
+        // The sites the author took away stay away.
+        let hidden = cx.global::<crate::settings::Settings>().hidden_top_sites.clone();
+        let pages: Vec<_> = HistoryStore::most_visited(cx, MOST_SITES + hidden.len())
+            .into_iter()
+            .filter(|page| !hidden.iter().any(|gone| *gone == page.url))
+            .take(MOST_SITES)
+            .collect();
         if pages.is_empty() {
             return None;
         }
@@ -235,7 +277,21 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|tile| tile.bg(glass_hover()))
                 .active(|tile| tile.bg(glass_hover()))
-                .on_click(cx.listener(move |this, _, window, cx| this.load_url(url.clone(), window, cx)))
+                .on_click({
+                    let url = url.clone();
+                    cx.listener(move |this, _, window, cx| this.load_url(url.clone(), window, cx))
+                })
+                // A right click takes the site off the new tab.
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        use gpui_component::native_menu::NativeMenu;
+                        window.focus(&this.focus, cx);
+                        NativeMenu::new()
+                            .menu("Togli dalla nuova scheda", Box::new(super::HideTopSite(url.clone())))
+                            .show(event.position, window, cx);
+                    }),
+                )
                 .child(big_site_icon(Favicons::for_page(cx, &page.url), label.clone()))
                 .child(
                     div()
@@ -256,7 +312,7 @@ impl Browser {
         Some(
             div()
                 .mt(px(22.))
-                .max_w(px(470.))
+                .max_w(px(680.))
                 .flex()
                 .flex_wrap()
                 .justify_center()
@@ -284,8 +340,13 @@ impl Browser {
             let text = if freed > 0 { format!("{tabs} · {} liberati", format_size(freed)) } else { tabs };
             chips.push(("icons/moon.svg", text));
         }
+        // The card «Oggi» already says it, when the cards show.
+        let cards = self
+            .content
+            .get()
+            .is_none_or(|page| f32::from(page.size.height) >= super::start_cards::ROOM_FOR_CARDS);
         let due = crate::day::due_now(cx);
-        if due > 0 {
+        if due > 0 && !cards {
             let text = if due == 1 { "1 attività per oggi".to_string() } else { format!("{due} attività per oggi") };
             chips.push(("icons/check.svg", text));
         }

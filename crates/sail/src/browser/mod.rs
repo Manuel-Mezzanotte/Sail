@@ -13,6 +13,7 @@ mod day_panel;
 mod folders;
 mod interface;
 mod start;
+mod start_cards;
 mod tools;
 mod view;
 
@@ -170,6 +171,11 @@ pub struct MoveTabToNewWindow(pub TabId);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct SetSpaceColor(pub SpaceId, pub Option<String>);
+
+/// Takes a site off the new tab's most visited.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct HideTopSite(pub String);
 
 /// The new tab's backdrop: `sky`, `none` or `image`.
 #[derive(Action, Clone, PartialEq, Deserialize)]
@@ -777,7 +783,7 @@ impl Browser {
             day_panel: None,
             day_inputs: None,
             day_subscriptions: Vec::new(),
-            notes: Vec::new(),
+            notes: crate::notes::list(),
             note_editor: None,
             popover_closed: None,
             popover_kind: None,
@@ -981,6 +987,8 @@ impl Browser {
                 cx.background_executor().timer(START_REFRESH).await;
                 let alive = this.update(cx, |this, cx| {
                     if !this.active_tab().is_some_and(Tab::opened) {
+                        // The notes may have changed outside Sail.
+                        this.notes = crate::notes::list();
                         cx.notify();
                     }
                 });
