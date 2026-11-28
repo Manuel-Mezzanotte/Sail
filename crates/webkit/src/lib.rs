@@ -21,6 +21,20 @@ pub mod processes;
 #[cfg(target_os = "macos")]
 mod rules;
 mod scripts;
+
+/// An error's words. WebKit hands its own errors (`WKNSError`), which
+/// answer NSError's methods by forwarding: objc2 checks the method in debug
+/// builds and cannot see it, and stops the program. CoreFoundation's bridge
+/// reads them all; every error is read this way.
+pub(crate) fn error_text(error: &objc2_foundation::NSError) -> String {
+    unsafe extern "C" {
+        fn CFErrorCopyDescription(error: *const std::ffi::c_void) -> *mut objc2_foundation::NSString;
+    }
+    // SAFETY: an NSError is a CFError; the call returns a string the
+    // caller owns (the Copy rule).
+    let text = unsafe { CFErrorCopyDescription(std::ptr::from_ref(error).cast()) };
+    unsafe { objc2::rc::Retained::from_raw(text) }.map(|text| text.to_string()).unwrap_or_default()
+}
 #[cfg(target_os = "macos")]
 pub mod system;
 

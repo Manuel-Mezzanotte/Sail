@@ -596,7 +596,7 @@ define_class!(
         fn resource_done(&self, _web_view: &WKWebView, info: &AnyObject, error: Option<&NSError>, _response: Option<&NSURLResponse>) {
             let id: u64 = unsafe { msg_send![info, resourceLoadID] };
             let at = load_time(info);
-            let error = error.map(|error| unsafe { error.localizedDescription() }.to_string());
+            let error = error.map(crate::error_text);
             self.send(WebEvent::Resource(self.ivars().tab, crate::ResourceEvent::Done { id, error, at }));
         }
 
@@ -828,7 +828,7 @@ impl Delegate {
             load_address(web_view, &failing.replacen("https://", "http://", 1));
             return;
         }
-        let page = sail_core::navigation::error_page(failure, &failing, &error.localizedDescription().to_string());
+        let page = sail_core::navigation::error_page(failure, &failing, &crate::error_text(error));
         if let Some(url) = unsafe { NSURL::URLWithString(&NSString::from_str(&failing)) } {
             let navigation = unsafe {
                 web_view.loadSimulatedRequest_responseHTMLString(
@@ -1686,7 +1686,7 @@ impl WebView {
                         .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
                         .and_then(|message| message.downcast::<NSString>().ok())
                         .map(|message| message.to_string());
-                    message.unwrap_or_else(|| unsafe { error.localizedDescription() }.to_string())
+                    message.unwrap_or_else(|| crate::error_text(error))
                 });
                 // Not an expression: the same code as statements.
                 if let (Some(error), Some(raw)) = (&error, &retry)
@@ -2228,7 +2228,7 @@ pub fn fetch_text(address: &str, done: impl FnOnce(Result<String, String>) + Sen
     let handler = RcBlock::new(move |data: *mut NSData, _response: *mut NSURLResponse, error: *mut NSError| {
         let Some(done) = done.lock().ok().and_then(|mut done| done.take()) else { return };
         if let Some(error) = unsafe { error.as_ref() } {
-            done(Err(unsafe { error.localizedDescription() }.to_string()));
+            done(Err(crate::error_text(error)));
             return;
         }
         let bytes = unsafe { data.as_ref() }.map(|data| data.to_vec()).unwrap_or_default();
@@ -2280,7 +2280,7 @@ pub fn fetch_bytes(address: &str, done: impl FnOnce(Result<(Vec<u8>, String), St
     let handler = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
         let Some(done) = done.lock().ok().and_then(|mut done| done.take()) else { return };
         if let Some(error) = unsafe { error.as_ref() } {
-            done(Err(unsafe { error.localizedDescription() }.to_string()));
+            done(Err(crate::error_text(error)));
             return;
         }
         let mime = unsafe { response.as_ref() }.and_then(|response| unsafe { response.MIMEType() }).map(|mime| mime.to_string()).unwrap_or_default();
@@ -2300,7 +2300,7 @@ const DEVTOOLS_HANDLER: &str = "sailDevtools";
 /// as Foundation describes it.
 fn eval_outcome(result: *mut AnyObject, error: *mut NSError) -> Result<String, String> {
     if let Some(error) = unsafe { error.as_ref() } {
-        return Err(unsafe { error.localizedDescription() }.to_string());
+        return Err(crate::error_text(error));
     }
     let Some(result) = (unsafe { result.as_ref() }) else { return Ok("undefined".into()) };
     if let Some(text) = result.downcast_ref::<NSString>() {

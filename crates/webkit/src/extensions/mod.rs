@@ -12,6 +12,7 @@ mod tabs;
 
 pub use tabs::{Asked, Reply, Request, TabInfo, WindowId, WindowInfo, sync_window, window_closed};
 
+use crate::error_text;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -104,19 +105,6 @@ pub struct Action {
     pub enabled: bool,
     /// The icon as PNG, made for 16 points at twice the pixels.
     pub icon: Option<Rc<Vec<u8>>>,
-}
-
-/// An error's words. WebKit hands its own errors (`WKNSError`), which
-/// answer NSError's methods by forwarding: objc2 checks the method in debug
-/// builds and cannot see it. CoreFoundation's bridge reads them all.
-fn error_text(error: &objc2_foundation::NSError) -> String {
-    unsafe extern "C" {
-        fn CFErrorCopyDescription(error: *const c_void) -> *mut objc2_foundation::NSString;
-    }
-    // SAFETY: an NSError is a CFError; the call returns a string the
-    // caller owns (the Copy rule).
-    let text = unsafe { CFErrorCopyDescription(std::ptr::from_ref(error).cast()) };
-    unsafe { Retained::from_raw(text) }.map(|text| text.to_string()).unwrap_or_default()
 }
 
 /// Whether this macOS has WebKit's extensions.

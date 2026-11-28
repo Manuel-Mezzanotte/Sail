@@ -82,6 +82,6 @@ pub fn remove_rules(identifier: &str) {
 fn describe(error: *mut NSError) -> String {
     // SAFETY: WebKit passes a live error or null.
     unsafe { error.as_ref() }
-        .map(|error| error.localizedDescription().to_string())
+        .map(crate::error_text)
         .unwrap_or_else(|| "unknown error".into())
 }
