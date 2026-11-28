@@ -76,6 +76,8 @@ pub struct Settings {
     pub new_tab_background: String,
     /// How wide the developer tools are, as last dragged.
     pub devtools_width: Option<f32>,
+    /// The author's own sizes for the tools' device view.
+    pub devtools_devices: Vec<CustomDevice>,
     /// The sites taken off the new tab, by address.
     pub hidden_top_sites: Vec<String>,
     /// The picture of the author's for the new tab, copied into Sail's data.
@@ -121,8 +123,20 @@ impl Default for Settings {
             new_tab_image: None,
             hidden_top_sites: Vec::new(),
             devtools_width: None,
+            devtools_devices: Vec::new(),
         }
     }
+}
+
+/// A size of the author's for the device view: its name, width and
+/// height in CSS points, and whether the page is told it is a phone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomDevice {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub mobile: bool,
 }
 
 impl Settings {

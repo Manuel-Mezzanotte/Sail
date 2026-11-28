@@ -1574,11 +1574,13 @@ impl Browser {
                                                 Some(view) => {
                                                     let (frame, scale) = super::devtools::device_frame(view, left);
                                                     place(&web, frame);
-                                                    web.set_magnification(scale);
+                                                    web.set_magnification(1.);
+                                                    web.set_view_scale(scale);
                                                 }
                                                 None => {
                                                     place(&web, left);
                                                     web.set_magnification(1.);
+                                                    web.set_view_scale(1.);
                                                 }
                                             }
                                         }

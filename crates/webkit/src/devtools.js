@@ -1947,9 +1947,43 @@
         tritanopia: "0.95 0.05 0 0 0 0 0.433 0.567 0 0 0 0.475 0.525 0 0 0 0 0 1 0",
         achromatopsia: "0.299 0.587 0.114 0 0 0.299 0.587 0.114 0 0 0.299 0.587 0.114 0 0 0 0 0 1 0",
     };
+    // The filters on the whole page: a sight, and the colors turned
+    // around (dark made light and the other way, the pictures kept).
+    let visionOn = false;
+    let inverted = false;
+    // The color the page is painted on: its own, or the body's, or white.
+    const pageBackground = () => {
+        for (const node of [document.documentElement, document.body]) {
+            if (!node) continue;
+            const color = getComputedStyle(node).backgroundColor;
+            if (color && color !== "transparent" && !/rgba\(.*,\s*0\)$/.test(color)) return color;
+        }
+        return "#fff";
+    };
+    const pageFilters = () => {
+        document.getElementById("sail-devtools-vision-style")?.remove();
+        const background = pageBackground();
+        let style = null;
+        const parts = [];
+        if (visionOn) parts.push("url(#sail-vision)");
+        if (inverted) parts.push("invert(1) hue-rotate(180deg)");
+        if (!parts.length) { style?.remove(); return; }
+        if (!style) {
+            style = document.createElement("style");
+            style.id = "sail-devtools-vision-style";
+            style.setAttribute("data-sail-devtools", "");
+            document.documentElement.appendChild(style);
+        }
+        // The page's box covers the window, painted with the page's color,
+        // or what is under it would stay as it was.
+        style.textContent = "html{filter:" + parts.join(" ") + "!important;background-color:" + background + "!important;min-height:100%}"
+            + (inverted ? "img,video,picture,canvas,iframe,embed,object,svg image,[style*='background-image']{filter:invert(1) hue-rotate(180deg)!important}" : "");
+    };
+    hidden("__sailInvert", (on) => { inverted = !!on; pageFilters(); return ""; });
     hidden("__sailVision", (kind) => {
         document.getElementById("sail-devtools-vision")?.remove();
-        document.getElementById("sail-devtools-vision-style")?.remove();
+        visionOn = false;
+        pageFilters();
         if (!kind || (kind !== "blur" && !VISION[kind])) return "";
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.id = "sail-devtools-vision";
@@ -1969,12 +2003,38 @@
         }
         svg.appendChild(filter);
         document.documentElement.appendChild(svg);
-        const style = document.createElement("style");
-        style.id = "sail-devtools-vision-style";
-        style.setAttribute("data-sail-devtools", "");
-        style.textContent = "html{filter:url(#sail-vision)!important}";
-        document.documentElement.appendChild(style);
+        visionOn = true;
+        pageFilters();
         return "";
+    });
+
+    // Which of the emulated preferences the page has styles for: one that
+    // has none decides by itself (Google, by its own setting).
+    hidden("__sailRenderCheck", () => {
+        const found = { scheme: 0, print: 0, motion: 0, contrast: 0, transparency: 0, unread: 0 };
+        const look = (text) => {
+            if (/prefers-color-scheme/i.test(text)) found.scheme++;
+            if (/\bprint\b/i.test(text)) found.print++;
+            if (/prefers-reduced-motion/i.test(text)) found.motion++;
+            if (/prefers-contrast/i.test(text)) found.contrast++;
+            if (/prefers-reduced-transparency/i.test(text)) found.transparency++;
+        };
+        const walk = (rules) => {
+            for (const rule of rules) {
+                if (rule.media?.mediaText) look(rule.media.mediaText);
+                if (rule.cssRules) walk(rule.cssRules);
+            }
+        };
+        for (const { sheet } of sheetsOf(document.documentElement)) {
+            try { if (sheet.media?.mediaText) look(sheet.media.mediaText); } catch (error) {}
+            const rules = rulesOf(sheet);
+            if (rules) walk(rules); else found.unread++;
+        }
+        // Light and dark both declared: the browser adapts the page's colors.
+        const declared = (getComputedStyle(document.documentElement).colorScheme || "")
+            + " " + [...document.querySelectorAll("meta[name=color-scheme]")].map((meta) => meta.content).join(" ");
+        if (/dark/.test(declared) && /light/.test(declared)) found.scheme++;
+        return JSON.stringify(found);
     });
 
     // Rendering: a user preference the page reads in its CSS and with

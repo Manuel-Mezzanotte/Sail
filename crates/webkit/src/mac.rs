@@ -2169,6 +2169,32 @@ impl WebView {
         }
     }
 
+    /// The page laid out at its view's size divided by `scale`, and drawn
+    /// that much smaller: the tools' device view shows a desktop's width
+    /// in less room. WebKit's private `_viewScale`, with the layout size
+    /// computed from it (`_WKLayoutModeDynamicSizeComputedFromViewScale`),
+    /// as Safari's responsive design mode; the magnification only zooms
+    /// the drawing, the layout stays the view's.
+    pub fn set_view_scale(&self, scale: f64) {
+        let scale = scale.clamp(0.05, 1.);
+        let can_scale: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(_setViewScale:)] };
+        let can_lay_out: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(_setLayoutMode:)] };
+        if !can_scale || !can_lay_out {
+            self.set_magnification(scale);
+            return;
+        }
+        let current: f64 = unsafe { msg_send![&*self.view, _viewScale] };
+        if (current - scale).abs() < 0.0005 {
+            return;
+        }
+        // 0: the view's size; 2: computed from the view scale.
+        let mode: isize = if (scale - 1.).abs() < 0.0005 { 0 } else { 2 };
+        unsafe {
+            let _: () = msg_send![&*self.view, _setLayoutMode: mode];
+            let _: () = msg_send![&*self.view, _setViewScale: scale];
+        }
+    }
+
     /// What the page is told the browser is; `None` for Sail's own.
     pub fn set_user_agent(&self, agent: Option<&str>) {
         unsafe { self.view.setCustomUserAgent(agent.map(NSString::from_str).as_deref()) };

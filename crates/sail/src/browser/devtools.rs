@@ -376,12 +376,23 @@ pub struct Devtools {
     audit: audit::Audit,
     /// The device view, the page's appearance and its outlines.
     pub device: Option<DeviceView>,
+    /// The fields to write a size of one's own: open, its name, width and
+    /// height, told it is a phone, written wrong.
+    device_form: bool,
+    device_name: Entity<InputState>,
+    device_width: Entity<InputState>,
+    device_height: Entity<InputState>,
+    device_mobile: bool,
+    device_error: bool,
     page_scheme: Option<bool>,
     outlines: bool,
     /// The page drawn for print, the preferences emulated, the sight shown.
     media_print: bool,
     emulated: Vec<&'static str>,
     vision: &'static str,
+    /// The page's colors turned around; which preferences it has styles for.
+    inverted: bool,
+    render_check: Option<Value>,
     /// A new page: what the tools draw on it is set again.
     reapply: bool,
     _subscriptions: Vec<Subscription>,
@@ -623,6 +634,16 @@ impl Browser {
         let computed_search = field("Filtra le proprietà", window, cx);
         let html_edit = cx.new(|cx| TextareaState::new(window, cx));
         let app_edit = field("chiave=valore", window, cx);
+        let device_name = field("Nome della misura", window, cx);
+        let device_width = field("Larghezza", window, cx);
+        let device_height = field("Altezza", window, cx);
+        for device_field in [&device_name, &device_width, &device_height] {
+            subscriptions.push(cx.subscribe_in(device_field, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.use_device_form(false, cx);
+                }
+            }));
+        }
         subscriptions.push(cx.subscribe_in(&app_edit, window, |this, _, event: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.apply_app_edit(cx);
@@ -719,11 +740,19 @@ impl Browser {
             security: security::SecurityData::default(),
             audit: audit::Audit::default(),
             device: None,
+            device_form: false,
+            device_name,
+            device_width,
+            device_height,
+            device_mobile: false,
+            device_error: false,
             page_scheme: None,
             outlines: false,
             media_print: false,
             emulated: Vec::new(),
             vision: "",
+            inverted: false,
+            render_check: None,
             reapply: false,
             _subscriptions: subscriptions,
         });
@@ -772,6 +801,9 @@ impl Browser {
         let signal = tools.take(batch);
         if std::mem::take(&mut tools.reapply) {
             self.apply_page_rendering();
+            if self.devtools.as_ref().is_some_and(Self::rendering_changed) {
+                self.check_rendering(cx);
+            }
         }
         let Some(tools) = self.devtools.as_mut() else { return };
         match signal {
@@ -943,6 +975,34 @@ impl Browser {
                 self.on_render(&what, window, cx);
             }
             None if argument == "device" => self.toggle_device(cx),
+            // A device of the list, by its number.
+            None if argument.starts_with("device ") => {
+                if let Ok(index) = argument["device ".len()..].trim().parse::<usize>() {
+                    self.choose_preset(index, cx);
+                }
+            }
+            // A size of one's own, saved: `device-own <width> <height> <name>`.
+            None if argument.starts_with("device-own ") => {
+                let mut words = argument["device-own ".len()..].split_whitespace();
+                let (wide, high) = (words.next().unwrap_or_default().to_string(), words.next().unwrap_or_default().to_string());
+                let name = words.collect::<Vec<_>>().join(" ");
+                if let Some(tools) = &self.devtools {
+                    let (name_field, wide_field, high_field) = (tools.device_name.clone(), tools.device_width.clone(), tools.device_height.clone());
+                    name_field.update(cx, |field, cx| field.set_value(name, window, cx));
+                    wide_field.update(cx, |field, cx| field.set_value(wide, window, cx));
+                    high_field.update(cx, |field, cx| field.set_value(high, window, cx));
+                }
+                self.use_device_form(true, cx);
+            }
+            // The page's appearance: `dark`, `light` or `sail`.
+            None if argument.starts_with("scheme ") => {
+                let scheme = match argument["scheme ".len()..].trim() {
+                    "dark" => Some(true),
+                    "light" => Some(false),
+                    _ => None,
+                };
+                self.on_set_page_scheme(&crate::browser::SetPageScheme(scheme), window, cx);
+            }
             None if argument == "fps" => {
                 let _ = self.page_call("__sailFps()".into());
             }
@@ -985,6 +1045,7 @@ impl Browser {
         let pane = tools.pane;
         let width = tools.width;
         let device_on = tools.device.is_some();
+        let rendering_on = Self::rendering_changed(tools);
         let errors = tools.lines.iter().filter(|line| line.level == Level::Error).count();
         let warnings = tools.lines.iter().filter(|line| line.level == Level::Warn).count();
         let (sources_search, code_search) = (tools.sources_search.clone(), tools.code_search.clone());
@@ -1018,6 +1079,7 @@ impl Browser {
                     tab.child(badge(warnings, hsla(40. / 360., 0.85, 0.60, 1.)))
                 })
         });
+        let strip = self.render_rendering_strip(cx);
         let body = match pane {
             Pane::Elements => self.render_elements(cx),
             Pane::Console => self.render_console(cx),
@@ -1073,6 +1135,7 @@ impl Browser {
                         )
                         .child(
                             tool_button("devtools-render", "icons/palette.svg")
+                                .when(rendering_on, |button| button.bg(style::accent().opacity(0.18)))
                                 .tooltip(tip("Resa della pagina"))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -1088,6 +1151,7 @@ impl Browser {
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_devtools(window, cx))),
                         ),
                 )
+                .children(strip)
                 .child(body)
                 // The left edge: dragged, the tools get wider or narrower.
                 .child(
@@ -1694,7 +1758,8 @@ fn tool_button(id: &'static str, path: &'static str) -> gpui::Stateful<gpui::Div
         .child(icon(path, style::muted()))
 }
 
-fn chip(id: impl Into<gpui::ElementId>, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn chip(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .h(px(22.))
