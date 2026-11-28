@@ -63,11 +63,13 @@ pub struct Custom {
     pub saturation: f32,
     pub lightness: f32,
     pub gradient: f32,
+    /// The bottom's color: degrees from the top's, and its strength.
     pub shift: f32,
+    pub saturation2: f32,
 }
 
 impl Custom {
-    fn light(self) -> bool {
+    pub fn light(self) -> bool {
         self.lightness >= 0.5
     }
 
@@ -76,11 +78,12 @@ impl Custom {
         let hue = self.hue.rem_euclid(360.) / 360.;
         let turned = (self.hue + self.shift).rem_euclid(360.) / 360.;
         let (saturation, lightness, gradient) = (self.saturation.clamp(0., 1.), self.lightness.clamp(0.02, 0.98), self.gradient.clamp(0., 1.));
+        let saturation2 = self.saturation2.clamp(0., 1.);
         let light = self.light();
         let color = match hex {
             DESK_TOP => hsla(hue, saturation, lightness, 1.),
-            DESK_BOTTOM if light => hsla(turned, saturation, (lightness - gradient * 0.2).max(0.3), 1.),
-            DESK_BOTTOM => hsla(turned, saturation * 0.92, lightness * (1. - gradient * 0.7), 1.),
+            DESK_BOTTOM if light => hsla(turned, saturation2, (lightness - gradient * 0.2).max(0.3), 1.),
+            DESK_BOTTOM => hsla(turned, saturation2, lightness * (1. - gradient * 0.7), 1.),
             PANEL if light => hsla(hue, saturation * 0.25, 0.99, 1.),
             PANEL => hsla(hue, saturation, (lightness * 0.78).max(0.03), 1.),
             POPOVER if light => hsla(hue, saturation * 0.2, 1., 1.),
@@ -228,14 +231,14 @@ mod tests {
     #[test]
     fn makes_the_authors_theme() {
         // Mezzanotte's numbers give back about its colors.
-        let midnight = Custom { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0. };
+        let midnight = Custom { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0., saturation2: 0.5 };
         let top = midnight.surface(DESK_TOP).expect("a surface");
         let wanted = rgb(DESK_TOP);
         assert!((top.r - wanted.r).abs() < 0.03 && (top.g - wanted.g).abs() < 0.03 && (top.b - wanted.b).abs() < 0.03);
         let bottom = midnight.surface(DESK_BOTTOM).expect("a surface");
         assert!(bottom.b < top.b);
         // From one half up it is light, with a white panel.
-        let sand = Custom { hue: 38., saturation: 0.35, lightness: 0.9, gradient: 0.5, shift: 0. };
+        let sand = Custom { hue: 38., saturation: 0.35, lightness: 0.9, gradient: 0.5, shift: 0., saturation2: 0.35 };
         assert!(sand.light());
         assert!(sand.surface(PANEL).expect("a surface").r > 0.95);
         assert!(midnight.surface(0x123456).is_none());

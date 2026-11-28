@@ -133,8 +133,8 @@ impl Default for Settings {
 
 /// A theme of the author's: its color (hue, 0–360), how strong (0–1), how
 /// light (0–1: light from one half up, with dark words), how much the
-/// window's shade goes down (0–1), and how far its color turns at the
-/// bottom (degrees, −180–180).
+/// window's shade goes down (0–1); with two colors, the bottom's own, as
+/// degrees from the top's (−180–180) and its strength.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomTheme {
@@ -143,18 +143,27 @@ pub struct CustomTheme {
     pub lightness: f32,
     pub gradient: f32,
     pub shift: f32,
+    pub saturation2: f32,
+    pub two: bool,
 }
 
 impl Default for CustomTheme {
     /// Mezzanotte's, to start from.
     fn default() -> Self {
-        Self { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0. }
+        Self { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0., saturation2: 0.5, two: false }
     }
 }
 
 impl CustomTheme {
     pub fn style(self) -> crate::style::Custom {
-        crate::style::Custom { hue: self.hue, saturation: self.saturation, lightness: self.lightness, gradient: self.gradient, shift: self.shift }
+        crate::style::Custom {
+            hue: self.hue,
+            saturation: self.saturation,
+            lightness: self.lightness,
+            gradient: self.gradient,
+            shift: if self.two { self.shift } else { 0. },
+            saturation2: if self.two { self.saturation2 } else { self.saturation * 0.92 },
+        }
     }
 }
 
