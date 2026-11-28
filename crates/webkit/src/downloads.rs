@@ -20,11 +20,18 @@ static NEXT_DOWNLOAD: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// Each download asks where to save it, instead of going to Downloads.
     static ASK_WHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The folder the author chose for downloads, if any.
+    static FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Whether each download should ask where to save the file.
 pub fn set_ask_where(ask: bool) {
     ASK_WHERE.with(|cell| cell.set(ask));
+}
+
+/// Where downloads go: a folder of the author's, or `~/Downloads`.
+pub fn set_download_folder(folder: Option<PathBuf>) {
+    FOLDER.with_borrow_mut(|kept| *kept = folder);
 }
 
 pub struct DownloadIvars {
@@ -186,7 +193,12 @@ impl PartialEq for Download {
     }
 }
 
+/// The folder downloads go to: the one chosen while it is there, else
+/// `~/Downloads`.
 pub fn downloads_dir() -> PathBuf {
+    if let Some(folder) = FOLDER.with_borrow(Clone::clone).filter(|folder| folder.is_dir()) {
+        return folder;
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join("Downloads")
 }

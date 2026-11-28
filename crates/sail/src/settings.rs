@@ -55,6 +55,8 @@ pub struct Settings {
     pub upgrade_https: bool,
     /// Each download asks where to save the file.
     pub ask_download_location: bool,
+    /// The folder downloads go to; none for `~/Downloads`.
+    pub download_folder: Option<std::path::PathBuf>,
     /// The cookie banners and other annoyances are hidden too.
     pub block_annoyances: bool,
     /// With the sidebar hidden, bringing the mouse to the window's left
@@ -123,6 +125,7 @@ impl Default for Settings {
             strip_tracking: true,
             upgrade_https: true,
             ask_download_location: false,
+            download_folder: None,
             block_annoyances: true,
             reveal_sidebar_on_edge: true,
             archive_after_hours: None,
@@ -258,6 +261,7 @@ fn apply(settings: &Settings) {
     crate::style::set_glass(settings.glass);
     sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
     sail_webkit::set_ask_where(settings.ask_download_location);
+    sail_webkit::set_download_folder(settings.download_folder.clone());
 }
 
 fn path() -> std::path::PathBuf {

@@ -39,7 +39,7 @@ pub(crate) fn error_text(error: &objc2_foundation::NSError) -> String {
 pub mod system;
 
 #[cfg(target_os = "macos")]
-pub use downloads::{Download, downloads_dir, set_ask_where};
+pub use downloads::{Download, downloads_dir, set_ask_where, set_download_folder};
 #[cfg(target_os = "macos")]
 pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
