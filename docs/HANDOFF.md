@@ -1,6 +1,6 @@
 # Sail — passaggio di consegne
 
-*Scritto il 23 novembre 2026 e riordinato da capo il 28 novembre sera, all'ultimo commit di `develop` (`21e0c8f`, build 84 installata). Si aggiorna a ogni giro di lavoro (punto 7).*
+*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e corretto il 28 novembre notte. L'ultimo commit del codice è `21e0c8f` (build 84, installata); i commit dopo toccano solo i documenti. Si aggiorna a ogni giro di lavoro (punto 7).*
 
 Questo documento serve a chi prende in mano Sail senza averne seguito la storia: una persona, un'altra sessione, un'altra IA. Dopo averlo letto si deve sapere:
 - che cos'è Sail, per chi è e perché esiste;
@@ -80,7 +80,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 84 (il numero di build è il numero di commit) |
+| Commit | 86 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (gli ultimi due commit sono solo documenti) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
@@ -634,9 +634,10 @@ Quando un'altra app apre un indirizzo in Sail (l'«Accedi» dell'app di Claude, 
   - Il bordo da prendere è largo 8 punti, dentro la barra laterale: passandoci sopra compare una linea sottile, durante il trascinamento la linea diventa del colore d'accento e il cursore resta quello del ridimensionamento anche sopra la pagina (`set_window_cursor_style` in un `canvas`).
   - Un doppio clic sul bordo torna alla larghezza di partenza, 248 punti (`reset_sidebar_width`).
   - Durante il trascinamento la larghezza vive solo nel browser (`resizing`) e si scrive in `settings.json` al rilascio: le finestre osservano le impostazioni, e riscriverle a ogni movimento sarebbe inutile.
-- **Il pulsante della barra laterale** sta dopo i pallini della finestra, a 86 punti dal bordo, nello stesso punto con la barra aperta e con la barra nascosta (`render_sidebar_toggle`): 30 punti, icona da 18. Chiude la barra (`panel-left-close`) o la riapre (`panel-left-open`). Le frecce e «Ricarica» stanno a destra nella riga in alto.
+- **Il pulsante della barra laterale** sta dopo i pallini della finestra, a 86 punti dal bordo (`render_sidebar_toggle`): 30 punti, icona da 18. **Compatta la barra** (`panel-left-close`, «Compatta la barra laterale ⌘S») o la riallarga. Le frecce e «Ricarica» stanno a destra nella riga in alto.
 - **⌘S, o quel pulsante, compatta la barra laterale** (dal 27 novembre; punto 4.6, «Viste, temi e pannelli»). Prima la nascondeva, e al suo posto c'era una barra sottile in alto. Un video agganciato va nel PiP di sistema, perché nella barra compatta non ci sta.
-- **Lo scorrimento della barra laterale** segue una molla (`motion::Motion`, con `SpringConfig::step` di GPUI): una sola disposizione per ogni momento, con la «fase» da 0 (barra fuori) a 1 (via). La barra laterale si stringe e scivola a sinistra mentre la barra sottile scende dall'alto; il pannello della pagina sposta i suoi margini con lei. Una molla cambiata a metà riparte da dove si trova, senza scatti. Durante lo scorrimento la pagina si ridimensiona a ogni fotogramma.
+- **La larghezza della barra compatta** va su una molla (`Browser::width_motion`, con `SpringConfig::step` di GPUI): una molla cambiata a metà riparte da dove si trova, senza scatti, e la pagina si ridimensiona a ogni fotogramma.
+- **Il codice della barra nascosta resta, ma non si attiva più.** `Settings::sidebar_hidden` viene rimesso a `false` all'avvio (`settings::init`) e niente lo accende; con lui restano spenti la molla dello scorrimento (`Browser::sidebar_motion`, la «fase» da 0 a 1 con la barra sottile che scendeva dall'alto), la barra che esce dal bordo sinistro (`arc.rs`, `follow_edge`, `Settings::reveal_sidebar_on_edge`) e il ramo «Mostra la barra laterale» di `render_sidebar_toggle`. Si può togliere, quando l'autore lo vuole.
 - **Le altre animazioni** (`motion.rs`): le schede, il contenuto di uno spazio e la vista dei download entrano con dissolvenza e scivolamento (`with_animation` di GPUI, 260 ms, ease-out); la barra comandi scende un poco apparendo; la striscia della ricerca si apre verso il basso; il pallino dello spazio attuale cresce su una molla; i pulsanti si scuriscono alla pressione (`active`). GPUI non sa animare il passaggio del mouse (`hover`), che resta istantaneo.
 - **Nel campo dell'indirizzo**, a destra:
   - lo zoom della pagina, quando non è al 100%, come in Safari: un clic lo azzera;
@@ -784,7 +785,7 @@ Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode(
 #### Il vetro
 
 Dal 27 novembre, fase 1 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md) (l'aspetto sul modello di Zephium):
-- **la finestra è di vetro** (`Settings::glass`, acceso di serie, «Vetro» nelle impostazioni): GPUI mette sotto l'interfaccia la vista sfocata di macOS (`WindowBackgroundAppearance::Blurred`, una `NSVisualEffectView`) e lo sfondo della finestra copre la scrivania solo in parte (`style::glass_cover`: 62–80% col tema scuro, 55–68% col chiaro). Lo sfondo si cambia anche a finestra aperta (`Browser::background` ricorda quello impostato, perché GPUI non lo dice);
+- **la finestra è di vetro** (`Settings::glass`, acceso di serie, «Vetro» nelle impostazioni): GPUI mette sotto l'interfaccia la vista sfocata di macOS (`WindowBackgroundAppearance::Blurred`, una `NSVisualEffectView`) e lo sfondo della finestra copre la scrivania solo in parte (`style::glass_cover`; dal 28 novembre sera 54–74% col tema scuro, 50–68% col Cielo, 48–62% col chiaro, prima 62–80% e 55–68%). Lo sfondo si cambia anche a finestra aperta (`Browser::background` ricorda quello impostato, perché GPUI non lo dice);
 - **le sovrapposizioni** (barra dei comandi, Peek) con il vetro sono finestre sfocate anch'esse: la pagina sotto si appanna, e la barra dei comandi ha un velo più leggero e la scheda semitrasparente;
 - **il pannello della pagina** ha un'ombra morbida e un filo di luce sul bordo.
 
@@ -837,7 +838,7 @@ In `crates/sail/src/style.rs`: il blu notte del marchio (sfondo da `#0F1B33` a `
 
 ### 4.7 I pannelli della giornata
 
-Dal 27 novembre, fase 4 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Tre pannelli prendono il posto delle schede nella barra laterale (`browser/day_panel.rs`, `Browser::day_panel`), dalle sezioni o con le scorciatoie; con la barra compatta o nascosta la riaprono intera:
+Dal 27 novembre, fase 4 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Tre pannelli prendono il posto delle schede nella barra laterale (`browser/day_panel.rs`, `Browser::day_panel`), dalle sezioni o con le scorciatoie; con la barra compatta la riaprono intera:
 - **Attività (⇧⌘K):** si scrivono a parole e Sail capisce il giorno e l'ora (`core/src/day.rs`, `parse_activity`): «domani alle 10 chiamare Marco», «dentista lunedì alle 9:30», «stasera film», «tra 2 ore richiamare», «regalo per il 5 dicembre», «cena alle 8 di sera», «2/12 alle 7.45». Le parole della data escono dal testo. Dal 28 novembre sera (`read_activity`) anche **la lista** con `#lavoro` e **la priorità** con `!`, `!!`, `!!!`. Si scrivono in una scheda rialzata (il compositore): mentre si scrive, sotto compaiono i gettoni di quello che Sail ha capito (la data, «Domani 10:00»; la lista; le tre barre della priorità, che un clic cambia; la graffetta che **collega la pagina in vista**, mostrata poi sotto l'attività con la sua icona e aperta con un clic); la freccia o Invio la aggiungono. Il titolo del pannello è un menu delle **liste** (tutte, una sola, «Nuova lista…», togliere quella mostrata); la lente apre la ricerca. Gruppi con il numero: Scadute, Oggi, Domani, Più avanti, Senza data, Fatte (con «Svuota»); a parità d'ora prima le più importanti. Clic destro su un'attività: priorità, lista, «Apri la pagina», «Elimina». Salvate in `activities.json` (`day.rs`, con `lists` per le liste vuote). Nessuna notifica di sistema per ora.
 - **Note (⇧⌘E):** file Markdown nella cartella `notes` dei dati di Sail (`notes.rs`). Dal 28 novembre sera si scrivono **formattate sul posto, nel pannello accanto alla pagina** (`browser/note_page.rs`), che si allarga ad almeno 340 punti mentre una nota è aperta (`Browser::full_width`). La nota è fatta di blocchi (`core/src/note_blocks.rs`: titoli, paragrafi, elenchi, caselle, numerati, citazioni, codice, linee), disegnati come si leggono, con grassetto, corsivo, codice, barrato e link (un clic sul link lo apre). Un clic su un blocco mostra il suo Markdown da scrivere; Invio passa al blocco dopo continuando l'elenco (su un elemento vuoto l'elenco finisce), Maiuscole-Invio va a capo, le frecce passano al blocco sopra o sotto, Cancella all'inizio unisce al blocco sopra, Esc torna al disegno; dentro il codice Invio va a capo. Le caselle si spuntano con un clic. Salva da sola 0,6 s dopo l'ultimo tasto e **solo se qualcosa è cambiato** (una nota solo letta tiene i suoi spazi). Nella testata «‹» torna all'elenco, «Mostra nel Finder», «Sposta nel Cestino». Una nota lasciata vuota non resta. Il vecchio editor sopra la pagina non c'è più.
 - **Tempo (⇧⌘U):** in alto il totale grande, con **Oggi | Settimana**: oggi un **grafico per ore** (24 barre, l'ora in corso accesa; `SiteTime::hours`, nuovo dal 28 novembre: i giorni di prima hanno solo il totale), la settimana a barre; poi la scheda della **concentrazione** e i siti con le barre sottili (di oggi o della settimana). Si conta ogni 5 secondi il sito della scheda in vista, se la finestra è davanti o se la pagina suona; mai nelle finestre private. Salvato in `site-time.json`, tenuto 35 giorni.
@@ -1070,7 +1071,7 @@ Tutto quello della lista «da fare» di quel giorno, salvo quello che macOS o We
   - il clic destro nella pagina dice «Apri link in una nuova scheda» e porta le voci delle estensioni.
 - **Stile Arc e Zen** (`browser/arc.rs`, `peek.rs`, `browser/folders.rs`, `archive.rs`):
   - l'anteprima della scheda sotto il puntatore, in un pannello nativo accanto alla barra (`TabPreview`), con la foto della pagina presa quando la scheda è stata lasciata;
-  - con la barra laterale nascosta, il puntatore al bordo sinistro la fa uscire;
+  - con la barra laterale nascosta, il puntatore al bordo sinistro la faceva uscire (dal 27 novembre la barra non si nasconde più: il codice resta spento, punto 4.2);
   - la pagina della scheda nuova mostra i siti più visitati (`history::most_visited`);
   - «Riapri finestra chiusa» (⌥⇧⌘T);
   - gli spazi hanno un colore (che tinge la finestra), un'icona e, a scelta, cookie e accessi separati (un profilo di WebKit tutto loro);
@@ -1088,7 +1089,7 @@ Tutto quello della lista «da fare» di quel giorno, salvo quello che macOS o We
   - «Boost»: `boosts/<sito>.css` e `.js` nella cartella dei dati, aperti in TextEdit, messi in ogni pagina del sito a fine caricamento;
   - «Aggiungi al Dock come app»: una piccola app in ~/Applications che apre il sito in Sail, con l'icona del sito;
   - importazione da Chrome (cronologia e barra dei preferiti) e da Arc (schede salvate);
-  - tema scuro, chiaro o come il sistema (`style::set_light`);
+  - tema scuro, chiaro o come il sistema (`style::set_light`); dal 27 e 28 novembre i temi sono quelli del punto 2 (Mezzanotte, Cielo, Chiaro, Automatico, Il tuo);
   - suggerimenti sui pulsanti con le scorciatoie; il campo dell'indirizzo prende il colore del sito (`themeColor`).
 - **Sistema**: i link `sail://open?url=`, `sail://search?q=`, `sail://space?name=`, `sail://new` (`core::links`); `scripts/make-signing-identity.sh` crea «Sail Local», un certificato di firma del Mac, che `install.sh` usa se c'è; le estensioni ricevono lo stato della finestra solo quando cambia (un'impronta di ciò che vedono).
 
@@ -1176,7 +1177,8 @@ Primo push su richiesta: `develop` e `main` su GitHub.
   - `2977852` programmi rifiutati da macOS;
   - `e3e8317` estensioni incompatibili.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
-- **Push** di `develop` e `main` fino a `21e0c8f`; installata la build 84.
+- **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice.
+- **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie).
 
 ### Come è stato verificato
 
@@ -1271,7 +1273,7 @@ Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza 
   - il bordo della barra laterale: la linea passandoci sopra, il trascinamento, il doppio clic che torna a 248 punti;
   - una diretta di Twitch con le pubblicità (con l'audio!);
   - estensioni vere dal Chrome Web Store con una finestrella: uBlock Origin Lite, Bitwarden, Dark Reader; il foglio dei permessi con le tre risposte;
-  - le finestrelle nella barra sottile, sotto il pulsante;
+  - le finestrelle delle estensioni dalla barra compatta (la barra sottile di allora non c'è più);
 - del 24 novembre, seconda parte (non provabili sullo sfondo: la finestra di prova era coperta e macOS non la ridisegnava):
   - il cursore a manina sui link e sui pulsanti dentro i siti (YouTube);
   - con due schermi: video sullo schermo del Mac, clic sull'altro schermo, il video non va nel PiP; con la finestra coperta o su un'altra scrivania sì;

@@ -37,16 +37,16 @@ L'ordine l'ha scelto l'autore; l'intelligenza artificiale (assistente nella barr
 3. I gettoni in basso: pubblicità bloccate oggi, memoria risparmiata dalle schede addormentate, download in corso.
 4. Per contare le pubblicità bloccate serve sapere cosa blocca WebKit: il metodo privato del delegato di navigazione che lo dice per ogni richiesta funziona (verificato su corriere.it).
 
-Fatta così: tre cieli dipinti da Sail stessa, il conteggio salvato giorno per giorno, la memoria letta nel momento in cui una scheda si addormenta. Costo: circa 2 MB. I dettagli sono in `HANDOFF.md`, «La nuova scheda col cielo».
+Fatta così: tre cieli dipinti da Sail stessa, il conteggio salvato giorno per giorno, la memoria letta nel momento in cui una scheda si addormenta. Costo: circa 2 MB. Con la fase 4 i cieli sono diventati quattro quadri tessuti di caratteri ASCII. I dettagli sono in `HANDOFF.md`, «La nuova scheda col cielo».
 
 ## Fase 3 — Viste e temi *(fatta il 27 novembre)*
 
-1. La barra laterale ridotta a sole icone (⌘⇧S o dal menu), con i preferiti in basso come icone tonde.
+1. La barra laterale ridotta a sole icone (⌘S o dal menu), con i preferiti in basso come icone tonde.
 2. I temi: Mezzanotte, Chiaro, Cielo (il vetro con una tinta azzurra).
 3. Il menu con tutte le sezioni e le loro scorciatoie, aperto da un pulsante nella barra laterale.
 4. Il pannello dell'adblock con il conteggio e i domini bloccati.
 
-Fatta così: la barra compatta con ⇧⌘S (i preferiti tondi in basso), il tema Cielo accanto a Mezzanotte e Chiaro, le sezioni dal pulsante a griglia in fondo alla barra laterale (con i temi da scegliere), lo scudo nel campo dell'indirizzo che apre il pannello dell'adblock. Dettagli in `HANDOFF.md`, «Viste, temi e pannelli».
+Fatta così: la barra compatta con ⌘S, che dal 27 novembre ha preso il posto della barra nascosta (i preferiti tondi in basso), il tema Cielo accanto a Mezzanotte e Chiaro, le sezioni dal pulsante a griglia in fondo alla barra laterale (con i temi da scegliere), lo scudo nel campo dell'indirizzo che apre il pannello dell'adblock. Dettagli in `HANDOFF.md`, «Viste, temi e pannelli».
 
 ## Fase 4 — I pannelli della giornata *(fatta il 27 novembre)*
 
@@ -55,8 +55,8 @@ Fatta così: la barra compatta con ⇧⌘S (i preferiti tondi in basso), il tema
 3. Tempo per sito, oggi e nella settimana, e la modalità concentrazione che blocca i siti che distraggono.
 4. Il lanciatore da ⌘⇧Spazio, da tutto il Mac.
 
-Fatta così: attività a parole (⇧⌘K), note Markdown con anteprima (⇧⌘E), tempo per sito e concentrazione (⇧⌘U), lanciatore globale. Insieme, su richiesta dell'autore, i cieli della nuova scheda rifatti in quattro ore (mattino, mezzogiorno, tramonto, notte), come quadri tessuti di caratteri ASCII. Dettagli in `HANDOFF.md`, «I pannelli della giornata» e «La nuova scheda col cielo».
+Fatta così: attività a parole (⇧⌘K), note Markdown con anteprima (⇧⌘E; dal 28 novembre sera scritte formattate sul posto, accanto alla pagina), tempo per sito e concentrazione (⇧⌘U), lanciatore globale. Insieme, su richiesta dell'autore, i cieli della nuova scheda rifatti in quattro ore (mattino, mezzogiorno, tramonto, notte), come quadri tessuti di caratteri ASCII. Dettagli in `HANDOFF.md`, «I pannelli della giornata» e «La nuova scheda col cielo».
 
 ## Poi
 
-L'assistente nella barra laterale (⌘E), che legge la pagina, con le chiavi dell'autore o modelli locali.
+L'assistente nella barra laterale (⌘E), che legge la pagina, con le chiavi dell'autore o modelli locali. Per ora l'autore non lo vuole: si riparte solo quando lo chiede lui.
