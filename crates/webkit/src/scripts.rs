@@ -271,25 +271,86 @@ pub(crate) const STORE_BUTTON: &str = r#"
 (() => {
     if (location.hostname !== 'chromewebstore.google.com' || window.__sailStore) return;
     window.__sailStore = true;
-    let button = null;
     const idOf = () => (location.pathname.match(/\/detail\/(?:[^/]+\/)?([a-p]{32})/) || [])[1];
-    const update = () => {
-        const id = idOf();
-        if (!id) { if (button) { button.remove(); button = null; } return; }
-        if (!document.body) return;
-        if (!button) {
-            button = document.createElement('button');
-            button.textContent = 'Installa in Sail';
-            button.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;padding:12px 20px;border:0;border-radius:24px;background:#3b6df0;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:pointer';
-            button.addEventListener('click', () => {
-                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
-                button.textContent = 'Installazione in corso…';
-                button.disabled = true;
-            });
-            document.body.appendChild(button);
+    // The store's own button, as it shows to Chrome: it installs into Sail.
+    const native = /^(Aggiungi|Aggiungi a Chrome|Add|Add to Chrome|Rimuovi da Chrome|Remove from Chrome)$/;
+    // Without Chrome's own install functions the store says the item is
+    // unavailable: Sail installs it, so the notice goes.
+    const unavailable = /^(Elemento al momento non disponibile|This item is currently unavailable|Item currently unavailable)/;
+    const hideNotice = () => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            if (!unavailable.test(node.textContent.trim())) continue;
+            let box = node.parentElement;
+            while (box.parentElement && box.parentElement.textContent.length < 300) box = box.parentElement;
+            box.style.display = 'none';
         }
     };
-    setInterval(update, 1000);
+    const leaf = (element) => {
+        for (const node of element.querySelectorAll('*')) {
+            if (!node.children.length && native.test((node.textContent || '').trim())) return node;
+        }
+        return element;
+    };
+    const pending = new Map();
+    window.__sailInstalled = (id, ok) => {
+        for (const [button, wanted] of pending) {
+            if (wanted !== id) continue;
+            leaf(button).textContent = ok ? 'Aggiunta a Sail' : 'Riprova ad aggiungere';
+            button.disabled = ok;
+            if (!ok) button.__sailBusy = false;
+            pending.delete(button);
+        }
+    };
+    let fallback = null;
+    const update = () => {
+        const id = idOf();
+        if (!id || !document.body) {
+            if (fallback) { fallback.remove(); fallback = null; }
+            return;
+        }
+        hideNotice();
+        let found = false;
+        for (const button of document.querySelectorAll('button')) {
+            const label = (button.textContent || '').trim();
+            if (!button.__sail && (!native.test(label) || button.getAttribute('aria-label'))) continue;
+            found = true;
+            // The store draws it again now and then: it stays Sail's.
+            if (!button.__sailBusy && !pending.has(button) && label !== 'Aggiunta a Sail') {
+                if (label !== 'Aggiungi a Sail' && label !== 'Riprova ad aggiungere') leaf(button).textContent = 'Aggiungi a Sail';
+                button.disabled = false;
+                button.removeAttribute('disabled');
+            }
+            if (button.__sail) continue;
+            button.__sail = true;
+            button.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (button.__sailBusy) return;
+                button.__sailBusy = true;
+                pending.set(button, idOf());
+                leaf(button).textContent = 'Aggiunta in corso…';
+                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
+            }, true);
+        }
+        // The store as Safari sees it: «Passa a Chrome», and no button.
+        // Sail's own one, in the corner, does the same.
+        if (!found && !fallback) {
+            fallback = document.createElement('button');
+            fallback.textContent = 'Aggiungi a Sail';
+            fallback.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;padding:12px 20px;border:0;border-radius:24px;background:#3b6df0;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:pointer';
+            fallback.addEventListener('click', () => {
+                pending.set(fallback, idOf());
+                fallback.textContent = 'Aggiunta in corso…';
+                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
+            });
+            document.body.appendChild(fallback);
+        } else if (found && fallback) {
+            fallback.remove();
+            fallback = null;
+        }
+    };
+    setInterval(update, 800);
     document.addEventListener('DOMContentLoaded', update);
 })();
 "#;

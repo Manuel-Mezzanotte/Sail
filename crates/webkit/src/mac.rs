@@ -129,6 +129,32 @@ fn host_of(address: &str) -> Option<String> {
     url::Url::parse(address).ok()?.host_str().map(str::to_string)
 }
 
+/// What Sail says it is on the Chrome Web Store: Chrome, or the store
+/// shows «Passa a Chrome» instead of its install button. The button then
+/// installs into Sail (`scripts::STORE_BUTTON`).
+const CHROME_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
+fn is_store(address: &str) -> bool {
+    host_of(address).is_some_and(|host| host == "chromewebstore.google.com")
+}
+
+/// Going to the store, the page says it is Chrome; leaving it, Sail again
+/// (unless another agent was chosen, as in the device view). Whether the
+/// page must load again to be asked with the new agent.
+fn follow_store_agent(web_view: &WKWebView, address: &str) -> bool {
+    let current = unsafe { web_view.customUserAgent() }.map(|agent| agent.to_string()).unwrap_or_default();
+    if is_store(address) && current.is_empty() {
+        unsafe { web_view.setCustomUserAgent(Some(&NSString::from_str(CHROME_AGENT))) };
+        return true;
+    }
+    if !is_store(address) && current == CHROME_AGENT {
+        unsafe { web_view.setCustomUserAgent(None) };
+        return true;
+    }
+    false
+}
+
 fn load_address(web_view: &WKWebView, address: &str) {
     if let Some(url) = unsafe { NSURL::URLWithString(&NSString::from_str(address)) } {
         unsafe { web_view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
@@ -757,6 +783,11 @@ impl Delegate {
         // The page's own address, asked for with a plain GET: cleaned and
         // moved to https before it loads.
         let main_frame = unsafe { action.targetFrame() }.is_some_and(|frame| unsafe { frame.isMainFrame() });
+        // The store asked again as Chrome, or the next site as Sail.
+        if main_frame && follow_store_agent(web_view, &address) {
+            load_address(web_view, &address);
+            return WKNavigationActionPolicy::Cancel;
+        }
         // The focus keeps this site away: a quiet page instead.
         if main_frame
             && let Some((site, until)) = kept_away(&address)
@@ -1367,6 +1398,13 @@ impl WebView {
     /// Takes away the selection a search left.
     pub fn clear_find(&self) {
         self.run(scripts::CLEAR_SELECTION);
+    }
+
+    /// Tells the Chrome Web Store's page how an install went, for its
+    /// button.
+    pub fn store_answer(&self, id: &str, installed: bool) {
+        let id = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
+        self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));
     }
 
     /// Runs one of Sail's scripts in its own world, ignoring the result.

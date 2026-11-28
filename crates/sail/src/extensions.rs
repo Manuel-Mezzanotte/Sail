@@ -199,12 +199,19 @@ pub fn install_from_store(text: &str, cx: &mut App) {
                 async move { download_and_unpack(&id, &dir) }
             })
             .await;
-        cx.update(|cx| match unpacked {
-            Ok(()) => {
-                set_status("Installata.", cx);
-                load(&dir, cx);
+        cx.update(|cx| {
+            let installed = unpacked.is_ok();
+            match unpacked {
+                Ok(()) => {
+                    set_status("Installata.", cx);
+                    load(&dir, cx);
+                }
+                Err(reason) => set_status(&reason, cx),
             }
-            Err(reason) => set_status(&reason, cx),
+            // The store's pages say so on their button.
+            for browser in crate::library::browsers(cx) {
+                browser.update(cx, |browser, _| browser.tell_store(&id, installed));
+            }
         });
     })
     .detach();

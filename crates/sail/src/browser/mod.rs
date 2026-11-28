@@ -3592,3 +3592,15 @@ fn place(web: &WebView, bounds: Bounds<Pixels>) {
         f64::from(bounds.size.height),
     );
 }
+
+impl Browser {
+    /// An extension asked from the Chrome Web Store is in (or not): its
+    /// pages say so on their button.
+    pub fn tell_store(&self, id: &str, installed: bool) {
+        for tab in self.tabs.iter().filter(|tab| tab.url.contains("chromewebstore.google.com")) {
+            if let Some(web) = &tab.web {
+                web.store_answer(id, installed);
+            }
+        }
+    }
+}
