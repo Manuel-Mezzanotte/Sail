@@ -92,6 +92,42 @@ pub fn find_host(name: &str, extension_id: &str, folders: &[PathBuf]) -> Result<
     Ok(host)
 }
 
+/// What tells one version of a host's program from another: its size and
+/// when it last changed. A program macOS refused is tried again only once
+/// it changes (an update of the app, or of macOS).
+pub fn stamp(program: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(program).ok()?;
+    let changed = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(format!("{}-{changed}", metadata.len()))
+}
+
+/// Whether the list of refused programs (one `stamp<TAB>path` a line) has
+/// this one, in this version.
+pub fn is_refused(list: &str, program: &Path, stamp: &str) -> bool {
+    list.lines().any(|line| line.split_once('\t') == Some((stamp, &*program.to_string_lossy())))
+}
+
+/// The list with this program added, its older versions taken out.
+pub fn with_refused(list: &str, program: &Path, stamp: &str) -> String {
+    let path = program.to_string_lossy();
+    let mut lines: Vec<String> =
+        list.lines().filter(|line| line.split_once('\t').is_some_and(|(_, other)| other != path)).map(str::to_string).collect();
+    lines.push(format!("{stamp}\t{path}"));
+    lines.join("\n") + "\n"
+}
+
+/// The app a host's program belongs to, as the Finder names it: the first
+/// `.app` in its path, or the program's own name.
+pub fn app_name(program: &Path) -> String {
+    program
+        .components()
+        .filter_map(|part| part.as_os_str().to_str())
+        .find_map(|part| part.strip_suffix(".app"))
+        .or_else(|| program.file_name().and_then(|name| name.to_str()))
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// A message as the host reads it: its length, then the JSON.
 pub fn frame(json: &[u8]) -> Vec<u8> {
     let mut framed = Vec::with_capacity(json.len() + 4);
@@ -137,6 +173,18 @@ mod tests {
         assert_eq!(read_message(&mut reader).unwrap(), None);
         let mut huge = std::io::Cursor::new(((MOST_FROM_HOST + 1) as u32).to_le_bytes().to_vec());
         assert!(read_message(&mut huge).is_err());
+    }
+
+    #[test]
+    fn refused_programs_are_remembered_by_version() {
+        let program = Path::new("/Applications/Example.app/Contents/MacOS/host");
+        let list = with_refused("", program, "10-1");
+        assert!(is_refused(&list, program, "10-1"));
+        assert!(!is_refused(&list, program, "12-2"));
+        let list = with_refused(&list, program, "12-2");
+        assert_eq!(list, "12-2\t/Applications/Example.app/Contents/MacOS/host\n");
+        assert_eq!(app_name(program), "Example");
+        assert_eq!(app_name(Path::new("/usr/local/bin/host")), "host");
     }
 
     #[test]

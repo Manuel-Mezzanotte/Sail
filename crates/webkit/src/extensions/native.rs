@@ -6,12 +6,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
@@ -27,6 +28,11 @@ use sail_core::native_messaging as native;
 
 /// How long an app has to answer a single message.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
+/// A program killed this soon, before a word, is one macOS would not let
+/// Sail start: it lets only some browsers start it (a launch constraint).
+const REFUSED_WITHIN: Duration = Duration::from_secs(3);
+/// The programs macOS refused, in Sail's data folder.
+const REFUSED_FILE: &str = "native-refused";
 
 type Reply = RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>;
 type Gone = RcBlock<dyn Fn(*mut NSError)>;
@@ -36,6 +42,8 @@ struct Connection {
     port: Retained<WKWebExtensionMessagePort>,
     to_app: Option<ChildStdin>,
     program: Arc<Mutex<Child>>,
+    /// Sail ended the program itself: its end is no refusal.
+    closed: Arc<AtomicBool>,
     /// Kept alive while the port is: WebKit copies them, Sail holds them.
     _handlers: (Reply, Gone),
 }
@@ -46,6 +54,94 @@ thread_local! {
     static CONNECTIONS: RefCell<HashMap<u64, Connection>> = RefCell::default();
     /// Sail's own folder of hosts' manifests, beside Chrome's.
     static SAIL_FOLDER: RefCell<PathBuf> = RefCell::default();
+    /// What went wrong with an extension's app, by extension.
+    static WARNINGS: RefCell<HashMap<String, String>> = RefCell::default();
+}
+
+/// What went wrong with the app an extension talks to, for the settings.
+pub fn warning(extension: &str) -> Option<String> {
+    WARNINGS.with_borrow(|warnings| warnings.get(extension).cloned())
+}
+
+fn refused_file() -> PathBuf {
+    SAIL_FOLDER.with_borrow(|folder| folder.join(REFUSED_FILE))
+}
+
+fn refusal(program: &std::path::Path) -> String {
+    format!(
+        "macOS non lascia che Sail avvii «{}», l'app con cui l'estensione deve parlare: lo permette solo ad alcuni browser.",
+        native::app_name(program)
+    )
+}
+
+/// The refusal, if macOS refused this program before (in this version):
+/// Sail does not start it again, and the settings say why.
+fn refused_before(host: &native::Host, extension: &str) -> Option<String> {
+    let stamp = native::stamp(&host.path)?;
+    let list = std::fs::read_to_string(refused_file()).unwrap_or_default();
+    if !native::is_refused(&list, &host.path, &stamp) {
+        return None;
+    }
+    let text = refusal(&host.path);
+    WARNINGS.with_borrow_mut(|warnings| warnings.insert(extension.to_string(), text.clone()));
+    Some(text)
+}
+
+/// macOS has just refused the program: Sail remembers it, never starts it
+/// again (until it changes), and tells the user once.
+fn refused_now(program: PathBuf, extension: String) {
+    if let Some(stamp) = native::stamp(&program) {
+        let file = refused_file();
+        let list = std::fs::read_to_string(&file).unwrap_or_default();
+        if !native::is_refused(&list, &program, &stamp) {
+            let _ = std::fs::write(&file, native::with_refused(&list, &program, &stamp));
+        }
+    }
+    let text = refusal(&program);
+    eprintln!("sail: native: {text}");
+    let first = WARNINGS.with_borrow_mut(|warnings| warnings.insert(extension.clone(), text.clone()).is_none());
+    super::changed(&extension);
+    if first {
+        super::warn_user(&extension, &text);
+    }
+}
+
+/// Whether the program ended as it started, killed by macOS.
+fn killed_at_start(program: &Mutex<Child>, started: Instant) -> bool {
+    if started.elapsed() > REFUSED_WITHIN {
+        return false;
+    }
+    for _ in 0..10 {
+        let status = match program.lock() {
+            Ok(mut program) => program.try_wait(),
+            Err(_) => return false,
+        };
+        match status {
+            Ok(Some(status)) => return status.signal() == Some(9),
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Why a program gave no answer.
+enum Failure {
+    Said(String),
+    /// macOS killed it as it started.
+    Refused,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Self::Said(text)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(text: &str) -> Self {
+        Self::Said(text.to_string())
+    }
 }
 
 /// Where Sail keeps its data: its own `NativeMessagingHosts` folder is
@@ -117,17 +213,21 @@ pub fn send(message: &AnyObject, application: Option<&NSString>, extension: &str
         Ok(host) => host,
         Err(text) => return refuse(&text),
     };
+    if let Some(text) = refused_before(&host, extension) {
+        return refuse(&text);
+    }
     let id = next_id();
     REPLIES.with_borrow_mut(|replies| replies.insert(id, reply.clone()));
     let extension = extension.to_string();
     std::thread::spawn(move || {
         let outcome = ask_once(&host, &extension, &json);
-        DispatchQueue::main().exec_async(move || answer(id, outcome));
+        DispatchQueue::main().exec_async(move || answer(id, outcome, host.path, extension));
     });
 }
 
-fn ask_once(host: &native::Host, extension: &str, json: &[u8]) -> Result<Vec<u8>, String> {
+fn ask_once(host: &native::Host, extension: &str, json: &[u8]) -> Result<Vec<u8>, Failure> {
     let mut program = start(host, extension)?;
+    let started = Instant::now();
     let mut to_app = program.stdin.take();
     let mut from_app = program.stdout.take().ok_or("L'app non risponde.")?;
     if let Some(to_app) = to_app.as_mut() {
@@ -149,20 +249,30 @@ fn ask_once(host: &native::Host, extension: &str, json: &[u8]) -> Result<Vec<u8>
     }
     let answer = native::read_message(&mut from_app);
     answered.store(true, Ordering::SeqCst);
+    let refused = matches!(answer, Ok(None)) && killed_at_start(&program, started);
     drop(to_app);
     if let Ok(mut program) = program.lock() {
         let _ = program.kill();
         let _ = program.wait();
     }
     match answer {
+        _ if refused => Err(Failure::Refused),
         Ok(Some(json)) => Ok(json),
         Ok(None) => Err("L'app non ha risposto.".into()),
         Err(_) => Err("La risposta dell'app non si legge.".into()),
     }
 }
 
-fn answer(id: u64, outcome: Result<Vec<u8>, String>) {
+fn answer(id: u64, outcome: Result<Vec<u8>, Failure>, program: PathBuf, extension: String) {
     let Some(reply) = REPLIES.with_borrow_mut(|replies| replies.remove(&id)) else { return };
+    let outcome = outcome.map_err(|failure| match failure {
+        Failure::Said(text) => text,
+        Failure::Refused => {
+            let text = refusal(&program);
+            refused_now(program, extension);
+            text
+        }
+    });
     match outcome.and_then(|json| from_json(&json)) {
         Ok(object) => reply.call((Retained::as_ptr(&object).cast_mut(), null_mut())),
         Err(text) => {
@@ -188,10 +298,14 @@ pub fn connect(port: &WKWebExtensionMessagePort, extension: &str, completion: &D
         Ok(host) => host,
         Err(text) => return refuse(&text),
     };
+    if let Some(text) = refused_before(&host, extension) {
+        return refuse(&text);
+    }
     let mut program = match start(&host, extension) {
         Ok(program) => program,
         Err(text) => return refuse(&text),
     };
+    let started = Instant::now();
     let to_app = program.stdin.take();
     let Some(mut from_app) = program.stdout.take() else { return refuse("L'app non risponde.") };
     let id = next_id();
@@ -206,7 +320,7 @@ pub fn connect(port: &WKWebExtensionMessagePort, extension: &str, completion: &D
                 .is_some_and(|to_app| native::write_message(to_app, &json).is_err())
         });
         if failed {
-            ended(id);
+            ended(id, "L'app ha chiuso la connessione.");
         }
     });
     let gone = RcBlock::new(move |_error: *mut NSError| close(id));
@@ -214,19 +328,39 @@ pub fn connect(port: &WKWebExtensionMessagePort, extension: &str, completion: &D
         port.setMessageHandler(Some(&to_program));
         port.setDisconnectHandler(Some(&gone));
     }
+    let program = Arc::new(Mutex::new(program));
+    let closed = Arc::new(AtomicBool::new(false));
     CONNECTIONS.with_borrow_mut(|connections| {
-        connections.insert(
-            id,
-            Connection { port: port.retain(), to_app, program: Arc::new(Mutex::new(program)), _handlers: (to_program, gone) },
-        )
+        let connection = Connection {
+            port: port.retain(),
+            to_app,
+            program: program.clone(),
+            closed: closed.clone(),
+            _handlers: (to_program, gone),
+        };
+        connections.insert(id, connection)
     });
     // From the app to the extension.
+    let (path, extension) = (host.path, extension.to_string());
     std::thread::spawn(move || {
+        let mut heard = false;
         loop {
             match native::read_message(&mut from_app) {
-                Ok(Some(json)) => DispatchQueue::main().exec_async(move || deliver(id, json)),
+                Ok(Some(json)) => {
+                    heard = true;
+                    DispatchQueue::main().exec_async(move || deliver(id, json));
+                }
                 _ => {
-                    DispatchQueue::main().exec_async(move || ended(id));
+                    let refused = !heard && !closed.load(Ordering::SeqCst) && killed_at_start(&program, started);
+                    DispatchQueue::main().exec_async(move || {
+                        if refused {
+                            let text = refusal(&path);
+                            refused_now(path, extension);
+                            ended(id, &text);
+                        } else {
+                            ended(id, "L'app ha chiuso la connessione.");
+                        }
+                    });
                     break;
                 }
             }
@@ -243,11 +377,11 @@ fn deliver(id: u64, json: Vec<u8>) {
     }
 }
 
-/// The app closed its side: the extension's port is told.
-fn ended(id: u64) {
+/// The app closed its side: the extension's port is told why.
+fn ended(id: u64, why: &str) {
     let Some(connection) = CONNECTIONS.with_borrow_mut(|connections| connections.remove(&id)) else { return };
     stop(&connection);
-    unsafe { connection.port.disconnectWithError(Some(&error("L'app ha chiuso la connessione."))) };
+    unsafe { connection.port.disconnectWithError(Some(&error(why))) };
 }
 
 /// The extension closed its port: the app's program ends.
@@ -258,6 +392,7 @@ fn close(id: u64) {
 }
 
 fn stop(connection: &Connection) {
+    connection.closed.store(true, Ordering::SeqCst);
     let program = connection.program.clone();
     // Its input closes first, as Chrome does; then it is ended.
     std::thread::spawn(move || {

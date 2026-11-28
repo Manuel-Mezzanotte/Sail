@@ -373,6 +373,20 @@ fn name_of(context: &WKWebExtensionContext) -> String {
         .unwrap_or_else(|| "Un'estensione".into())
 }
 
+/// What went wrong with the app the extension talks to, if anything: macOS
+/// refused to let Sail start it, for instance.
+pub fn warning(id: &str) -> Option<String> {
+    native::warning(id)
+}
+
+/// Tells the user, on the window in front, that an extension cannot work.
+fn warn_user(id: &str, why: &str) {
+    let Some(window) = tabs::focused_host().and_then(|host| host.window()) else { return };
+    let name = context(id).map(|context| name_of(&context)).unwrap_or_else(|| id.to_string());
+    let message = format!("{why}\n\nSail non lo avvierà più. Se l'estensione non ti serve, toglila da Impostazioni → Estensioni.");
+    dialogs::show_alert(&window, &format!("«{name}» non funziona in Sail"), &message, || {});
+}
+
 /// Opens an extension's page of settings: in a dialog over the window of
 /// `host`, as Chrome, or in a tab if the extension wants one.
 pub fn open_options(id: &str, host: Option<NonNull<c_void>>) {
