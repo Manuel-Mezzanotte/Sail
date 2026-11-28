@@ -1,13 +1,19 @@
-//! The settings window (⌘,): a window of its own, as on every Mac app, of
-//! glass in Sail's colors. Each page is a column of cards: a setting's
-//! name on the left, its control on the right, few words. Every change is
-//! written at once and the browser windows follow it.
+//! The settings window (⌘,): a window of its own, of glass in Sail's
+//! colors. On the left the pages, on a floating column; on the right each
+//! page made of blocks to look at more than to read: pictures to choose
+//! (themes, backdrops, the sidebar), a grid of the search engines with
+//! their logos, cards for the browsers to import from and the extensions.
+//! Every change is written at once and the browser windows follow it.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Global, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
-    div, hsla, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
+    div, hsla, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, size,
 };
 use gpui_component::Root;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -16,18 +22,18 @@ use sail_core::SEARCH_ENGINES;
 use sail_core::sites::zoom_label;
 use serde::Deserialize;
 
-use crate::browser::ThemeWindow;
+use crate::browser::{ThemeWindow, theme_sample};
 use crate::extensions::{self, Extensions};
 use crate::library::Library;
 use crate::overlay::ns_view;
 use crate::services::{Favicons, HistoryStore};
-use crate::settings::{self, AWAKE_CHOICES, SLEEP_CHOICES, Settings};
+use crate::settings::{self, AWAKE_CHOICES, CustomTheme, SLEEP_CHOICES, Settings};
 use crate::sites::{self, SiteStore};
 use crate::widgets::{icon, site_icon, sized_icon};
 use crate::{paths, style};
 
 /// A choice from one of the window's menus: `engine:google`, `sleep:15`,
-/// `awake:none`, `archive:24`.
+/// `awake:none`, `archive:24`, `ext-button:<id>`, `ext-remove:<id>`…
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 struct SettingChoice(String);
@@ -73,10 +79,10 @@ fn open_at(section: Option<Section>, cx: &mut App) {
         titlebar: Some(TitlebarOptions {
             title: Some("Impostazioni".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(16.), px(16.))),
+            traffic_light_position: Some(point(px(22.), px(22.))),
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(840.), px(660.)), cx))),
-        window_min_size: Some(size(px(700.), px(500.))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(920.), px(700.)), cx))),
+        window_min_size: Some(size(px(780.), px(540.))),
         is_minimizable: true,
         window_background: style::window_background(),
         ..Default::default()
@@ -131,6 +137,19 @@ impl Section {
         }
     }
 
+    /// One line under the page's title.
+    fn line(self) -> &'static str {
+        match self {
+            Section::Appearance => "Il tema, la barra laterale, il vetro.",
+            Section::NewTab => "Lo sfondo, i siti sotto la ricerca, i preferiti.",
+            Section::General => "Ricerca, download, importare, il browser predefinito.",
+            Section::Tabs => "Quando le schede dormono, e la memoria.",
+            Section::Privacy => "Pubblicità, tracciamento, i dati dei siti.",
+            Section::Extensions => "Quelle installate, da accendere, spegnere o togliere.",
+            Section::About => "",
+        }
+    }
+
     fn icon(self) -> &'static str {
         match self {
             Section::Appearance => "icons/palette.svg",
@@ -166,9 +185,7 @@ struct SettingsView {
     default_browser: bool,
     /// What the last action did, shown under the title for a moment.
     notice: Option<SharedString>,
-    /// The Chrome Web Store link to install from.
-    store_link: Entity<InputState>,
-    /// The palette of the themes, as on the new tab.
+    /// The palette of the author's theme, wide.
     theme: Entity<ThemeWindow>,
     /// A favorite to add: its name and its address.
     site_name: Entity<InputState>,
@@ -180,7 +197,6 @@ struct SettingsView {
 
 impl SettingsView {
     fn new(section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store_link = cx.new(|cx| InputState::new(window, cx).placeholder("https://chromewebstore.google.com/detail/…"));
         let site_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome"));
         let site_url = cx.new(|cx| InputState::new(window, cx).placeholder("Indirizzo, es. github.com"));
         let theme = cx.new(ThemeWindow::embedded);
@@ -189,11 +205,6 @@ impl SettingsView {
             cx.observe_global::<SiteStore>(|_, cx| cx.notify()),
             cx.observe_global::<Extensions>(|_, cx| cx.notify()),
             cx.observe_global::<Library>(|_, cx| cx.notify()),
-            cx.subscribe_in(&store_link, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.install_extension(window, cx);
-                }
-            }),
             cx.subscribe_in(&site_url, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.add_site(window, cx);
@@ -212,7 +223,6 @@ impl SettingsView {
             focus: cx.focus_handle(),
             default_browser: sail_webkit::system::is_default_browser(),
             notice: None,
-            store_link,
             theme,
             site_name,
             site_url,
@@ -225,15 +235,6 @@ impl SettingsView {
         self.section = section;
         self.notice = None;
         cx.notify();
-    }
-
-    fn install_extension(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = self.store_link.read(cx).value().to_string();
-        if link.trim().is_empty() {
-            return;
-        }
-        extensions::install_from_store(&link, cx);
-        self.store_link.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     fn remove_extension(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -260,8 +261,26 @@ impl SettingsView {
         self.say("Aggiunto ai preferiti.", cx);
     }
 
+    /// A folder for the downloads, chosen in macOS's panel.
+    fn choose_download_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Scegli".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            cx.update(|cx| {
+                settings::update(cx, move |settings| settings.download_folder = Some(folder));
+            });
+        })
+        .detach();
+    }
+
     /// A choice from a menu of the window.
-    fn on_choice(&mut self, choice: &SettingChoice, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_choice(&mut self, choice: &SettingChoice, window: &mut Window, cx: &mut Context<Self>) {
         let (key, value) = choice.0.split_once(':').unwrap_or((choice.0.as_str(), ""));
         let number = value.parse::<u32>().ok();
         let value = value.to_string();
@@ -270,6 +289,26 @@ impl SettingsView {
             "sleep" => settings::update(cx, move |settings| settings.sleep_after_minutes = number),
             "awake" => settings::update(cx, move |settings| settings.max_awake_tabs = number),
             "archive" => settings::update(cx, move |settings| settings.archive_after_hours = number),
+            "ext-button" => {
+                settings::update(cx, move |settings| {
+                    if settings.hidden_extension_buttons.contains(&value) {
+                        settings.hidden_extension_buttons.retain(|hidden| *hidden != value);
+                    } else {
+                        settings.hidden_extension_buttons.push(value);
+                    }
+                });
+                cx.refresh_windows();
+            }
+            "ext-sites" => {
+                let everywhere = sail_webkit::extensions::has_all_sites(&value);
+                sail_webkit::extensions::set_all_sites(&value, !everywhere);
+                cx.refresh_windows();
+            }
+            "ext-options" => extensions::open_options(&value, cx),
+            "ext-remove" => {
+                let name = extensions::listed(cx).into_iter().find(|listed| listed.id == value).map(|listed| listed.name);
+                self.remove_extension(value.clone(), name.unwrap_or(value), window, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -348,129 +387,216 @@ impl SettingsView {
         });
     }
 
-    // MARK: Sections
+    // MARK: Aspetto
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
-        let system = settings.theme == "system";
-        vec![
-            group(
-                "Tema",
-                vec![
-                    div().p(px(18.)).flex().justify_center().child(self.theme.clone()).into_any_element(),
-                    row(
-                        "Chiaro o scuro come il Mac",
-                        None,
-                        toggle(
-                            "theme-system",
-                            system,
-                            cx.listener(move |_, _, _, cx| {
-                                settings::update(cx, |settings| {
-                                    settings.theme = if settings.theme == "system" { "dark".into() } else { "system".into() };
+        let theme = settings.theme.clone();
+        let custom = settings.custom_theme;
+        let saved_match = settings.saved_themes.iter().any(|saved| saved.theme == custom);
+        let card = |id: &'static str, label: &'static str, chosen: bool, preview: AnyElement, pick: fn(&mut Settings)| {
+            choice_card(id, preview, label.into(), chosen, THEME_CARD.0, THEME_CARD.1)
+                .on_click(move |_, _, cx| {
+                    settings::update(cx, pick);
+                    settings::apply_theme(cx);
+                })
+                .into_any_element()
+        };
+        let sample = |id: &str| theme_sample(id, CustomTheme::default());
+        let mut cards: Vec<AnyElement> = vec![
+            card("theme-dark", "Mezzanotte", theme == "dark", mini_window(sample("dark"), false, false), |settings| settings.theme = "dark".into()),
+            card("theme-sky", "Cielo", theme == "sky", mini_window(sample("sky"), false, false), |settings| settings.theme = "sky".into()),
+            card("theme-light", "Chiaro", theme == "light", mini_window(sample("light"), true, false), |settings| settings.theme = "light".into()),
+            card(
+                "theme-system",
+                "Automatico",
+                theme == "system",
+                split_window(sample("dark"), sample("light"), THEME_CARD.0 - 6.),
+                |settings| settings.theme = "system".into(),
+            ),
+            card(
+                "theme-custom",
+                "Il tuo",
+                theme == "custom" && !saved_match,
+                mini_window(theme_sample("custom", custom), custom.lightness >= 0.5, false),
+                |settings| settings.theme = "custom".into(),
+            ),
+        ];
+        for (index, saved) in settings.saved_themes.iter().enumerate() {
+            let kept = saved.theme;
+            let group = SharedString::from(format!("saved-theme-{index}"));
+            cards.push(
+                div()
+                    .id(("saved-theme-wrap", index))
+                    .relative()
+                    .group(group.clone())
+                    .child(
+                        choice_card(
+                            ("saved-theme", index),
+                            mini_window(theme_sample("custom", kept), kept.lightness >= 0.5, false),
+                            saved.name.clone().into(),
+                            theme == "custom" && custom == kept,
+                            THEME_CARD.0,
+                            THEME_CARD.1,
+                        )
+                        .on_click(move |_, _, cx| {
+                            settings::update(cx, move |settings| {
+                                settings.custom_theme = kept;
+                                settings.theme = "custom".into();
+                            });
+                            settings::apply_theme(cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id(("forget-theme", index))
+                            .absolute()
+                            .top(px(-4.))
+                            .left(px(-4.))
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0.12, 0.92))
+                            .border_1()
+                            .border_color(hsla(0., 0., 1., 0.25))
+                            .opacity(0.)
+                            .group_hover(group, |button| button.opacity(1.))
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                settings::update(cx, move |settings| {
+                                    if index < settings.saved_themes.len() {
+                                        settings.saved_themes.remove(index);
+                                    }
                                 });
-                                settings::apply_theme(cx);
-                            }),
-                        )
-                        .into_any_element(),
-                        false,
-                    ),
-                ],
-            ),
-            group(
-                "Barra laterale",
-                vec![
-                    row(
-                        "Solo icone",
-                        None,
-                        toggle(
-                            "sidebar-compact",
-                            settings.sidebar_compact,
-                            cx.listener(|_, _, _, cx| {
-                                settings::update(cx, |settings| settings.sidebar_compact = !settings.sidebar_compact);
-                                cx.refresh_windows();
-                            }),
-                        )
-                        .into_any_element(),
-                        false,
-                    ),
-                    row(
-                        "Video nella barra laterale",
-                        Some("Lasciando la scheda di un video, continua in basso nella barra invece che nel picture in picture."),
-                        toggle(
-                            "pip-in-sidebar",
-                            settings.pip_in_sidebar,
-                            cx.listener(|_, _, _, cx| {
-                                settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
-                                crate::menus::refresh(cx);
-                            }),
-                        )
-                        .into_any_element(),
-                        false,
-                    ),
-                ],
-            ),
-        ]
+                            })
+                            .child(sized_icon("icons/x.svg", hsla(0., 0., 1., 0.9), 10.)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let mut blocks = vec![section("Tema", None, div().flex().flex_wrap().gap(px(14.)).children(cards).into_any_element())];
+        if theme == "custom" {
+            blocks.push(section(
+                "Il tuo tema",
+                Some("Trascina i punti: fino a tre colori, dall'alto al basso della finestra."),
+                panel(div().p(px(20.)).child(self.theme.clone()).into_any_element()),
+            ));
+        }
+        let compact = settings.sidebar_compact;
+        let sidebar_card = |id: &'static str, label: &'static str, icons_only: bool| {
+            choice_card(id, mini_window(sample(if theme == "light" { "light" } else { "dark" }), theme == "light", icons_only), label.into(), compact == icons_only, SIDEBAR_CARD.0, SIDEBAR_CARD.1)
+                .on_click(move |_, _, cx| {
+                    settings::update(cx, move |settings| settings.sidebar_compact = icons_only);
+                    cx.refresh_windows();
+                })
+                .into_any_element()
+        };
+        blocks.push(section(
+            "Barra laterale",
+            None,
+            div()
+                .flex()
+                .gap(px(14.))
+                .child(sidebar_card("sidebar-whole", "Con i nomi", false))
+                .child(sidebar_card("sidebar-icons", "Solo icone", true))
+                .into_any_element(),
+        ));
+        blocks.push(section(
+            "Finestra",
+            None,
+            list_card(vec![
+                row(
+                    "Vetro",
+                    Some("La scrivania traspare sfocata dalla barra laterale."),
+                    toggle(
+                        "glass",
+                        settings.glass,
+                        cx.listener(|_, _, _, cx| {
+                            settings::update(cx, |settings| settings.glass = !settings.glass);
+                            settings::apply_theme(cx);
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+                row(
+                    "Video nella barra laterale",
+                    Some("Lasciando la scheda di un video, continua in basso nella barra."),
+                    toggle(
+                        "pip-in-sidebar",
+                        settings.pip_in_sidebar,
+                        cx.listener(|_, _, _, cx| {
+                            settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
+                            crate::menus::refresh(cx);
+                        }),
+                    )
+                    .into_any_element(),
+                ),
+            ]),
+        ));
+        blocks
     }
+
+    // MARK: Nuova scheda
 
     fn render_new_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
         let sky = crate::sky::Sky::now(crate::clock::now());
         let kind = settings.new_tab_background.clone();
         let picture = settings.new_tab_image.clone().filter(|path| path.exists());
+        let picture_card = |id: &'static str, label: &'static str, chosen: bool, image: Option<std::sync::Arc<gpui::RenderImage>>, set: &'static str| {
+            let preview = match image {
+                Some(image) => img(gpui::ImageSource::Render(image)).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                None => mini_window(theme_sample(&settings.theme, settings.custom_theme), style::is_light(), false),
+            };
+            choice_card(id, preview, label.into(), chosen, BACKDROP_CARD.0, BACKDROP_CARD.1)
+                .on_click(move |_, _, cx| crate::backdrop::set(set, cx))
+                .into_any_element()
+        };
         let mut backdrops: Vec<AnyElement> = vec![
-            backdrop_card(
+            picture_card(
                 "backdrop-sky",
                 "Cielo in ASCII",
                 kind == "sky",
                 crate::thumbs::get(&format!("sky-woven-{sky:?}"), move || Some(sky.bytes(true).to_vec()), cx),
-                |_, _, cx| crate::backdrop::set("sky", cx),
+                "sky",
             ),
-            backdrop_card(
+            picture_card(
                 "backdrop-painting",
                 "Cielo dipinto",
                 kind == "painting",
                 crate::thumbs::get(&format!("sky-painted-{sky:?}"), move || Some(sky.bytes(false).to_vec()), cx),
-                |_, _, cx| crate::backdrop::set("painting", cx),
+                "painting",
             ),
-            backdrop_card("backdrop-none", "Nessuno", kind == "none", None, |_, _, cx| crate::backdrop::set("none", cx)),
+            picture_card("backdrop-none", "Nessuno", kind == "none", None, "none"),
         ];
         if let Some(path) = picture {
             let key = path.display().to_string();
-            backdrops.push(backdrop_card(
-                "backdrop-image",
-                "La mia immagine",
-                kind == "image",
-                crate::thumbs::get(&key, move || std::fs::read(path).ok(), cx),
-                |_, _, cx| crate::backdrop::set("image", cx),
-            ));
+            let image = crate::thumbs::get(&key, move || std::fs::read(path).ok(), cx);
+            backdrops.push(picture_card("backdrop-image", "La mia immagine", kind == "image", image, "image"));
         }
         backdrops.push(
-            div()
-                .id("backdrop-choose")
-                .w(px(BACKDROP_WIDTH))
-                .flex()
-                .flex_col()
-                .gap(px(7.))
-                .cursor_pointer()
-                .on_click(|_, _, cx| crate::backdrop::choose_picture(cx))
-                .child(
-                    div()
-                        .h(px(BACKDROP_HEIGHT))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_dashed()
-                        .border_color(style::veil(0.30))
-                        .hover(|box_| box_.bg(style::veil(0.05)))
-                        .child(sized_icon("icons/plus.svg", style::muted(), 18.)),
-                )
-                .child(div().text_size(px(12.)).text_color(style::muted()).text_center().child("Scegli un'immagine…"))
-                .into_any_element(),
+            choice_card(
+                "backdrop-choose",
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(style::veil(0.05))
+                    .child(sized_icon("icons/image-plus.svg", style::muted(), 20.))
+                    .into_any_element(),
+                "Scegli un'immagine…".into(),
+                false,
+                BACKDROP_CARD.0,
+                BACKDROP_CARD.1,
+            )
+            .on_click(|_, _, cx| crate::backdrop::choose_picture(cx))
+            .into_any_element(),
         );
 
-        let favorites: Vec<AnyElement> = cx
+        let mut favorites: Vec<AnyElement> = cx
             .global::<Library>()
             .favorites
             .clone()
@@ -478,12 +604,12 @@ impl SettingsView {
             .map(|favorite| {
                 let id = favorite.id;
                 div()
-                    .px(px(16.))
-                    .py(px(9.))
+                    .px(px(18.))
+                    .py(px(10.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .child(div().size(px(16.)).flex_none().child(site_icon(Favicons::for_page(cx, &favorite.url), style::faint())))
+                    .gap(px(12.))
+                    .child(div().size(px(18.)).flex_none().child(site_icon(Favicons::for_page(cx, &favorite.url), style::faint())))
                     .child(
                         div()
                             .flex_1()
@@ -504,7 +630,7 @@ impl SettingsView {
                     .child(
                         div()
                             .id(("forget-favorite", id as usize))
-                            .size(px(24.))
+                            .size(px(26.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -518,40 +644,35 @@ impl SettingsView {
                     .into_any_element()
             })
             .collect();
-        let mut favorite_rows = favorites;
-        favorite_rows.push(
+        favorites.push(
             div()
-                .px(px(16.))
-                .py(px(10.))
+                .px(px(18.))
+                .py(px(12.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(field(&self.site_name, 130.))
-                .child(div().flex_1().min_w_0().child(field_flex(&self.site_url)))
-                .child(button("add-favorite", "Aggiungi", true, false, cx.listener(|this, _, window, cx| this.add_site(window, cx))))
+                .child(field(&self.site_name, Some(140.)))
+                .child(div().flex_1().min_w_0().child(field(&self.site_url, None)))
+                .child(primary_button("add-favorite", "Aggiungi", cx.listener(|this, _, window, cx| this.add_site(window, cx))))
                 .into_any_element(),
         );
 
         let sites = settings.new_tab_sites.clone();
         vec![
-            group("Sfondo", vec![div().p(px(16.)).flex().flex_wrap().gap(px(14.)).children(backdrops).into_any_element()]),
-            group(
+            section("Sfondo", None, div().flex().flex_wrap().gap(px(14.)).children(backdrops).into_any_element()),
+            section(
                 "Sotto la ricerca",
-                vec![
+                None,
+                list_card(vec![
                     row(
                         "Siti in evidenza",
                         None,
-                        segmented(
-                            &[("visited", "Più visitati"), ("favorites", "Preferiti"), ("none", "Niente")],
-                            &sites,
-                            |id, cx| {
-                                let id = id.to_string();
-                                settings::update(cx, move |settings| settings.new_tab_sites = id);
-                                cx.refresh_windows();
-                            },
-                        )
+                        segmented(&[("visited", "Più visitati"), ("favorites", "Preferiti"), ("none", "Niente")], &sites, |id, cx| {
+                            let id = id.to_string();
+                            settings::update(cx, move |settings| settings.new_tab_sites = id);
+                            cx.refresh_windows();
+                        })
                         .into_any_element(),
-                        false,
                     ),
                     row(
                         "Preferiti anche nella barra laterale",
@@ -565,83 +686,189 @@ impl SettingsView {
                             }),
                         )
                         .into_any_element(),
-                        false,
                     ),
-                ],
+                ]),
             ),
-            group("Preferiti", favorite_rows),
+            section("Preferiti", Some("Gli stessi della barra laterale."), list_card(favorites)),
         ]
     }
 
+    // MARK: Generale
+
     fn render_general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
-        let engine = sail_core::search_engine(&settings.search_engine).name;
-        let engines: Vec<(String, String, bool)> = SEARCH_ENGINES
+        // The engines' logos: each site's own icon, fetched once.
+        let engines: Vec<AnyElement> = SEARCH_ENGINES
             .iter()
-            .map(|choice| (choice.name.to_string(), format!("engine:{}", choice.id), choice.id == settings.search_engine))
+            .map(|engine| {
+                let home = url::Url::parse(engine.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(|host| format!("https://{host}/")))
+                    .unwrap_or_default();
+                let logo = Favicons::for_page(cx, &home);
+                if logo.is_none() && !home.is_empty() {
+                    Favicons::fetch(format!("{home}favicon.ico"), &home, cx);
+                }
+                let id = engine.id;
+                let chosen = settings.search_engine == id;
+                div()
+                    .id(SharedString::from(format!("engine-{id}")))
+                    .w(px(ENGINE_WIDTH))
+                    .h(px(54.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(11.))
+                    .rounded(px(14.))
+                    .bg(style::card())
+                    .border_2()
+                    .border_color(if chosen { style::accent() } else { style::card_edge() })
+                    .cursor_pointer()
+                    .when(!chosen, |tile| tile.hover(|tile| tile.border_color(style::veil(0.22))))
+                    .on_click(move |_, _, cx| settings::update(cx, move |settings| settings.search_engine = id.to_string()))
+                    .child(match logo {
+                        Some(logo) => img(logo).size(px(22.)).rounded(px(5.)).into_any_element(),
+                        None => letter(engine.name, 22.),
+                    })
+                    .child(div().flex_1().text_size(px(13.5)).font_weight(gpui::FontWeight::MEDIUM).child(engine.name))
+                    .when(chosen, |tile| tile.child(check_badge()))
+                    .into_any_element()
+            })
             .collect();
+
+        let folder = sail_webkit::downloads_dir();
+        let folder_name = folder.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_else(|| folder.display().to_string());
+        let custom_folder = settings.download_folder.is_some();
+        let folder_control = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id("download-folder")
+                    .h(px(30.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .rounded_full()
+                    .bg(style::veil(0.07))
+                    .cursor_pointer()
+                    .hover(|chip| chip.bg(style::veil(0.11)))
+                    .on_click(move |_, _, _| crate::downloads::reveal(&folder))
+                    .child(sized_icon("icons/folder.svg", style::accent(), 14.))
+                    .child(div().text_size(px(12.5)).child(SharedString::from(folder_name))),
+            )
+            .child(button("download-choose", "Cambia…", true, false, cx.listener(|this, _, _, cx| this.choose_download_folder(cx))))
+            .when(custom_folder, |control| {
+                control.child(button("download-reset", "Download", true, false, |_, _, cx| {
+                    settings::update(cx, |settings| settings.download_folder = None);
+                }))
+            });
+
+        let apps: Vec<AnyElement> = [("Google Chrome", "/Applications/Google Chrome.app", "chrome"), ("Arc", "/Applications/Arc.app", "arc")]
+            .into_iter()
+            .filter(|(_, path, _)| std::path::Path::new(path).exists())
+            .map(|(name, path, which)| {
+                let icon = app_icon(path, cx);
+                div()
+                    .w(px(APP_CARD))
+                    .p(px(16.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(16.))
+                    .bg(style::card())
+                    .border_1()
+                    .border_color(style::card_edge())
+                    .child(match icon {
+                        Some(icon) => img(icon).size(px(52.)).into_any_element(),
+                        None => letter(name, 52.),
+                    })
+                    .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(name))
+                    .child(button(SharedString::from(format!("import-{which}")), "Importa", true, false, cx.listener(move |this, _, _, cx| {
+                        let said = if which == "chrome" { crate::import::from_chrome(cx) } else { crate::import::from_arc(cx) };
+                        this.say(said, cx);
+                    })))
+                    .into_any_element()
+            })
+            .collect();
+        let importing = if apps.is_empty() {
+            quiet_card("Né Chrome né Arc sono installati.")
+        } else {
+            div().flex().gap(px(14.)).children(apps).into_any_element()
+        };
+
         let is_app = sail_webkit::system::is_app();
-        let default_control = if self.default_browser {
+        let sail_icon = app_icon("/Applications/Sail.app", cx);
+        let (title, line): (&str, &str) = if self.default_browser {
+            ("Sail è il browser predefinito", "I link delle altre app si aprono qui.")
+        } else if is_app {
+            ("Sail non è il browser predefinito", "I link delle altre app si aprono altrove.")
+        } else {
+            ("Browser predefinito", "Si sceglie dall'app installata in Applicazioni.")
+        };
+        let default_card = panel(
             div()
+                .p(px(18.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(style::muted())
-                .child(icon("icons/check.svg", style::accent()))
-                .child("Sail è il predefinito")
-                .into_any_element()
-        } else {
-            button("default-browser", "Rendi predefinito", is_app, false, cx.listener(|this, _, _, cx| this.make_default_browser(cx)))
-                .into_any_element()
-        };
-        vec![
-            group(
-                "Ricerca",
-                vec![row("Motore di ricerca", None, dropdown("engine", engine.to_string(), engines, cx).into_any_element(), false)],
-            ),
-            group(
-                "Download",
-                vec![setting_toggle(
-                    "Chiedi dove salvare",
-                    None,
-                    "ask-download",
-                    settings.ask_download_location,
-                    |settings| settings.ask_download_location = !settings.ask_download_location,
-                    cx,
-                )],
-            ),
-            group(
-                "Importa",
-                vec![row(
-                    "Da un altro browser",
-                    Some("Da Chrome la cronologia e la barra dei preferiti, da Arc le schede salvate."),
+                .gap(px(16.))
+                .child(match sail_icon {
+                    Some(icon) => img(icon).size(px(54.)).into_any_element(),
+                    None => letter("Sail", 54.),
+                })
+                .child(
                     div()
+                        .flex_1()
                         .flex()
-                        .gap(px(6.))
-                        .child(button("import-chrome", "Chrome", true, false, cx.listener(|this, _, _, cx| {
-                            let said = crate::import::from_chrome(cx);
-                            this.say(said, cx);
-                        })))
-                        .child(button("import-arc", "Arc", true, false, cx.listener(|this, _, _, cx| {
-                            let said = crate::import::from_arc(cx);
-                            this.say(said, cx);
-                        })))
-                        .into_any_element(),
-                    false,
-                )],
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_size(px(12.5)).text_color(style::muted()).child(line)),
+                )
+                .child(if self.default_browser {
+                    div()
+                        .size(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(hsla(145. / 360., 0.55, 0.45, 1.))
+                        .child(sized_icon("icons/check.svg", gpui::white(), 16.))
+                        .into_any_element()
+                } else if is_app {
+                    primary_button("default-browser", "Rendi predefinito", cx.listener(|this, _, _, cx| this.make_default_browser(cx))).into_any_element()
+                } else {
+                    div().into_any_element()
+                })
+                .into_any_element(),
+        );
+
+        vec![
+            section("Motore di ricerca", None, div().flex().flex_wrap().gap(px(12.)).children(engines).into_any_element()),
+            section(
+                "Download",
+                None,
+                list_card(vec![
+                    row("Salva in", None, folder_control.into_any_element()),
+                    setting_toggle(
+                        "Chiedi ogni volta dove salvare",
+                        None,
+                        "ask-download",
+                        settings.ask_download_location,
+                        |settings| settings.ask_download_location = !settings.ask_download_location,
+                        cx,
+                    ),
+                ]),
             ),
-            group(
-                "Sistema",
-                vec![row(
-                    "Browser predefinito",
-                    (!is_app).then_some("Solo nell'app installata."),
-                    default_control,
-                    false,
-                )],
-            ),
+            section("Importa da un altro browser", Some("La cronologia e i preferiti, in un clic."), importing),
+            section("Browser predefinito", None, default_card),
         ]
     }
+
+    // MARK: Schede e memoria
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
@@ -673,39 +900,38 @@ impl SettingsView {
         let awake = menu("awake", AWAKE_CHOICES, settings.max_awake_tabs, &awake_label);
         let archive = menu("archive", ARCHIVE_CHOICES, settings.archive_after_hours, &archive_label);
         vec![
-            group(
+            section(
                 "Schede ferme",
-                vec![
+                None,
+                list_card(vec![
                     row(
                         "Addormenta dopo",
                         Some("Una scheda che dorme libera la memoria e torna dov'era."),
                         dropdown("sleep", sleep_label(settings.sleep_after_minutes), sleep, cx).into_any_element(),
-                        false,
                     ),
                     row(
                         "Sveglie al massimo",
                         Some("Le altre dormono subito; i preferiti dopo 5 minuti, gli altri spazi dopo 2."),
                         dropdown("awake", awake_label(settings.max_awake_tabs), awake, cx).into_any_element(),
-                        false,
                     ),
                     row(
                         "Archivia dopo",
                         Some("Escono dalla barra; la barra dei comandi le ritrova."),
                         dropdown("archive", archive_label(settings.archive_after_hours), archive, cx).into_any_element(),
-                        false,
                     ),
-                ],
+                ]),
             ),
-            group(
+            section(
                 "Memoria",
-                vec![setting_toggle(
+                None,
+                list_card(vec![setting_toggle(
                     "Registro della memoria",
                     Some("Ogni 15 minuti, nella cartella memory dei dati."),
                     "memory-log",
                     settings.memory_log,
                     |settings| settings.memory_log = !settings.memory_log,
                     cx,
-                )],
+                )]),
             ),
         ]
     }
@@ -801,7 +1027,6 @@ impl SettingsView {
                             }),
                         )
                         .into_any_element(),
-                        false,
                     ),
                     setting_toggle(
                         "Nascondi i banner dei cookie e i fastidi",
@@ -874,7 +1099,6 @@ impl SettingsView {
                             cx.listener(|this, _, window, cx| this.clear_history(window, cx)),
                         )
                         .into_any_element(),
-                        false,
                     ),
                     row(
                         "Dati dei siti",
@@ -887,237 +1111,205 @@ impl SettingsView {
                             cx.listener(|this, _, window, cx| this.clear_site_data(window, cx)),
                         )
                         .into_any_element(),
-                        false,
                     ),
                 ],
             ),
         ]
     }
 
+    // MARK: Estensioni
+
     fn render_extensions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !sail_webkit::extensions::supported() {
-            return vec![
-                div()
-                    .text_size(px(12.5))
-                    .text_color(style::muted())
-                    .child("Le estensioni di WebKit arrivano con macOS 15.4: con questa versione non ci sono.")
-                    .into_any_element(),
-            ];
+            return vec![quiet_card("Le estensioni di WebKit arrivano con macOS 15.4: con questa versione non ci sono.")];
         }
         let state = cx.global::<Extensions>();
-        let status = state.status.clone();
         let loaded = state.loaded.clone();
         let failed = state.failed.clone();
-
-        let mut rows: Vec<AnyElement> = loaded
+        let hidden_buttons = cx.global::<Settings>().hidden_extension_buttons.clone();
+        let store = panel(
+            div()
+                .p(px(18.))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .size(px(48.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(14.))
+                        .bg(Section::Extensions.tint())
+                        .child(sized_icon("icons/puzzle.svg", gpui::white(), 24.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Dal Chrome Web Store"))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(style::muted())
+                                .child("Sul sito il pulsante dell'estensione diventa «Aggiungi a Sail»."),
+                        ),
+                )
+                .child(primary_button("open-store", "Apri il Web Store", |_, _, cx| {
+                    crate::library::open_addresses(vec!["https://chromewebstore.google.com/category/extensions".into()], cx);
+                }))
+                .into_any_element(),
+        );
+        let mut rows: Vec<AnyElement> = extensions::listed(cx)
             .into_iter()
-            .map(|extension| {
-                let mut tags = Vec::new();
-                if !extension.version.is_empty() {
-                    tags.push(format!("Versione {}", extension.version));
-                }
-                if !extension.description.is_empty() {
-                    tags.push(extension.description.clone());
-                }
-                if !extension.problems.is_empty() {
-                    tags.push(format!("{} avvisi di WebKit", extension.problems.len()));
-                }
-                let name = if extension.name.is_empty() { extension.id.clone() } else { extension.name.clone() };
-                let (id, removed) = (extension.id.clone(), name.clone());
-                let options = extension.id.clone();
-                let shown = !cx.global::<Settings>().hidden_extension_buttons.contains(&extension.id);
-                let everywhere = sail_webkit::extensions::has_all_sites(&extension.id);
-                for line in sail_webkit::extensions::granted(&extension.id) {
-                    let shown_line = line.replace("permission ", "permesso: ").replace("pattern ", "siti: ");
-                    tags.push(format!("Concesso {shown_line}"));
-                }
-                let (button_id, sites_id) = (extension.id.clone(), extension.id.clone());
-                let controls = div()
+            .map(|listed| {
+                let found = loaded.iter().find(|extension| extension.id == listed.id);
+                let version = found.map(|extension| extension.version.clone()).unwrap_or_default();
+                let has_options = found.is_some_and(|extension| extension.has_options);
+                let on = listed.on;
+                let id = listed.id.clone();
+                let menu_id = listed.id.clone();
+                let shown = !hidden_buttons.contains(&listed.id);
+                let everywhere = sail_webkit::extensions::has_all_sites(&listed.id);
+                div()
+                    .px(px(18.))
+                    .py(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(style::muted())
-                            .child("Pulsante")
-                            .child(toggle_owned(
-                                SharedString::from(format!("show-{}", extension.id)),
-                                shown,
-                                move |_, _, cx| {
-                                    let id = button_id.clone();
-                                    settings::update(cx, move |settings| {
-                                        if settings.hidden_extension_buttons.contains(&id) {
-                                            settings.hidden_extension_buttons.retain(|hidden| *hidden != id);
-                                        } else {
-                                            settings.hidden_extension_buttons.push(id);
-                                        }
-                                    });
-                                    cx.refresh_windows();
-                                },
-                            )),
-                    )
-                    .child(
-                        div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(style::muted())
-                            .child("Tutti i siti")
-                            .child(toggle_owned(
-                                SharedString::from(format!("sites-{}", extension.id)),
-                                everywhere,
-                                move |_, _, cx| {
-                                    sail_webkit::extensions::set_all_sites(&sites_id, !everywhere);
-                                    cx.refresh_windows();
-                                },
-                            )),
-                    )
-                    .when(extension.has_options, |controls| {
-                        controls.child(button(
-                            SharedString::from(format!("options-{}", extension.id)),
-                            "Opzioni",
-                            true,
-                            false,
-                            move |_, _, cx| extensions::open_options(&options, cx),
-                        ))
+                    .gap(px(12.))
+                    .child(match &listed.icon {
+                        Some(path) => img(path.clone()).size(px(30.)).rounded(px(7.)).into_any_element(),
+                        None => div()
+                            .size(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.))
+                            .bg(style::veil(0.08))
+                            .child(sized_icon("icons/puzzle.svg", style::muted(), 15.))
+                            .into_any_element(),
                     })
-                    .child(button(
-                        SharedString::from(format!("remove-{}", extension.id)),
-                        "Rimuovi",
-                        true,
-                        true,
-                        cx.listener(move |this, _, window, cx| {
-                            this.remove_extension(id.clone(), removed.clone(), window, cx)
-                        }),
-                    ));
-                site_row(&name, tags, controls.into_any_element())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(listed.name.clone())))
+                            .when(!version.is_empty(), |words| {
+                                words.child(div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(format!("Versione {version}"))))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ext-more-{}", listed.id)))
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|button| button.bg(style::veil(0.10)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    let mut menu = NativeMenu::new();
+                                    if has_options {
+                                        menu = menu.menu("Opzioni", Box::new(SettingChoice(format!("ext-options:{menu_id}"))));
+                                    }
+                                    menu = menu
+                                        .menu_with_check("Pulsante nella barra", shown, Box::new(SettingChoice(format!("ext-button:{menu_id}"))))
+                                        .menu_with_check("Su tutti i siti", everywhere, Box::new(SettingChoice(format!("ext-sites:{menu_id}"))))
+                                        .separator()
+                                        .menu("Rimuovi…", Box::new(SettingChoice(format!("ext-remove:{menu_id}"))));
+                                    window.focus(&this.focus, cx);
+                                    menu.show(event.position, window, cx);
+                                }),
+                            )
+                            .child(sized_icon("icons/ellipsis.svg", style::muted(), 15.)),
+                    )
+                    .child(toggle_owned(SharedString::from(format!("ext-on-{id}")), on, move |_, _, cx| {
+                        extensions::set_enabled(&id, !on, cx);
+                        cx.refresh_windows();
+                    }))
+                    .into_any_element()
             })
             .collect();
         rows.extend(failed.into_iter().map(|(id, reason)| {
             let removed = id.clone();
-            site_row(
-                &id,
-                vec![format!("Non caricata: {reason}")],
-                button(
-                    SharedString::from(format!("remove-failed-{id}")),
-                    "Rimuovi",
-                    true,
-                    true,
-                    cx.listener(move |this, _, window, cx| {
-                        this.remove_extension(removed.clone(), removed.clone(), window, cx)
-                    }),
+            div()
+                .px(px(18.))
+                .py(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(sized_icon("icons/triangle-alert.svg", style::danger(), 18.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_size(px(13.5)).child(SharedString::from(id.clone())))
+                        .child(div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(format!("Non caricata: {reason}")))),
                 )
-                .into_any_element(),
-            )
+                .child(button(SharedString::from(format!("remove-failed-{id}")), "Rimuovi", true, true, cx.listener(move |this, _, window, cx| {
+                    this.remove_extension(removed.clone(), removed.clone(), window, cx)
+                })))
+                .into_any_element()
         }));
-
-        let install = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(30.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .bg(style::veil(0.06))
-                    .text_size(px(12.5))
-                    .child(Input::new(&self.store_link).appearance(false).cleanable(false)),
-            )
-            .child(button(
-                "install-extension",
-                "Installa",
-                true,
-                false,
-                cx.listener(|this, _, window, cx| this.install_extension(window, cx)),
-            ))
-            .into_any_element();
-
+        let installed = if rows.is_empty() { quiet_card("Nessuna estensione, per ora.") } else { list_card(rows) };
         vec![
-            group(
-                "Installa",
-                vec![
-                    row(
-                        "Dal Chrome Web Store",
-                        Some(&*match &status {
-                            Some(status) => status.clone(),
-                            None => "Incolla il link della pagina dell'estensione.".to_string(),
-                        }),
-                        install,
-                        true,
-                    ),
-                    row(
-                        "Cartella delle estensioni",
-                        Some("Un'estensione scompattata si carica al prossimo avvio."),
-                        button(
-                            "reveal-extensions",
-                            "Mostra nel Finder",
-                            true,
-                            false,
-                            cx.listener(|_, _, _, _| {
-                                let _ = std::process::Command::new("/usr/bin/open").arg(extensions::folder()).status();
-                            }),
-                        )
-                        .into_any_element(),
-                        false,
-                    ),
-                ],
-            ),
-            group(
-                "Installate",
-                vec![list_row(
-                    "Estensioni",
-                    "Girano in tutte le pagine.",
-                    rows,
-                    "Nessuna estensione",
-                )],
-            ),
+            store,
+            section("Installate", None, installed),
+            div()
+                .flex()
+                .child(button("reveal-extensions", "Cartella delle estensioni", true, false, |_, _, _| {
+                    let _ = std::process::Command::new("/usr/bin/open").arg(extensions::folder()).status();
+                }))
+                .into_any_element(),
         ]
     }
 
+    // MARK: Informazioni
+
     fn render_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let folder = paths::data_dir();
-        let shown: SharedString = folder.to_string_lossy().replace(
-            &std::env::var("HOME").unwrap_or_default(),
-            "~",
-        ).into();
+        let shown: SharedString = folder.to_string_lossy().replace(&std::env::var("HOME").unwrap_or_default(), "~").into();
+        let icon = app_icon("/Applications/Sail.app", cx);
         vec![
             div()
-                .pt(px(8.))
-                .pb(px(18.))
+                .pt(px(10.))
+                .pb(px(6.))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(div().text_size(px(26.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Sail"))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(style::muted())
-                        .child(format!("Versione {}", env!("CARGO_PKG_VERSION"))),
-                )
+                .items_center()
+                .gap(px(8.))
+                .child(match icon {
+                    Some(icon) => img(icon).size(px(96.)).into_any_element(),
+                    None => letter("Sail", 96.),
+                })
+                .child(div().text_size(px(28.)).font_weight(gpui::FontWeight::BOLD).child("Sail"))
+                .child(div().text_size(px(13.)).text_color(style::muted()).child(format!("Versione {}", env!("CARGO_PKG_VERSION"))))
                 .child(
                     div()
                         .text_size(px(12.5))
                         .text_color(style::faint_text())
-                        .child("Un browser personale e leggero per macOS, in Rust, sulle pagine di WebKit."),
+                        .child("Un browser personale e leggero per il Mac, in Rust, sulle pagine di WebKit."),
                 )
                 .into_any_element(),
-            group(
-                "File",
-                vec![row(
-                    "Cartella dei dati",
-                    Some(&*shown),
-                    button(
-                        "reveal-data",
-                        "Mostra nel Finder",
-                        true,
-                        false,
-                        cx.listener(move |_, _, _, _| {
-                            let _ = std::process::Command::new("/usr/bin/open").arg(paths::data_dir()).status();
-                        }),
-                    )
-                    .into_any_element(),
-                    false,
-                )],
-            ),
+            list_card(vec![row(
+                "Cartella dei dati",
+                Some(&*shown),
+                button("reveal-data", "Mostra nel Finder", true, false, |_, _, _| {
+                    let _ = std::process::Command::new("/usr/bin/open").arg(paths::data_dir()).status();
+                })
+                .into_any_element(),
+            )]),
         ]
     }
 }
@@ -1139,27 +1331,27 @@ impl Render for SettingsView {
             let current = candidate == section;
             div()
                 .id(candidate.label())
-                .h(px(34.))
+                .h(px(36.))
                 .px(px(8.))
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .rounded(px(9.))
+                .rounded(px(11.))
                 .text_size(px(13.))
                 .cursor_pointer()
-                .when(current, |item| item.bg(style::veil(0.11)).text_color(style::text()))
+                .when(current, |item| item.bg(style::card()).shadow_sm().text_color(style::text()).font_weight(gpui::FontWeight::MEDIUM))
                 .when(!current, |item| item.text_color(style::muted()).hover(|item| item.bg(style::veil(0.05))))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(candidate, cx)))
                 .child(
                     div()
-                        .size(px(22.))
+                        .size(px(24.))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(6.))
+                        .rounded(px(7.))
                         .bg(candidate.tint())
-                        .child(sized_icon(candidate.icon(), gpui::white(), 13.)),
+                        .child(sized_icon(candidate.icon(), gpui::white(), 14.)),
                 )
                 .child(candidate.label())
         });
@@ -1172,6 +1364,7 @@ impl Render for SettingsView {
             Section::Extensions => self.render_extensions(cx),
             Section::About => self.render_about(cx),
         };
+        let line = section.line();
 
         div()
             .id("settings")
@@ -1182,21 +1375,22 @@ impl Render for SettingsView {
             .flex_row()
             .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
             .text_color(style::text())
-            // The pages, on a lighter column.
+            // The pages, on a floating column of glass.
             .child(
-                div()
-                    .w(px(212.))
-                    .h_full()
-                    .flex_none()
-                    .pt(px(style::TOP_ROW + 10.))
-                    .px(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .bg(style::veil(0.035))
-                    .border_r_1()
-                    .border_color(style::veil(0.06))
-                    .children(nav),
+                div().w(px(236.)).h_full().flex_none().p(px(10.)).child(
+                    div()
+                        .size_full()
+                        .pt(px(style::TOP_ROW + 16.))
+                        .px(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .rounded(px(20.))
+                        .bg(style::veil(0.045))
+                        .border_1()
+                        .border_color(style::veil(0.07))
+                        .children(nav),
+                ),
             )
             .child(
                 div()
@@ -1208,23 +1402,35 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(640.))
+                            .max_w(px(CONTENT))
                             .mx_auto()
-                            .pt(px(style::TOP_ROW + 6.))
-                            .px(px(30.))
-                            .pb(px(36.))
+                            .pt(px(style::TOP_ROW + 14.))
+                            .px(px(34.))
+                            .pb(px(40.))
                             .flex()
                             .flex_col()
-                            .gap(px(22.))
-                            .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::BOLD).child(section.label()))
+                            .gap(px(28.))
+                            .when(section != Section::About, |page| {
+                                page.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .child(div().text_size(px(28.)).font_weight(gpui::FontWeight::BOLD).child(section.label()))
+                                        .child(div().text_size(px(13.5)).text_color(style::muted()).child(line)),
+                                )
+                            })
                             .children(self.notice.clone().map(|notice| {
                                 div()
-                                    .px(px(14.))
-                                    .py(px(9.))
-                                    .rounded(px(10.))
+                                    .px(px(16.))
+                                    .py(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .rounded(px(12.))
                                     .bg(style::accent().opacity(0.14))
                                     .text_size(px(12.5))
-                                    .text_color(style::text())
+                                    .child(sized_icon("icons/info.svg", style::accent(), 14.))
                                     .child(notice)
                             }))
                             .children(content),
@@ -1235,117 +1441,97 @@ impl Render for SettingsView {
 
 // MARK: Pieces
 
-/// A backdrop's picture and size, on the new tab's page.
-const BACKDROP_WIDTH: f32 = 120.;
-const BACKDROP_HEIGHT: f32 = 70.;
+/// The page's column, at most this wide.
+const CONTENT: f32 = 680.;
+/// The cards to choose from: a theme, the sidebar, a backdrop (width and
+/// the picture's height); an engine; a browser to import from.
+const THEME_CARD: (f32, f32) = (106., 68.);
+const SIDEBAR_CARD: (f32, f32) = (176., 104.);
+const BACKDROP_CARD: (f32, f32) = (140., 82.);
+const ENGINE_WIDTH: f32 = 194.;
+const APP_CARD: f32 = 150.;
 
-/// A backdrop to choose: its small picture (or the theme's colors), its
-/// name, a ring of the accent when chosen.
-fn backdrop_card(
-    id: &'static str,
-    label: &'static str,
-    chosen: bool,
-    picture: Option<std::sync::Arc<gpui::RenderImage>>,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let preview = match picture {
-        Some(picture) => img(gpui::ImageSource::Render(picture))
-            .size_full()
-            .object_fit(gpui::ObjectFit::Cover)
-            .rounded(px(8.))
-            .into_any_element(),
-        None => div()
-            .size_full()
-            .rounded(px(8.))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(style::color(style::DESK_TOP), 0.),
-                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
-            ))
-            .into_any_element(),
-    };
-    div()
-        .id(id)
-        .w(px(BACKDROP_WIDTH))
-        .flex()
-        .flex_col()
-        .gap(px(7.))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(
-            div()
-                .h(px(BACKDROP_HEIGHT))
-                .p(px(2.))
-                .rounded(px(10.))
-                .border_2()
-                .border_color(if chosen { style::accent() } else { style::veil(0.10) })
-                .child(preview),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_center()
-                .text_color(if chosen { style::text() } else { style::muted() })
-                .child(label),
-        )
-        .into_any_element()
-}
-
-/// A titled group of rows, on a card.
-fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+/// A block of a page: its title, a line under it if needed, what it holds.
+fn section(title: &'static str, note: Option<&'static str>, content: AnyElement) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .child(
-            div()
-                .pl(px(4.))
-                .text_size(px(12.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(style::muted())
-                .child(title),
-        )
+        .gap(px(12.))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .rounded(px(12.))
-                .bg(style::card())
-                .border_1()
-                .border_color(style::card_edge())
-                .children(rows.into_iter().enumerate().map(|(index, row)| {
-                    div().when(index > 0, |row| row.border_t_1().border_color(style::veil(0.06))).child(row)
-                })),
+                .gap(px(2.))
+                .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .children(note.map(|note| div().text_size(px(12.)).text_color(style::faint_text()).child(note))),
         )
+        .child(content)
         .into_any_element()
 }
 
-/// A setting: its name, a short word on it if needed, and its control,
-/// beside or below.
-fn row(label: &'static str, detail: Option<&str>, control: AnyElement, below: bool) -> AnyElement {
-    let text = div()
-        .flex_1()
-        .min_w_0()
+/// A raised card.
+fn panel(content: AnyElement) -> AnyElement {
+    div()
+        .rounded(px(16.))
+        .bg(style::card())
+        .border_1()
+        .border_color(style::card_edge())
+        .shadow_sm()
+        .child(content)
+        .into_any_element()
+}
+
+/// Rows on a card, a thread between them.
+fn list_card(rows: Vec<AnyElement>) -> AnyElement {
+    panel(
+        div()
+            .flex()
+            .flex_col()
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                div().when(index > 0, |row| row.border_t_1().border_color(style::veil(0.06))).child(row)
+            }))
+            .into_any_element(),
+    )
+}
+
+/// A titled list of rows, as the privacy's.
+fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+    section(title, None, list_card(rows))
+}
+
+/// A few words on a card, where there is nothing else to show.
+fn quiet_card(words: &'static str) -> AnyElement {
+    panel(div().px(px(18.)).py(px(16.)).text_size(px(12.5)).text_color(style::faint_text()).child(words).into_any_element())
+}
+
+/// A setting: its name, a short word on it if needed, and its control.
+fn row(label: &'static str, detail: Option<&str>, control: AnyElement) -> AnyElement {
+    div()
+        .px(px(18.))
+        .py(px(12.))
+        .min_h(px(52.))
         .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(div().text_size(px(13.5)).child(label))
-        .children(detail.map(|detail| {
-            div().text_size(px(11.5)).text_color(style::faint_text()).child(SharedString::from(detail.to_string()))
-        }));
-    let base = div().px(px(16.)).py(px(11.)).min_h(px(48.)).flex().gap(px(14.));
-    if below {
-        base.flex_col().child(text).child(control).into_any_element()
-    } else {
-        base.items_center().child(text).child(div().flex_none().child(control)).into_any_element()
-    }
+        .items_center()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(13.5)).child(label))
+                .children(detail.map(|detail| div().text_size(px(11.5)).text_color(style::faint_text()).child(SharedString::from(detail.to_string())))),
+        )
+        .child(div().flex_none().child(control))
+        .into_any_element()
 }
 
 /// A setting that is a list: its rows, or a word when it is empty.
 fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, empty: &'static str) -> AnyElement {
     let is_empty = items.is_empty();
     div()
-        .px(px(16.))
+        .px(px(18.))
         .py(px(12.))
         .flex()
         .flex_col()
@@ -1366,12 +1552,12 @@ fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, e
 /// A site in a list, with what is remembered about it.
 fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
     div()
-        .px(px(10.))
-        .py(px(8.))
+        .px(px(12.))
+        .py(px(9.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .rounded(px(9.))
+        .rounded(px(10.))
         .bg(style::veil(0.04))
         .child(icon("icons/globe.svg", style::faint()))
         .child(
@@ -1382,9 +1568,7 @@ fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
                 .flex_col()
                 .gap(px(2.))
                 .child(div().text_size(px(12.5)).child(SharedString::from(name.to_string())))
-                .children((!tags.is_empty()).then(|| {
-                    div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(tags.join(" · ")))
-                })),
+                .children((!tags.is_empty()).then(|| div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(tags.join(" · "))))),
         )
         .child(control)
         .into_any_element()
@@ -1402,7 +1586,152 @@ fn setting_toggle(
     flip: fn(&mut Settings),
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
-    row(label, detail, toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element(), false)
+    row(label, detail, toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element())
+}
+
+/// A choice shown by its picture: a ring of the accent and a tick when it
+/// is the chosen one.
+fn choice_card(
+    id: impl Into<gpui::ElementId>,
+    preview: AnyElement,
+    label: SharedString,
+    chosen: bool,
+    width: f32,
+    height: f32,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .cursor_pointer()
+        .child(
+            div()
+                .relative()
+                .h(px(height + 6.))
+                .p(px(3.))
+                .rounded(px(14.))
+                .border_2()
+                .border_color(if chosen { style::accent() } else { gpui::transparent_black() })
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(10.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(style::veil(0.10))
+                        .child(preview),
+                )
+                .when(chosen, |picture| picture.child(div().absolute().top(px(8.)).right(px(8.)).child(check_badge()))),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .text_center()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(chosen, |words| words.text_color(style::text()).font_weight(gpui::FontWeight::MEDIUM))
+                .when(!chosen, |words| words.text_color(style::muted()))
+                .child(label),
+        )
+}
+
+/// A small round tick of the accent.
+fn check_badge() -> AnyElement {
+    div()
+        .size(px(18.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(style::accent())
+        .shadow_sm()
+        .child(sized_icon("icons/check.svg", gpui::white(), 11.))
+        .into_any_element()
+}
+
+/// A little window in a theme's colors: the sidebar (with names, or only
+/// icons) and a page beside it.
+fn mini_window((top, bottom): (Hsla, Hsla), light: bool, icons_only: bool) -> AnyElement {
+    let ink = if light { hsla(220. / 360., 0.25, 0.25, 0.35) } else { hsla(0., 0., 1., 0.42) };
+    let page_ink = hsla(220. / 360., 0.15, 0.55, 0.45);
+    div()
+        .size_full()
+        .p(px(5.))
+        .flex()
+        .gap(px(5.))
+        .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
+        .child(
+            div()
+                .w(relative(if icons_only { 0.10 } else { 0.27 }))
+                .h_full()
+                .pt(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .items_center()
+                .children((0..5).map(|index| {
+                    if icons_only {
+                        div().size(px(5.)).rounded_full().bg(ink)
+                    } else {
+                        div().w(relative(if index == 0 { 1. } else { 0.85 })).h(px(3.)).rounded_full().bg(ink)
+                    }
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .rounded(px(5.))
+                .bg(hsla(0., 0., 0.98, 0.96))
+                .p(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().w(relative(0.5)).h(px(4.)).rounded_full().bg(page_ink))
+                .child(div().w(relative(0.8)).h(px(3.)).rounded_full().bg(page_ink.opacity(0.6)))
+                .child(div().w(relative(0.65)).h(px(3.)).rounded_full().bg(page_ink.opacity(0.6))),
+        )
+        .into_any_element()
+}
+
+/// Half a dark little window, half a light one: as the Mac decides.
+fn split_window(dark: (Hsla, Hsla), light: (Hsla, Hsla), width: f32) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(mini_window(dark, false, false))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(px(width / 2.))
+                .overflow_hidden()
+                .child(div().absolute().top_0().right_0().w(px(width)).h_full().child(mini_window(light, true, false))),
+        )
+        .into_any_element()
+}
+
+/// A name's first letter on a tile, where no picture is to be had.
+fn letter(name: &str, size: f32) -> AnyElement {
+    div()
+        .size(px(size))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size * 0.24))
+        .bg(style::accent().opacity(0.85))
+        .text_size(px(size * 0.5))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(gpui::white())
+        .child(SharedString::from(name.chars().next().unwrap_or('?').to_string()))
+        .into_any_element()
 }
 
 /// A few choices side by side, the chosen one raised.
@@ -1412,8 +1741,8 @@ fn segmented(
     choose: impl Fn(&str, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
     div()
-        .h(px(30.))
-        .p(px(2.))
+        .h(px(32.))
+        .p(px(3.))
         .flex()
         .rounded_full()
         .bg(style::veil(0.08))
@@ -1424,13 +1753,13 @@ fn segmented(
             div()
                 .id(SharedString::from(format!("segment-{id}")))
                 .h_full()
-                .px(px(12.))
+                .px(px(13.))
                 .flex()
                 .items_center()
                 .rounded_full()
                 .cursor_pointer()
                 .text_size(px(12.5))
-                .when(on, |segment| segment.bg(style::color(style::POPOVER)).shadow_sm().text_color(style::text()))
+                .when(on, |segment| segment.bg(style::accent()).shadow_sm().text_color(gpui::white()).font_weight(gpui::FontWeight::MEDIUM))
                 .when(!on, |segment| segment.text_color(style::muted()).hover(|segment| segment.text_color(style::text())))
                 .on_click(move |_, _, cx| choose(id, cx))
                 .child(*label)
@@ -1438,17 +1767,12 @@ fn segmented(
 }
 
 /// The value chosen, a click away from a menu of the others.
-fn dropdown(
-    id: &'static str,
-    value: String,
-    choices: Vec<(String, String, bool)>,
-    cx: &mut Context<SettingsView>,
-) -> impl IntoElement {
+fn dropdown(id: &'static str, value: String, choices: Vec<(String, String, bool)>, cx: &mut Context<SettingsView>) -> impl IntoElement {
     div()
         .id(id)
-        .h(px(28.))
-        .pl(px(12.))
-        .pr(px(8.))
+        .h(px(30.))
+        .pl(px(13.))
+        .pr(px(9.))
         .flex()
         .items_center()
         .gap(px(6.))
@@ -1472,52 +1796,24 @@ fn dropdown(
         .child(sized_icon("icons/chevrons-up-down.svg", style::faint_text(), 12.))
 }
 
-/// A field of the window, so wide.
-fn field(input: &Entity<InputState>, width: f32) -> impl IntoElement {
+/// A field of the window: so wide, or what is left.
+fn field(input: &Entity<InputState>, width: Option<f32>) -> impl IntoElement {
     div()
-        .w(px(width))
-        .h(px(30.))
-        .px(px(10.))
+        .when_some(width, |field, width| field.w(px(width)))
+        .when(width.is_none(), |field| field.w_full())
+        .h(px(34.))
+        .px(px(12.))
         .flex()
         .items_center()
-        .rounded(px(8.))
+        .rounded(px(10.))
         .bg(style::veil(0.07))
-        .text_size(px(12.5))
-        .child(Input::new(input).appearance(false).cleanable(false))
-}
-
-/// A field that takes the room left.
-fn field_flex(input: &Entity<InputState>) -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(30.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(8.))
-        .bg(style::veil(0.07))
-        .text_size(px(12.5))
+        .border_1()
+        .border_color(style::veil(0.06))
+        .text_size(px(13.))
         .child(Input::new(input).appearance(false).cleanable(false))
 }
 
 fn toggle_owned(id: SharedString, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div()
-        .id(id)
-        .w(px(32.))
-        .h(px(18.))
-        .flex_none()
-        .p(px(2.))
-        .flex()
-        .items_center()
-        .when(on, |track| track.justify_end().bg(style::accent()))
-        .when(!on, |track| track.justify_start().bg(style::veil(0.18)))
-        .rounded_full()
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(div().size(px(14.)).rounded_full().bg(gpui::white()).shadow_sm())
-}
-
-fn toggle(id: &'static str, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     div()
         .id(id)
         .w(px(40.))
@@ -1534,6 +1830,10 @@ fn toggle(id: &'static str, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut 
         .child(div().size(px(20.)).rounded_full().bg(gpui::white()).shadow_sm())
 }
 
+fn toggle(id: &'static str, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    toggle_owned(SharedString::from(id), on, on_click)
+}
+
 fn button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
@@ -1545,7 +1845,7 @@ fn button(
     div()
         .id(id)
         .flex_none()
-        .h(px(28.))
+        .h(px(30.))
         .px(px(14.))
         .flex()
         .items_center()
@@ -1555,4 +1855,82 @@ fn button(
         .when(enabled, |button| button.text_color(color).cursor_pointer().hover(|button| button.bg(style::veil(0.13))).on_click(on_click))
         .when(!enabled, |button| button.text_color(style::faint_text()))
         .child(label)
+}
+
+/// The button that does the page's main thing, in the accent.
+fn primary_button(id: &'static str, label: &'static str, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(32.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(style::accent())
+        .text_size(px(12.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(gpui::white())
+        .cursor_pointer()
+        .hover(|button| button.opacity(0.9))
+        .on_click(on_click)
+        .child(label)
+}
+
+thread_local! {
+    /// The apps whose icon is being made, or failed.
+    static APP_ICONS_TRIED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// An app's icon as a small PNG in Sail's data, made once from its bundle
+/// with `sips` in the background; none while it is made.
+fn app_icon(app: &str, cx: &mut App) -> Option<PathBuf> {
+    let name: String = std::path::Path::new(app)
+        .file_stem()?
+        .to_string_lossy()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let out = paths::data_subdir("app-icons").join(format!("{name}.png"));
+    if out.exists() {
+        return Some(out);
+    }
+    if !std::path::Path::new(app).exists() || !APP_ICONS_TRIED.with_borrow_mut(|tried| tried.insert(name)) {
+        return None;
+    }
+    let app = PathBuf::from(app);
+    let work = cx.background_executor().spawn({
+        let out = out.clone();
+        async move { make_app_icon(&app, &out) }
+    });
+    cx.spawn(async move |cx| {
+        if work.await {
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+    None
+}
+
+/// The bundle's `.icns` (named in its Info.plist) as a 128-pixel PNG.
+fn make_app_icon(app: &std::path::Path, out: &std::path::Path) -> bool {
+    let plist = app.join("Contents/Info.plist");
+    let named = std::process::Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :CFBundleIconFile"])
+        .arg(&plist)
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|name| !name.is_empty());
+    let Some(named) = named else { return false };
+    let file = if named.ends_with(".icns") { named } else { format!("{named}.icns") };
+    let icns = app.join("Contents/Resources").join(file);
+    std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "png", "--resampleWidth", "128"])
+        .arg(&icns)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .is_ok_and(|output| output.status.success())
+        && out.exists()
 }

@@ -20,7 +20,7 @@ mod start;
 mod start_cards;
 mod start_favorites;
 mod theme_panel;
-pub use theme_panel::ThemeWindow;
+pub use theme_panel::{ThemeWindow, theme_sample};
 mod vault;
 mod tools;
 mod view;

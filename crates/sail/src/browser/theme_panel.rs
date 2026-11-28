@@ -122,6 +122,11 @@ pub struct ThemeWindow {
     browser: Option<WeakEntity<Browser>>,
     parent: Option<AnyWindowHandle>,
     embedded: bool,
+    /// The field's and the bars' sizes: narrow in its own window, wide in
+    /// the settings.
+    field_width: f32,
+    field_height: f32,
+    bar_width: f32,
     focus: FocusHandle,
     dragging: Option<Grip>,
     /// The color last touched, the one − takes away.
@@ -160,6 +165,9 @@ impl ThemeWindow {
             browser: Some(browser),
             parent: Some(parent),
             embedded: false,
+            field_width: INNER,
+            field_height: FIELD_HEIGHT,
+            bar_width: INNER,
             focus,
             dragging: None,
             touched: 0,
@@ -181,6 +189,9 @@ impl ThemeWindow {
             browser: None,
             parent: None,
             embedded: true,
+            field_width: 300.,
+            field_height: 184.,
+            bar_width: 236.,
             focus: cx.focus_handle(),
             dragging: None,
             touched: 0,
@@ -434,6 +445,12 @@ impl Browser {
 
 impl Render for ThemeWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_palette(window, cx)
+    }
+}
+
+impl ThemeWindow {
+    fn render_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let dark = !style::is_light();
         // macOS's glass under the whole window, laid again when the theme
         // turns from dark to light.
@@ -463,8 +480,10 @@ impl Render for ThemeWindow {
                 .when(step == 5, |segment| segment.rounded_r(px(20.)))
                 .bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
         });
-        let cell = (INNER - 24.) / 12.;
-        let dots = (0..(12 * 7))
+        let (field_width, field_height) = (self.field_width, self.field_height);
+        let cell = (field_width - 24.) / 12.;
+        let rows = ((field_height - 24.) / cell).floor().max(1.) as usize;
+        let dots = (0..(12 * rows))
             .map(|_| div().size(px(cell)).flex().items_center().justify_center().child(div().size(px(2.)).rounded_full().bg(hsla(0., 0., 1., 0.25))));
         let points: Vec<AnyElement> = colors
             .iter()
@@ -472,8 +491,8 @@ impl Render for ThemeWindow {
             .rev()
             .map(|(index, [hue, saturation])| {
                 let size = if index == 0 { 26. } else { 20. };
-                let x = (hue.rem_euclid(360.) / 360. * INNER - size / 2.).clamp(-size / 2. + 6., INNER - size / 2. - 6.);
-                let y = ((1. - saturation.clamp(0., 1.)) * FIELD_HEIGHT - size / 2.).clamp(-size / 2. + 6., FIELD_HEIGHT - size / 2. - 6.);
+                let x = (hue.rem_euclid(360.) / 360. * field_width - size / 2.).clamp(-size / 2. + 6., field_width - size / 2. - 6.);
+                let y = ((1. - saturation.clamp(0., 1.)) * field_height - size / 2.).clamp(-size / 2. + 6., field_height - size / 2. - 6.);
                 let touched = self.touched == index && colors.len() > 1;
                 div()
                     .absolute()
@@ -515,8 +534,9 @@ impl Render for ThemeWindow {
         let field = div()
             .id("theme-field")
             .relative()
-            .w(px(INNER))
-            .h(px(FIELD_HEIGHT))
+            .flex_none()
+            .w(px(field_width))
+            .h(px(field_height))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -584,6 +604,7 @@ impl Render for ThemeWindow {
         let light_bar = bar(
             Bar {
                 id: "theme-light",
+                width: self.bar_width,
                 label: "Luminosità",
                 value: format!("{:.0}%", theme.lightness * 100.),
                 at: (theme.lightness - 0.02) / 0.96,
@@ -596,6 +617,7 @@ impl Render for ThemeWindow {
         let depth_bar = bar(
             Bar {
                 id: "theme-depth",
+                width: self.bar_width,
                 label: "Profondità della sfumatura",
                 value: format!("{:.0}%", theme.gradient * 100.),
                 at: theme.gradient,
@@ -700,6 +722,53 @@ impl Render for ThemeWindow {
                     .into_any_element(),
             );
         }
+        if self.embedded {
+            let saved = saved_themes.len();
+            let kept = saved_themes.iter().any(|saved| saved.theme == theme);
+            return div()
+                .id("theme-window")
+                .track_focus(&self.focus)
+                .flex()
+                .gap(px(28.))
+                .items_start()
+                .on_mouse_move(cx.listener(Self::on_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.let_go(event.position, cx)))
+                .text_color(style::text())
+                .child(field)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pt(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(20.))
+                        .child(light_bar)
+                        .child(depth_bar)
+                        .when(saved < MOST_SAVED && !kept, |column| {
+                            column.child(
+                                div().flex().child(
+                                    div()
+                                        .id("keep-theme")
+                                        .h(px(30.))
+                                        .px(px(14.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .rounded_full()
+                                        .bg(style::veil(0.08))
+                                        .cursor_pointer()
+                                        .hover(|button| button.bg(style::veil(0.13)))
+                                        .text_size(px(12.5))
+                                        .on_click(cx.listener(|this, _, _, cx| this.keep_theme(cx)))
+                                        .child(sized_icon("icons/bookmark-plus.svg", style::muted(), 13.))
+                                        .child("Tieni tra i tuoi temi"),
+                                ),
+                            )
+                        }),
+                )
+                .into_any_element();
+        }
         let hovered = self.hovered.clone();
         let label = |text: &'static str| div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(style::faint_text()).child(text);
 
@@ -787,12 +856,20 @@ impl Render for ThemeWindow {
                             ),
                     ),
             )
+            .into_any_element()
     }
+}
+
+/// The colors of a theme's window, top and bottom, as its sample shows
+/// them: for the settings' cards.
+pub fn theme_sample(theme: &str, custom: CustomTheme) -> (Hsla, Hsla) {
+    sample_colors(as_made(theme, custom))
 }
 
 /// A bar of its own colors with a round grip.
 struct Bar {
     id: &'static str,
+    width: f32,
     label: &'static str,
     value: String,
     /// Where the grip is, from 0 to 1.
@@ -803,7 +880,7 @@ struct Bar {
 }
 
 fn bar(bar: Bar, cx: &mut Context<ThemeWindow>) -> AnyElement {
-    let Bar { id, label, value, at, stops, bounds, grip } = bar;
+    let Bar { id, width, label, value, at, stops, bounds, grip } = bar;
     let parts = stops.len().saturating_sub(1).max(1);
     let segments: Vec<AnyElement> = stops
         .windows(2)
@@ -834,7 +911,7 @@ fn bar(bar: Bar, cx: &mut Context<ThemeWindow>) -> AnyElement {
             div()
                 .id(id)
                 .relative()
-                .w(px(INNER))
+                .w(px(width))
                 .h(px(14.))
                 .cursor_pointer()
                 .on_mouse_down(
@@ -851,7 +928,7 @@ fn bar(bar: Bar, cx: &mut Context<ThemeWindow>) -> AnyElement {
                     div()
                         .absolute()
                         .top(px(-4.))
-                        .left(px((at.clamp(0., 1.) * INNER - 11.).clamp(-3., INNER - 19.)))
+                        .left(px((at.clamp(0., 1.) * width - 11.).clamp(-3., width - 19.)))
                         .size(px(22.))
                         .rounded_full()
                         .bg(gpui::white())
