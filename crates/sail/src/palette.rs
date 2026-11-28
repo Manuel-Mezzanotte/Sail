@@ -765,17 +765,20 @@ impl Render for Palette {
             None => "",
         };
         let only = self.only;
+        // Room for the Enter hint's words beside the kinds.
+        let roomy = width >= 700.;
         let filters: Vec<_> = Only::ALL
             .iter()
             .map(|&kind| {
                 let on = only == Some(kind);
                 div()
                     .id(SharedString::from(format!("only-{}", kind.label())))
+                    .flex_none()
                     .h(px(28.))
-                    .px(px(10.))
+                    .px(px(8.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(5.))
                     .rounded_full()
                     .cursor_pointer()
                     .text_size(px(12.))
@@ -861,13 +864,15 @@ impl Render for Palette {
                                         .gap(px(2.))
                                         .border_t_1()
                                         .border_color(style::veil(0.08))
-                                        .children(filters)
-                                        .child(div().flex_1())
+                                        // The kinds take what is left, and never push
+                                        // the Enter hint out of the card.
+                                        .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(2.)).children(filters))
                                         .when(!enter.is_empty(), |foot| {
                                             foot.child(
                                                 div()
+                                                    .flex_none()
                                                     .h(px(28.))
-                                                    .px(px(10.))
+                                                    .px(px(if roomy { 10. } else { 8. }))
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(8.))
@@ -875,7 +880,8 @@ impl Render for Palette {
                                                     .bg(style::veil(0.08))
                                                     .text_size(px(12.))
                                                     .text_color(style::muted())
-                                                    .child(enter)
+                                                    // A narrow bar says only the key.
+                                                    .when(roomy, |hint| hint.child(enter))
                                                     .child(icon("icons/corner-down-left.svg", style::faint_text())),
                                             )
                                         }),
