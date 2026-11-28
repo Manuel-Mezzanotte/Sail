@@ -1,6 +1,6 @@
 //! The web extensions Sail loads: every folder in `extensions/` under the
 //! data folder, at launch, and those installed from the Chrome Web Store
-//! from the settings. WebKit runs them (see `sail_webkit::extensions`).
+//! from the settings. WebKit runs them (see `platform::extensions`).
 
 use std::path::{Path, PathBuf};
 
@@ -8,7 +8,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, BorrowAppContext, Global};
 use sail_core::extensions::{chrome_store_download, chrome_store_id, crx_zip_offset, incompatible};
-use sail_webkit::extensions::Extension;
+use platform::extensions::Extension;
 
 use crate::paths;
 
@@ -30,17 +30,17 @@ pub fn folder() -> PathBuf {
 
 pub fn init(cx: &mut App) {
     cx.set_global(Extensions::default());
-    if !sail_webkit::extensions::supported() {
+    if !platform::extensions::supported() {
         return;
     }
     // The apps' programs the extensions talk to: Chrome's manifests, and
     // Sail's own folder of them.
-    sail_webkit::extensions::set_native_folder(paths::data_dir());
+    platform::extensions::set_native_folder(paths::data_dir());
     // A button that changes (its icon, its count) is drawn again. WebKit
     // tells at any moment, even while Sail is busy: the redraw waits for
     // the next turn, once for a burst of changes.
     let (changes, mut changed) = mpsc::unbounded::<()>();
-    sail_webkit::extensions::on_change(move || {
+    platform::extensions::on_change(move || {
         let _ = changes.unbounded_send(());
     });
     cx.spawn(async move |cx| {
@@ -153,7 +153,7 @@ pub fn set_enabled(id: &str, on: bool, cx: &mut App) {
     if on {
         load(&folder().join(id), cx);
     } else {
-        sail_webkit::extensions::unload(id);
+        platform::extensions::unload(id);
         cx.update_global::<Extensions, _>(|extensions, _| extensions.loaded.retain(|extension| extension.id != id));
         cx.refresh_windows();
     }
@@ -170,7 +170,7 @@ fn load(dir: &Path, cx: &mut App) {
         return;
     }
     let app = cx.to_async();
-    sail_webkit::extensions::load(dir, &id.clone(), move |result| {
+    platform::extensions::load(dir, &id.clone(), move |result| {
         app.update(|cx| {
             cx.update_global::<Extensions, _>(|extensions, _| {
                 extensions.loaded.retain(|extension| extension.id != id);
@@ -274,7 +274,7 @@ fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
 /// Opens an extension's page of settings: in a dialog over the window of
 /// `host`, or in a tab if the extension wants one.
 pub fn open_options(id: &str, host: Option<std::ptr::NonNull<std::ffi::c_void>>) {
-    sail_webkit::extensions::open_options(id, host);
+    platform::extensions::open_options(id, host);
 }
 
 /// The version in an extension folder's manifest.
@@ -326,7 +326,7 @@ fn check_updates(cx: &mut App) {
             if let Some(version) = updated {
                 cx.update(|cx| {
                     eprintln!("sail: extension {id} updated to {version}");
-                    sail_webkit::extensions::unload(&id);
+                    platform::extensions::unload(&id);
                     load(&folder().join(&id), cx);
                 });
             }
@@ -338,14 +338,14 @@ fn check_updates(cx: &mut App) {
 /// Why an installed extension does not work, if Sail knows: one that
 /// cannot work in Sail, or whose app macOS would not let Sail start.
 pub fn warning(id: &str) -> Option<String> {
-    incompatible(id).map(|why| format!("Non funziona in Sail: {why}")).or_else(|| sail_webkit::extensions::warning(id))
+    incompatible(id).map(|why| format!("Non funziona in Sail: {why}")).or_else(|| platform::extensions::warning(id))
 }
 
 /// Takes an extension out of the pages and moves its folder to the Trash.
 pub fn remove(id: &str, cx: &mut App) {
-    sail_webkit::extensions::unload(id);
+    platform::extensions::unload(id);
     // The Trash, not a deletion: the Finder can put it back.
-    sail_webkit::system::move_to_trash(&folder().join(id));
+    platform::system::move_to_trash(&folder().join(id));
     cx.update_global::<Extensions, _>(|extensions, _| {
         extensions.loaded.retain(|extension| extension.id != id);
         extensions.failed.retain(|(failed, _)| failed != id);

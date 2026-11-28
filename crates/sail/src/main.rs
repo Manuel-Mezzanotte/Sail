@@ -93,7 +93,7 @@ fn main() {
         .detach();
         // ⌘⇧Space from any app: Sail's launcher.
         let (pressed, mut presses) = futures::channel::mpsc::unbounded::<()>();
-        if !sail_webkit::hotkey::register_launcher(move || {
+        if !platform::hotkey::register_launcher(move || {
             let _ = pressed.unbounded_send(());
         }) {
             eprintln!("sail: ⌘⇧Spazio è già usato da un'altra app: niente lanciatore");

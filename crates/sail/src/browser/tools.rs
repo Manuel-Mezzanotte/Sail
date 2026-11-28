@@ -137,8 +137,8 @@ impl Browser {
         let name = format!("{}.pdf", file_name(&tab.label()));
         let host = self.host;
         web.create_pdf(move |data| {
-            if let (Some(data), Some(window)) = (data, sail_webkit::dialogs::host_window(host)) {
-                sail_webkit::dialogs::save_data(&window, &name, data);
+            if let (Some(data), Some(window)) = (data, platform::dialogs::host_window(host)) {
+                platform::dialogs::save_data(&window, &name, data);
             }
         });
     }
@@ -154,7 +154,7 @@ impl Browser {
                 f64::from(f32::from(bounds.size.height)),
             ]
         });
-        sail_webkit::system::share(self.host, rect, &tab.url);
+        platform::system::share(self.host, rect, &tab.url);
     }
 
     /// ⌥⌘I: Sail's own developer tools.
@@ -235,7 +235,7 @@ impl Browser {
         if crate::passwords::password(&host, &user).as_deref() == Some(password.as_str()) {
             return;
         }
-        let Some(window) = sail_webkit::dialogs::host_window(self.host) else { return };
+        let Some(window) = platform::dialogs::host_window(self.host) else { return };
         let title = format!("Salvare la password per {host}?");
         let message = if user.is_empty() {
             "Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.".to_string()
@@ -243,7 +243,7 @@ impl Browser {
             format!("Per «{user}». Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.")
         };
         let app = cx.to_async();
-        sail_webkit::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
+        platform::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
             match chosen {
                 Some(0) => {
                     crate::passwords::save(&host, &user, &password);
@@ -304,7 +304,7 @@ impl Browser {
         }
         let handoff = web_page.filter(|_| window.is_window_active());
         if handoff != self.handoff {
-            sail_webkit::system::set_handoff(handoff.as_deref());
+            platform::system::set_handoff(handoff.as_deref());
             self.handoff = handoff;
         }
     }

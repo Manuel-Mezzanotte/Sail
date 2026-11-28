@@ -354,7 +354,7 @@ pub fn focus_sites(cx: &App) -> Vec<String> {
 /// Tells WebKit's side which sites to stop, and until when.
 fn apply_focus(cx: &mut App) {
     match focus(cx) {
-        Some(until) => sail_webkit::set_focus(Some((focus_sites(cx), until))),
-        None => sail_webkit::set_focus(None),
+        Some(until) => platform::set_focus(Some((focus_sites(cx), until))),
+        None => platform::set_focus(None),
     }
 }

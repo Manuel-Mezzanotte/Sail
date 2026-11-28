@@ -403,7 +403,7 @@ impl Browser {
         let web = tab.web.clone();
         let weak = cx.entity().downgrade();
         let (sender, receiver) = futures::channel::oneshot::channel::<()>();
-        sail_webkit::system::clear_site_data(profile.as_deref(), &site, move || {
+        platform::system::clear_site_data(profile.as_deref(), &site, move || {
             let _ = sender.send(());
         });
         cx.spawn(async move |_, cx| {

@@ -1,10 +1,10 @@
 #!/bin/sh
 # Fetches the latest TwitchAdSolutions "vaft" script and its licence into
-# crates/webkit/src/third_party/. Read the diff before committing it.
+# crates/web/src/third_party/. Read the diff before committing it.
 set -eu
 
 cd "$(dirname "$0")/.."
-dir=crates/webkit/src/third_party
+dir=crates/web/src/third_party
 base=https://raw.githubusercontent.com/pixeltris/TwitchAdSolutions/master
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

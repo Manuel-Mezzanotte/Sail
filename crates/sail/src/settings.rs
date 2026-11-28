@@ -251,7 +251,7 @@ fn apply(settings: &Settings) {
     let custom = settings.theme == "custom";
     let light = match settings.theme.as_str() {
         "light" => true,
-        "system" => !sail_webkit::system::prefers_dark(),
+        "system" => !platform::system::prefers_dark(),
         "custom" => settings.custom_theme.lightness >= 0.5,
         _ => false,
     };
@@ -259,9 +259,9 @@ fn apply(settings: &Settings) {
     crate::style::set_sky(settings.theme == "sky");
     crate::style::set_custom(custom.then(|| settings.custom_theme.style()));
     crate::style::set_glass(settings.glass);
-    sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
-    sail_webkit::set_ask_where(settings.ask_download_location);
-    sail_webkit::set_download_folder(settings.download_folder.clone());
+    platform::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
+    platform::set_ask_where(settings.ask_download_location);
+    platform::set_download_folder(settings.download_folder.clone());
 }
 
 fn path() -> std::path::PathBuf {
@@ -283,7 +283,7 @@ pub fn init(cx: &mut App) {
     apply(&settings);
     cx.set_global(settings);
     if needs_profile {
-        update(cx, |settings| settings.profile = Some(sail_webkit::new_profile_id()));
+        update(cx, |settings| settings.profile = Some(platform::new_profile_id()));
     }
 }
 

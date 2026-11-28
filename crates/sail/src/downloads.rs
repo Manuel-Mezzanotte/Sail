@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, AsyncApp, Global};
-use sail_webkit::Download;
+use platform::Download;
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
@@ -290,6 +290,6 @@ pub fn reveal(path: &Path) {
 
 pub fn open_folder() {
     let _ = std::process::Command::new("/usr/bin/open")
-        .arg(sail_webkit::downloads_dir())
+        .arg(platform::downloads_dir())
         .status();
 }

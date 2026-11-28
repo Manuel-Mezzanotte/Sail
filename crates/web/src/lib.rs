@@ -1,52 +1,12 @@
-//! Sail's web pages on macOS: one `WKWebView` per tab, placed inside the
-//! window that GPUI draws, and the events Sail needs back from it.
+//! What Sail's pages and Sail say to each other, the same on every system:
+//! the events a page sends (`WebEvent`), the types they carry, and Sail's
+//! JavaScript (`scripts`).
 //!
-//! WebKit draws and runs the pages; this crate only creates the views,
-//! moves them, and passes along what they report.
+//! Each system's crate (`sail-macos`, `sail-windows`) draws the pages with
+//! its own engine and turns what the engine reports into these events; the
+//! app reads them through `platform::…` and never asks which system it is.
 
-#[cfg(target_os = "macos")]
-pub mod dialogs;
-#[cfg(target_os = "macos")]
-mod downloads;
-#[cfg(target_os = "macos")]
-pub mod extensions;
-#[cfg(target_os = "macos")]
-pub mod hotkey;
-#[cfg(target_os = "macos")]
-mod mac;
-#[cfg(target_os = "macos")]
-pub mod overlays;
-#[cfg(target_os = "macos")]
-pub mod processes;
-#[cfg(target_os = "macos")]
-mod rules;
-mod scripts;
-
-/// An error's words. WebKit hands its own errors (`WKNSError`), which
-/// answer NSError's methods by forwarding: objc2 checks the method in debug
-/// builds and cannot see it, and stops the program. CoreFoundation's bridge
-/// reads them all; every error is read this way.
-pub(crate) fn error_text(error: &objc2_foundation::NSError) -> String {
-    unsafe extern "C" {
-        fn CFErrorCopyDescription(error: *const std::ffi::c_void) -> *mut objc2_foundation::NSString;
-    }
-    // SAFETY: an NSError is a CFError; the call returns a string the
-    // caller owns (the Copy rule).
-    let text = unsafe { CFErrorCopyDescription(std::ptr::from_ref(error).cast()) };
-    unsafe { objc2::rc::Retained::from_raw(text) }.map(|text| text.to_string()).unwrap_or_default()
-}
-#[cfg(target_os = "macos")]
-pub mod system;
-
-#[cfg(target_os = "macos")]
-pub use downloads::{Download, downloads_dir, set_ask_where, set_download_folder};
-#[cfg(target_os = "macos")]
-pub use mac::{
-    NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
-    fetch_bytes, fetch_text, set_focus, set_navigation_options,
-};
-#[cfg(target_os = "macos")]
-pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
+pub mod scripts;
 
 use std::cell::RefCell;
 use std::fmt;
@@ -56,9 +16,14 @@ use sail_core::sites::Permission;
 use sail_core::{MediaState, TabId};
 
 /// Something a page did that Sail shows or acts on. Events arrive on the
-/// main thread, from WebKit's callbacks.
+/// main thread, from the engine's callbacks.
+///
+/// Three kinds of things belong to the system that made them: a download
+/// (`Download`), a page made by the engine for another page (`NewPage`) and
+/// what an extension asks (`Asked`). Each system's crate names its own
+/// (`platform::WebEvent`), so the app matches the same events everywhere.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WebEvent {
+pub enum WebEvent<Download, NewPage, Asked> {
     /// The title, the address, loading or the history changed: read them
     /// again from the view.
     Changed(TabId),
@@ -95,38 +60,34 @@ pub enum WebEvent {
     /// «Inspect Element» in the right-click menu, at this point of the
     /// page (CSS pixels): Sail's tools open on that element.
     Inspect { tab: TabId, x: f64, y: f64 },
-    /// What WebKit tells Sail's tools of one of the page's requests.
+    /// What the engine tells Sail's tools of one of the page's requests.
     Resource(TabId, ResourceEvent),
-    /// WebKit's inspector opened on this tab's page.
+    /// The engine's own inspector opened on this tab's page.
     InspectorOpened(TabId),
     /// A link or a response of this tab became a download.
-    #[cfg(target_os = "macos")]
     DownloadStarted { tab: TabId, download: Download },
     /// The download's file was chosen.
     DownloadNamed { id: u64, path: std::path::PathBuf },
     DownloadFinished(u64),
-    /// It stopped; with what WebKit needs to go on, when it can.
+    /// It stopped; with what the engine needs to go on, when it can.
     DownloadFailed { id: u64, resume: Option<Vec<u8>> },
     /// A paused download started again.
-    #[cfg(target_os = "macos")]
     DownloadResumed(Download),
     /// The page shows one of its sheets (an alert, a file to choose, a name
     /// and password): its tab should be the one in view.
     Attention(TabId),
     /// A page opened another (`window.open`, `target="_blank"`) that stays
-    /// tied to it, so a sign-in window can answer its opener. WebKit already
+    /// tied to it, so a sign-in window can answer its opener. The engine already
     /// made the view and loads `url` in it.
-    #[cfg(target_os = "macos")]
     NewPage { opener: TabId, page: NewPage, url: String },
     /// A page asks to use the camera, the microphone or the location.
     Permission(PermissionRequest),
     /// A page that another opened closed itself (`window.close()`).
     CloseRequested(TabId),
-    /// The page's process ended: WebKit shows nothing until it reloads.
+    /// The page's process ended: the engine shows nothing until it reloads.
     Crashed(TabId),
     /// An extension asks something of the window or of one of its tabs.
-    #[cfg(target_os = "macos")]
-    Extension(extensions::Asked),
+    Extension(Asked),
 }
 
 /// A page waiting to know whether it may use something. Dropping it
@@ -191,13 +152,10 @@ impl PartialEq for PermissionRequest {
     }
 }
 
-/// Where a view sends its events.
-pub type Sink = std::rc::Rc<dyn Fn(WebEvent)>;
-
 /// Parses what the page script posts: `icon <url>`, `hover [<url>]` or
 /// `focus`. `media` messages come from every frame and are added up by the
 /// view's delegate first (see [`parse_media`]).
-pub fn parse_message(tab: TabId, body: &str) -> Option<WebEvent> {
+pub fn parse_message<D, N, A>(tab: TabId, body: &str) -> Option<WebEvent<D, N, A>> {
     let (kind, rest) = body.split_once(' ').unwrap_or((body, ""));
     match kind {
         "focus" => Some(WebEvent::PageFocused(tab)),
@@ -220,7 +178,7 @@ impl fmt::Debug for Secret {
 
 /// The page's `login <user>\t<password>` and `login-field x y w h`, for
 /// `host`.
-pub fn parse_login(tab: TabId, host: &str, body: &str) -> Option<WebEvent> {
+pub fn parse_login<D, N, A>(tab: TabId, host: &str, body: &str) -> Option<WebEvent<D, N, A>> {
     if host.is_empty() {
         return None;
     }
@@ -262,26 +220,11 @@ pub fn parse_media(body: &str) -> Option<(String, MediaState)> {
     ))
 }
 
-/// Safari's version from its `Info.plist`, written as XML.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn safari_version(plist: &str) -> Option<String> {
-    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
-    let start = after.find("<string>")? + "<string>".len();
-    let end = after[start..].find("</string>")?;
-    let version = after[start..start + end].trim();
-    (!version.is_empty()).then(|| version.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn reads_safaris_version() {
-        let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>Safari</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>27.2</string>\n</dict>";
-        assert_eq!(safari_version(plist).as_deref(), Some("27.2"));
-        assert_eq!(safari_version("binary"), None);
-    }
+    type Event = WebEvent<(), (), ()>;
 
     #[test]
     fn a_permission_is_answered_once_and_refused_if_forgotten() {
@@ -307,16 +250,16 @@ mod tests {
 
     #[test]
     fn logins_carry_the_site_webkit_gives() {
-        match parse_login(3, "accounts.example.com", "login anna@example.com\tsegreta") {
+        match parse_login::<(), (), ()>(3, "accounts.example.com", "login anna@example.com\tsegreta") {
             Some(WebEvent::LoginSent { tab, host, user, password }) => {
                 assert_eq!((tab, host.as_str(), user.as_str(), password.0.as_str()), (3, "accounts.example.com", "anna@example.com", "segreta"));
                 assert_eq!(format!("{:?}", Secret("x".into())), "«nascosta»");
             }
             other => panic!("{other:?}"),
         }
-        assert!(parse_login(3, "a.it", "login anna\t").is_none());
-        assert!(parse_login(3, "", "login a\tb").is_none());
-        assert!(matches!(parse_login(1, "a.it", "login-field 10 20 200 30"), Some(WebEvent::LoginField { rect: [10., 20., 200., 30.], .. })));
+        assert!(parse_login::<(), (), ()>(3, "a.it", "login anna\t").is_none());
+        assert!(parse_login::<(), (), ()>(3, "", "login a\tb").is_none());
+        assert!(matches!(parse_login::<(), (), ()>(1, "a.it", "login-field 10 20 200 30"), Some(WebEvent::LoginField { rect: [10., 20., 200., 30.], .. })));
     }
 
     #[test]
@@ -339,19 +282,19 @@ mod tests {
             Some(true)
         );
         assert_eq!(parse_media("media"), None);
-        assert_eq!(parse_message(3, "media f1 1 0 1 1"), None);
+        assert_eq!(parse_message::<(), (), ()>(3, "media f1 1 0 1 1"), None);
         assert_eq!(
             parse_message(3, "icon https://a.it/i.png"),
-            Some(WebEvent::Icon(3, "https://a.it/i.png".into()))
+            Some(Event::Icon(3, "https://a.it/i.png".into()))
         );
-        assert_eq!(parse_message(3, "icon"), None);
+        assert_eq!(parse_message::<(), (), ()>(3, "icon"), None);
         assert_eq!(
             parse_message(3, "hover https://a.it/x"),
-            Some(WebEvent::Hover(3, Some("https://a.it/x".into())))
+            Some(Event::Hover(3, Some("https://a.it/x".into())))
         );
-        assert_eq!(parse_message(3, "hover"), Some(WebEvent::Hover(3, None)));
-        assert_eq!(parse_message(3, "focus"), Some(WebEvent::PageFocused(3)));
-        assert_eq!(parse_message(3, "other"), None);
+        assert_eq!(parse_message(3, "hover"), Some(Event::Hover(3, None)));
+        assert_eq!(parse_message(3, "focus"), Some(Event::PageFocused(3)));
+        assert_eq!(parse_message::<(), (), ()>(3, "other"), None);
     }
 }
 
@@ -387,7 +330,7 @@ pub struct Certificate {
     pub valid_until: Option<f64>,
 }
 
-/// A step of a request of the page, from WebKit's network side: every
+/// A step of a request of the page, from the engine's network side: every
 /// request, of every site, with its real headers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ResourceEvent {
@@ -395,7 +338,7 @@ pub enum ResourceEvent {
         id: u64,
         url: String,
         method: String,
-        /// WebKit's kind: 0 manifest, 1 beacon, 2 CSP report, 3 document,
+        /// The request's kind, in WebKit's numbers: 0 manifest, 1 beacon, 2 CSP report, 3 document,
         /// 4 image, 5 fetch, 6 font, 7 media, 8 object, 9 ping, 10 script,
         /// 11 style sheet, 12 XMLHttpRequest, 13 XSLT, -1 other.
         kind: isize,

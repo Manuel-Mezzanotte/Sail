@@ -10,7 +10,7 @@ use gpui::{
     AnimationExt, AnyWindowHandle, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, hsla, px,
 };
-use sail_webkit::{WebEvent, WebView};
+use platform::{WebEvent, WebView};
 
 use crate::browser::Browser;
 use crate::widgets::{icon, pretty_url};

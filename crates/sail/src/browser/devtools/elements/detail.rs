@@ -526,7 +526,7 @@ impl Browser {
         for href in hrefs {
             let sender = sender.clone();
             let address = href.clone();
-            sail_webkit::fetch_text(&address, move |outcome| {
+            platform::fetch_text(&address, move |outcome| {
                 let _ = sender.unbounded_send((href, outcome));
             });
         }

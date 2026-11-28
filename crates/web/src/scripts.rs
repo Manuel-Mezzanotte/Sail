@@ -1,15 +1,31 @@
-//! The JavaScript Sail runs in pages. Everything runs in Sail's own content
-//! world: the page shares the DOM but cannot see these functions or post
-//! to Sail's message handler.
+//! The JavaScript Sail runs in pages, the same on every system. Everything
+//! runs in Sail's own world of the page (a content world on the Mac): the
+//! page shares the DOM but cannot see these functions or post to Sail.
+//!
+//! The scripts reach Sail with `__sailPost(message)`, and the developer
+//! tools with `__sailDevtoolsPost(message)`: each system's crate puts its
+//! own call in their place with [`bind`] and [`bind_devtools`].
 
-/// The content world's name, and the message handler's.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const WORLD: &str = "Sail";
+/// The name of Sail's world of the page, and of its message handler.
+pub const WORLD: &str = "Sail";
+pub const HANDLER: &str = "sail";
 
 /// Sail's developer tools in the page's world (see `devtools.js`).
-pub(crate) const DEVTOOLS: &str = include_str!("devtools.js");
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const HANDLER: &str = "sail";
+pub const DEVTOOLS: &str = include_str!("devtools.js");
+
+/// A script with the system's way of posting to Sail in place of
+/// `__sailPost`: a function, or a method written in full
+/// (`window.webkit.messageHandlers.sail.postMessage` on the Mac).
+pub fn bind(script: &str, post: &str) -> String {
+    script.replace("__sailPost", post)
+}
+
+/// The developer tools' script with the system's way of posting their
+/// batches in place of `__sailDevtoolsPost`. Their handler exists only
+/// while the tools are open, so the call must do nothing without it.
+pub fn bind_devtools(post: &str) -> String {
+    DEVTOOLS.replace("__sailDevtoolsPost", post)
+}
 
 /// Injected at the start of every main-frame document. Reports whether a
 /// video is being watched and whether one is in picture-in-picture, only
@@ -18,8 +34,7 @@ pub(crate) const HANDLER: &str = "sail";
 ///
 /// Watching means playing, with sound, wide rather than tall and not
 /// looping: muted feeds, reels and animated backgrounds are not watched.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const PAGE: &str = r#"
+pub const PAGE: &str = r#"
 (() => {
     if (window.__sail) return;
     window.__sail = true;
@@ -28,7 +43,7 @@ pub(crate) const PAGE: &str = r#"
     const frame = Math.random().toString(36).slice(2, 10);
     const top = window === window.top;
     const post = message => {
-        try { window.webkit.messageHandlers.sail.postMessage(message); } catch (_) {}
+        try { __sailPost(message); } catch (_) {}
     };
     const playing = v => !v.paused && !v.ended && v.readyState >= 2;
     const watched = v => playing(v) && !v.muted && v.volume > 0 && !v.loop
@@ -104,8 +119,7 @@ pub(crate) const PAGE: &str = r#"
 /// - an ad that plays anyway is muted, run to its end and skipped, and the
 ///   sound comes back after it;
 /// - the ad slots in the pages are hidden.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const YOUTUBE_ADS: &str = r#"
+pub const YOUTUBE_ADS: &str = r#"
 (() => {
     if (!/(^|\.)youtube\.com$/.test(location.hostname) || window.__sailYoutube) return;
     window.__sailYoutube = true;
@@ -166,8 +180,7 @@ pub(crate) const YOUTUBE_ADS: &str = r#"
 /// script of TwitchAdSolutions (MIT, see `third_party/README.md`) plays an
 /// ad-free backup stream while an ad runs. It runs in the page's world, at
 /// the start of every twitch.tv document and frame, embedded players too.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const TWITCH_ADS: &str = concat!(
+pub const TWITCH_ADS: &str = concat!(
     "if (/(^|\\.)twitch\\.tv$/.test(location.hostname)) {\n",
     include_str!("third_party/twitch-vaft.js"),
     "\n}\n"
@@ -176,8 +189,7 @@ pub(crate) const TWITCH_ADS: &str = concat!(
 /// The article of the page, through Mozilla's Readability (Apache 2.0,
 /// see `third_party/README.md`): JSON with its title, author and HTML, or
 /// `null` when the page has none.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn reader() -> String {
+pub fn reader() -> String {
     format!(
         "(() => {{ {} \n const article = new Readability(document.cloneNode(true)).parse(); \
          return article ? JSON.stringify({{ title: article.title || document.title, byline: article.byline || '', content: article.content }}) : null; }})()",
@@ -186,8 +198,7 @@ pub(crate) fn reader() -> String {
 }
 
 /// A site's Boost: its own style, and its own script, once per page.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn boost(css: &str, script: &str) -> String {
+pub fn boost(css: &str, script: &str) -> String {
     format!(
         "(() => {{ if (window.__sailBoost) return true; window.__sailBoost = true; \
          const style = document.createElement('style'); style.id = 'sail-boost'; style.textContent = {}; \
@@ -203,12 +214,11 @@ pub(crate) fn boost(css: &str, script: &str) -> String {
 /// to keep it; when a login field takes the keyboard, `login-field <x> <y>
 /// <width> <height>` (in the page's points) lets Sail offer what it kept.
 /// `__sailFill(user, password)` fills the form.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const LOGINS: &str = r#"
+pub const LOGINS: &str = r#"
 (() => {
     if (window.__sailLogins || window.top !== window) return;
     window.__sailLogins = true;
-    const post = text => window.webkit.messageHandlers.sail.postMessage(text);
+    const post = text => __sailPost(text);
     const passwordOf = form => form && form.querySelector('input[type=password]');
     const userOf = form => {
         if (!form) return null;
@@ -258,8 +268,7 @@ pub(crate) const LOGINS: &str = r#"
 "#;
 
 /// Fills the login form with what Sail kept.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn fill_login(user: &str, password: &str) -> String {
+pub fn fill_login(user: &str, password: &str) -> String {
     format!("window.__sailFill && window.__sailFill({}, {}); true", js_string(user), js_string(password))
 }
 
@@ -267,8 +276,7 @@ pub(crate) fn fill_login(user: &str, password: &str) -> String {
 /// Sail; it posts `install <id>` to Sail. The store is a single page that
 /// changes address by itself, so the button follows the address. An
 /// extension known not to work in Sail gets «Non funziona in Sail» and why.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn store_button() -> String {
+pub fn store_button() -> String {
     let known: serde_json::Map<String, serde_json::Value> = sail_core::extensions::INCOMPATIBLE
         .iter()
         .map(|(id, why)| (id.to_string(), serde_json::Value::String(why.to_string())))
@@ -374,7 +382,7 @@ const STORE_BUTTON: &str = r#"
                 button.__sailBusy = true;
                 pending.set(button, idOf());
                 leaf(button).textContent = 'Aggiunta in corso…';
-                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
+                __sailPost('install ' + idOf());
             }, true);
         }
         // The store as Safari sees it: «Passa a Chrome», and no button.
@@ -387,7 +395,7 @@ const STORE_BUTTON: &str = r#"
                 if (incompatible[idOf()]) return;
                 pending.set(fallback, idOf());
                 fallback.textContent = 'Aggiunta in corso…';
-                window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
+                __sailPost('install ' + idOf());
             });
             document.body.appendChild(fallback);
         } else if (found && fallback) {
@@ -416,8 +424,7 @@ const STORE_BUTTON: &str = r#"
 
 /// Moves the watched video to picture-in-picture, or brings every video
 /// back to its page. Returns whether a video moved.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn picture_in_picture(on: bool) -> String {
+pub fn picture_in_picture(on: bool) -> String {
     format!(
         r#"
 (() => {{
@@ -448,8 +455,7 @@ pub(crate) fn picture_in_picture(on: bool) -> String {
 }
 
 /// Plays or pauses the docked video, or the page's main one.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const TOGGLE_PLAYBACK: &str = r#"
+pub const TOGGLE_PLAYBACK: &str = r#"
 (() => {
     const docked = window.__sailDock && window.__sailDock.video;
     const area = v => { const r = v.getBoundingClientRect(); return r.width * r.height; };
@@ -463,8 +469,7 @@ pub(crate) const TOGGLE_PLAYBACK: &str = r#"
 /// Makes the playing video fill the page (`on`), or undoes it. Ancestors'
 /// transforms and filters are lifted too, since they would trap a fixed
 /// element; every style touched is restored as it was.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn isolate_video(on: bool) -> String {
+pub fn isolate_video(on: bool) -> String {
     format!(
         r#"
 (() => {{
@@ -511,8 +516,7 @@ pub(crate) fn isolate_video(on: bool) -> String {
 
 /// How many times `text` appears in the page's visible text, ignoring case,
 /// for the find bar's count.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn count_matches(text: &str) -> String {
+pub fn count_matches(text: &str) -> String {
     format!(
         r#"
 (() => {{
@@ -531,8 +535,7 @@ pub(crate) fn count_matches(text: &str) -> String {
 }
 
 /// Clears the selection a search leaves on the page.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const CLEAR_SELECTION: &str = "window.getSelection().removeAllRanges(); true";
+pub const CLEAR_SELECTION: &str = "window.getSelection().removeAllRanges(); true";
 
 /// `text` as a JavaScript string literal.
 fn js_string(text: &str) -> String {
@@ -581,5 +584,19 @@ mod tests {
         assert!(TWITCH_ADS.starts_with("if (/(^|\\.)twitch\\.tv$/.test(location.hostname)) {\n"));
         assert!(TWITCH_ADS.contains("TwitchAdSolutions (vaft)"));
         assert!(TWITCH_ADS.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn every_script_posts_the_systems_way() {
+        let post = "window.system.post";
+        for script in [PAGE.to_string(), LOGINS.to_string(), store_button()] {
+            assert!(script.contains("__sailPost("), "a script that posts says __sailPost");
+            let bound = bind(&script, post);
+            assert!(!bound.contains("__sailPost"));
+            assert!(bound.contains("window.system.post("));
+        }
+        let tools = bind_devtools("window.tools?.post");
+        assert!(!tools.contains("__sailDevtoolsPost"));
+        assert!(tools.contains("window.tools?.post(\"devtools:\""));
     }
 }

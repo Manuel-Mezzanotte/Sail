@@ -49,8 +49,8 @@ use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::sites::{Permission, site_of, step_zoom};
 use sail_core::sleep::{AwakeTab, Where, tabs_to_sleep};
 use sail_core::{AutoPip, MediaState, TabId, new_tab_id};
-use sail_webkit::overlays::StatusBubble;
-use sail_webkit::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
+use platform::overlays::StatusBubble;
+use platform::{NewPage, PermissionRequest, WebEvent, WebView, dialogs, focus_host};
 use serde::Deserialize;
 
 use crate::adblock::Adblock;
@@ -722,7 +722,7 @@ pub struct Browser {
     /// A sleeping tab coming back: its last picture shows in the panel
     /// until WebKit has drawn the page again.
     pub waking: Option<TabId>,
-    preview: Option<sail_webkit::overlays::TabPreview>,
+    preview: Option<platform::overlays::TabPreview>,
     previewed: Option<TabId>,
     preview_task: Option<Task<()>>,
     /// The hidden sidebar is out for a moment, at the window's edge.
@@ -777,7 +777,7 @@ impl Browser {
             panic!("Sail runs on macOS");
         };
         let host = appkit.ns_view;
-        sail_webkit::opt_out_of_restoration(host);
+        platform::opt_out_of_restoration(host);
 
         let (events, mut incoming) = mpsc::unbounded::<WebEvent>();
         cx.spawn_in(window, async move |this, cx| {
@@ -829,7 +829,7 @@ impl Browser {
         window.on_window_should_close(cx, move |_, cx| {
             if let Some(browser) = weak.upgrade() {
                 browser.update(cx, |browser, cx| browser.close_overlays(cx));
-                sail_webkit::extensions::window_closed(browser.read(cx).window.window_id().as_u64());
+                platform::extensions::window_closed(browser.read(cx).window.window_id().as_u64());
             }
             library::window_closing(&weak, cx);
             true
@@ -897,7 +897,7 @@ impl Browser {
             extensions_print: Cell::new(0),
             private: NEXT_PRIVATE
                 .with(|next| next.replace(false))
-                .then(|| format!("private:{}", sail_webkit::new_profile_id())),
+                .then(|| format!("private:{}", platform::new_profile_id())),
             split: None,
             peek: None,
             adblock_on: (cx.global::<Settings>().adblock, cx.global::<Settings>().block_annoyances),
@@ -1426,7 +1426,7 @@ impl Browser {
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
         tab.freed = 0;
-        let sink: sail_webkit::Sink = Rc::new(move |event| {
+        let sink: platform::Sink = Rc::new(move |event| {
             let _ = events.unbounded_send(event);
         });
         let web = Rc::new(
@@ -1511,7 +1511,7 @@ impl Browser {
             })
         });
         let freed = match pid {
-            Some(pid) if !shared => sail_webkit::processes::footprint(pid).unwrap_or_default(),
+            Some(pid) if !shared => platform::processes::footprint(pid).unwrap_or_default(),
             _ => 0,
         };
         let Some(tab) = self.tab_mut(id) else { return };
@@ -1552,7 +1552,7 @@ impl Browser {
         let now = Instant::now();
         let mut rule = cx.global::<Settings>().sleep_rule();
         // Memory running short shortens the wait, whatever was chosen.
-        rule.after = sail_core::sleep_wait(rule.after, sail_webkit::system::memory_pressure());
+        rule.after = sail_core::sleep_wait(rule.after, platform::system::memory_pressure());
         let space = self.current_space().id;
         let awake: Vec<AwakeTab> = self
             .tabs
@@ -2241,7 +2241,7 @@ impl Browser {
                     cx.spawn(async move |_, cx| {
                         for wait in [300, 900] {
                             cx.background_executor().timer(Duration::from_millis(wait)).await;
-                            cx.update(|_| sail_webkit::system::enlarge_pip_windows());
+                            cx.update(|_| platform::system::enlarge_pip_windows());
                         }
                     })
                     .detach();
@@ -2851,7 +2851,7 @@ impl Browser {
         let site = action.0.clone();
         let profile = cx.global::<Settings>().profile.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
-        sail_webkit::system::clear_site_data(profile.as_deref(), &site, move || {
+        platform::system::clear_site_data(profile.as_deref(), &site, move || {
             if let Some(web) = web {
                 web.reload();
             }
@@ -2862,10 +2862,10 @@ impl Browser {
     /// once, and when the mouse has rested a moment, after a page's late
     /// change of cursor has arrived.
     pub fn refresh_cursor(&mut self, cx: &mut Context<Self>) {
-        sail_webkit::refresh_cursor(self.host);
+        platform::refresh_cursor(self.host);
         self.cursor_refresh = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(150)).await;
-            let _ = this.update(cx, |this, _| sail_webkit::refresh_cursor(this.host));
+            let _ = this.update(cx, |this, _| platform::refresh_cursor(this.host));
         }));
     }
 
@@ -3291,7 +3291,7 @@ impl Browser {
             .filter(|tab| {
                 is_extension_page(&tab.url)
                     && tab.web.as_ref().is_some_and(|web| !web.is_extension_page())
-                    && sail_webkit::extensions::serves(&tab.url)
+                    && platform::extensions::serves(&tab.url)
             })
             .map(|tab| tab.id)
             .collect();
@@ -3311,11 +3311,11 @@ impl Browser {
     /// Tells the extensions what this window holds: each time it is drawn,
     /// and when it comes to the front or leaves it.
     pub fn sync_extensions(&self, window: &Window) {
-        if !sail_webkit::extensions::supported() {
+        if !platform::extensions::supported() {
             return;
         }
-        fn info(tab: &Tab, pinned: bool) -> sail_webkit::extensions::TabInfo<'_> {
-            sail_webkit::extensions::TabInfo {
+        fn info(tab: &Tab, pinned: bool) -> platform::extensions::TabInfo<'_> {
+            platform::extensions::TabInfo {
                 id: tab.id,
                 url: &tab.url,
                 title: &tab.title,
@@ -3341,7 +3341,7 @@ impl Browser {
             return;
         }
         let events = self.events.clone();
-        sail_webkit::extensions::sync_window(sail_webkit::extensions::WindowInfo {
+        platform::extensions::sync_window(platform::extensions::WindowInfo {
             id: self.window.window_id().as_u64(),
             host: self.host,
             focused: window.is_window_active(),
@@ -3367,17 +3367,17 @@ impl Browser {
                 ]
             })
             .unwrap_or([0., 0., 28., 28.]);
-        sail_webkit::extensions::perform_action(extension, self.active, self.host, rect, beside);
+        platform::extensions::perform_action(extension, self.active, self.host, rect, beside);
     }
 
     /// What an extension asks of this window or of one of its tabs.
     fn on_extension_request(
         &mut self,
-        request: sail_webkit::extensions::Request,
+        request: platform::extensions::Request,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use sail_webkit::extensions::Request;
+        use platform::extensions::Request;
         match request {
             Request::Activate(id) => {
                 if self.tab(id).is_some() {
@@ -3528,7 +3528,7 @@ impl Browser {
     }
 
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
-        sail_webkit::extensions::window_closed(self.window.window_id().as_u64());
+        platform::extensions::window_closed(self.window.window_id().as_u64());
         library::window_closing(&cx.entity().downgrade(), cx);
         window.remove_window();
     }
@@ -3581,7 +3581,7 @@ fn menu_icon(path: &'static str) -> gpui_component::Icon {
 }
 
 /// The blocking rules every page gets, with the annoyances' when chosen.
-fn adblock_lists(cx: &App) -> Vec<sail_webkit::RuleList> {
+fn adblock_lists(cx: &App) -> Vec<platform::RuleList> {
     cx.global::<Adblock>().lists_for(cx.global::<Settings>().block_annoyances)
 }
 

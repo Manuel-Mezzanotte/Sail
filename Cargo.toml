@@ -61,7 +61,7 @@ objc2-web-kit = { version = "0.3.2", features = [
 ] }
 
 sail-core = { path = "crates/core" }
-sail-webkit = { path = "crates/webkit" }
+sail-web = { path = "crates/web" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

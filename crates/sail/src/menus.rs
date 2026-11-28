@@ -27,7 +27,7 @@ pub fn init(cx: &mut App) {
         set_menus(cx);
     });
     cx.on_action(|_: &OpenSettings, cx| crate::settings_window::open(cx));
-    cx.on_action(|_: &About, _| sail_webkit::system::show_about_panel());
+    cx.on_action(|_: &About, _| platform::system::show_about_panel());
     cx.on_action(|_: &ShowMemoryLog, _| crate::memory_log::show());
     cx.on_action(|_: &LogMemoryNow, cx| crate::memory_log::sample_now(cx));
     cx.on_action(|_: &Minimize, cx| {

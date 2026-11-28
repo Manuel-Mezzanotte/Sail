@@ -275,7 +275,7 @@ pub fn window_closing(browser: &WeakEntity<Browser>, cx: &mut App) {
     // A private window leaves nothing: no reopening, no store.
     let private = browser.upgrade().and_then(|browser| browser.read(cx).private.clone());
     if let Some(private) = &private {
-        sail_webkit::forget_private_store(private);
+        platform::forget_private_store(private);
     }
     let saved = browser
         .upgrade()

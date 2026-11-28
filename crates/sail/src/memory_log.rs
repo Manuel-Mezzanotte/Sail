@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::App;
-use sail_webkit::processes::{self, Breakdown, ProcessMemory};
+use platform::processes::{self, Breakdown, ProcessMemory};
 use serde::Serialize;
 
 use crate::library;
@@ -70,7 +70,7 @@ struct Sample {
     sail_iosurface_mb: u32,
     sail_iosurface_reclaimable_mb: u32,
     sail_malloc_mb: u32,
-    sail_webkit_malloc_mb: u32,
+    platform_malloc_mb: u32,
     windows: usize,
     tabs_awake: usize,
     tabs_asleep: usize,
@@ -92,7 +92,7 @@ pub fn init(cx: &mut App) {
             let gathered = cx.update(|cx| cx.global::<Settings>().memory_log.then(|| gather(cx)));
             if let Some((tabs, windows)) = gathered {
                 let uptime = started.elapsed();
-                let pressure = format!("{:?}", sail_webkit::system::memory_pressure()).to_lowercase();
+                let pressure = format!("{:?}", platform::system::memory_pressure()).to_lowercase();
                 cx.background_executor()
                     .spawn(async move { write_sample(tabs, windows, uptime, pressure) })
                     .await;
@@ -106,7 +106,7 @@ pub fn init(cx: &mut App) {
 /// Writes a sample now, whatever the interval and the setting.
 pub fn sample_now(cx: &mut App) {
     let (tabs, windows) = gather(cx);
-    let pressure = format!("{:?}", sail_webkit::system::memory_pressure()).to_lowercase();
+    let pressure = format!("{:?}", platform::system::memory_pressure()).to_lowercase();
     let uptime = launched().elapsed();
     cx.background_executor()
         .spawn(async move { write_sample(tabs, windows, uptime, pressure) })
@@ -190,7 +190,7 @@ fn sample(
         sail_iosurface_mb: mb(breakdown.iosurface),
         sail_iosurface_reclaimable_mb: mb(breakdown.iosurface_reclaimable),
         sail_malloc_mb: mb(breakdown.malloc),
-        sail_webkit_malloc_mb: mb(breakdown.webkit_malloc),
+        platform_malloc_mb: mb(breakdown.webkit_malloc),
         windows,
         tabs_awake,
         tabs_asleep: tabs.len() - tabs_awake,
@@ -215,7 +215,7 @@ fn sample(
 
 const CSV_HEADER: &str = "ora,minuti_acceso,totale_mb,sail_mb,pagine_mb,gpu_mb,rete_mb,\
 sail_grafica_mb,sail_iosurface_mb,sail_iosurface_recuperabile_mb,sail_malloc_mb,\
-sail_webkit_malloc_mb,finestre,schede_sveglie,schede_addormentate,pressione,pagina_piu_pesante";
+platform_malloc_mb,finestre,schede_sveglie,schede_addormentate,pressione,pagina_piu_pesante";
 
 fn csv_line(sample: &Sample) -> String {
     let heaviest = sample
@@ -238,7 +238,7 @@ fn csv_line(sample: &Sample) -> String {
         sample.sail_iosurface_mb,
         sample.sail_iosurface_reclaimable_mb,
         sample.sail_malloc_mb,
-        sample.sail_webkit_malloc_mb,
+        sample.platform_malloc_mb,
         sample.windows,
         sample.tabs_awake,
         sample.tabs_asleep,

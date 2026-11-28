@@ -5387,7 +5387,7 @@ dependencies = [
  "image",
  "raw-window-handle",
  "sail-core",
- "sail-webkit",
+ "sail-macos",
  "security-framework",
  "serde",
  "serde_json",
@@ -5406,7 +5406,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sail-webkit"
+name = "sail-macos"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
@@ -5416,8 +5416,17 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "sail-core",
+ "sail-web",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "sail-web"
+version = "0.1.0"
+dependencies = [
+ "sail-core",
+ "serde_json",
 ]
 
 [[package]]

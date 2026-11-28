@@ -226,7 +226,7 @@ impl Browser {
     fn delete_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(note) = self.day.note.take() {
             // To the Trash, never gone for good.
-            sail_webkit::system::move_to_trash(&note.path);
+            platform::system::move_to_trash(&note.path);
         }
         self.notes = notes::list();
         window.focus(&self.focus, cx);

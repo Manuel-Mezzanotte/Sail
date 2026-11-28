@@ -88,8 +88,8 @@ impl Browser {
             return false;
         }
         let pid = self.tab(tools.tab).and_then(|tab| tab.web.as_ref()).and_then(|web| web.process_id());
-        let memory = pid.and_then(sail_webkit::processes::footprint).unwrap_or(0);
-        let time = pid.and_then(sail_webkit::processes::cpu_time);
+        let memory = pid.and_then(platform::processes::footprint).unwrap_or(0);
+        let time = pid.and_then(platform::processes::cpu_time);
         let now = Instant::now();
         let cpu = match (time, tools.perf.last_cpu) {
             (Some(time), Some((before, at))) if time >= before => (time - before) as f64 / now.duration_since(at).as_nanos().max(1) as f64 * 100.,
@@ -134,7 +134,7 @@ impl Browser {
             .and_then(|tools| self.tab(tools.tab))
             .and_then(|tab| tab.web.as_ref())
             .and_then(|web| web.process_id())
-            .and_then(sail_webkit::processes::footprint);
+            .and_then(platform::processes::footprint);
         if let Some(tools) = &mut self.devtools {
             tools.perf.memory = memory;
         }

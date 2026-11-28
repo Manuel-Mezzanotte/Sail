@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::Input;
 use sail_core::TabId;
-use sail_webkit::extensions::Action;
+use platform::extensions::Action;
 
 use super::{
     Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward,
@@ -332,7 +332,7 @@ impl Browser {
     /// the sidebar (wrapping onto more rows), in a row in the slim bar.
     fn render_extensions(&self, in_sidebar: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hidden = &cx.global::<Settings>().hidden_extension_buttons;
-        let actions: Vec<Action> = sail_webkit::extensions::actions(self.active)
+        let actions: Vec<Action> = platform::extensions::actions(self.active)
             .into_iter()
             .filter(|action| !hidden.contains(&action.extension))
             .collect();

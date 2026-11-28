@@ -15,7 +15,7 @@ use crate::widgets::sized_icon;
 
 #[derive(Default)]
 pub struct SecurityData {
-    native: Option<sail_webkit::Security>,
+    native: Option<platform::Security>,
     page: Option<Value>,
 }
 

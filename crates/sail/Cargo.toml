@@ -1,6 +1,6 @@
 [package]
 name = "sail"
-description = "A light, personal web browser for macOS"
+description = "A light, personal web browser for macOS and Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 sail-core.workspace = true
-sail-webkit.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -25,6 +24,11 @@ base64 = "0.22"
 url = "2.5"
 security-framework = "3.7"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# Everything that touches the system is in one crate per system, under one
+# name: the app writes `platform::…` and never asks which one it runs on.
+[target.'cfg(target_os = "macos")'.dependencies]
+platform = { package = "sail-macos", path = "../macos" }
 
 [lints]
 workspace = true

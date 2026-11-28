@@ -71,7 +71,7 @@ impl Browser {
         let title = tab.label().to_string();
         let png = self.previews.get(&id).cloned();
         if self.preview.is_none() {
-            self.preview = sail_webkit::overlays::TabPreview::new(self.host);
+            self.preview = platform::overlays::TabPreview::new(self.host);
         }
         let x = f64::from(f32::from(px(self.sidebar_width(cx) + 6.)));
         let y = f64::from(f32::from(anchor.y)) - 24.;
@@ -170,7 +170,7 @@ impl Browser {
         let Some(space) = self.spaces.iter_mut().find(|space| space.id == action.0) else { return };
         space.profile = match space.profile {
             Some(_) => None,
-            None => Some(sail_webkit::new_profile_id()),
+            None => Some(platform::new_profile_id()),
         };
         let tabs: Vec<TabId> = self
             .tabs
@@ -242,7 +242,7 @@ impl Browser {
 
     pub fn peek_closed(&mut self, cx: &mut Context<Self>) {
         self.peek = None;
-        sail_webkit::focus_host(self.host);
+        platform::focus_host(self.host);
         cx.notify();
     }
 

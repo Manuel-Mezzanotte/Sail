@@ -213,7 +213,7 @@ impl SettingsView {
             // macOS may have changed the default browser while away.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.default_browser = sail_webkit::system::is_default_browser();
+                    this.default_browser = platform::system::is_default_browser();
                     cx.notify();
                 }
             }),
@@ -221,7 +221,7 @@ impl SettingsView {
         Self {
             section,
             focus: cx.focus_handle(),
-            default_browser: sail_webkit::system::is_default_browser(),
+            default_browser: platform::system::is_default_browser(),
             notice: None,
             theme,
             site_name,
@@ -300,8 +300,8 @@ impl SettingsView {
                 cx.refresh_windows();
             }
             "ext-sites" => {
-                let everywhere = sail_webkit::extensions::has_all_sites(&value);
-                sail_webkit::extensions::set_all_sites(&value, !everywhere);
+                let everywhere = platform::extensions::has_all_sites(&value);
+                platform::extensions::set_all_sites(&value, !everywhere);
                 cx.refresh_windows();
             }
             "ext-options" => extensions::open_options(&value, ns_view(window)),
@@ -329,12 +329,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let Some(sheet_window) = ns_view(window).and_then(sail_webkit::dialogs::host_window) else {
+        let Some(sheet_window) = ns_view(window).and_then(platform::dialogs::host_window) else {
             return;
         };
         let app = cx.to_async();
         let this = cx.entity().downgrade();
-        sail_webkit::dialogs::confirm_action(&sheet_window, title, message, action, move |yes| {
+        platform::dialogs::confirm_action(&sheet_window, title, message, action, move |yes| {
             if yes {
                 app.update(|cx| {
                     let _ = this.update(cx, then);
@@ -364,7 +364,7 @@ impl SettingsView {
                 let profile = cx.global::<Settings>().profile.clone();
                 let app = cx.to_async();
                 let view = cx.entity().downgrade();
-                sail_webkit::system::clear_website_data(profile.as_deref(), move || {
+                platform::system::clear_website_data(profile.as_deref(), move || {
                     app.update(|cx| {
                         let _ = view.update(cx, |this, cx| this.say("Dati dei siti cancellati.", cx));
                     });
@@ -377,10 +377,10 @@ impl SettingsView {
     fn make_default_browser(&mut self, cx: &mut Context<Self>) {
         let app = cx.to_async();
         let view = cx.entity().downgrade();
-        sail_webkit::system::become_default_browser(move |_| {
+        platform::system::become_default_browser(move |_| {
             app.update(|cx| {
                 let _ = view.update(cx, |this, cx| {
-                    this.default_browser = sail_webkit::system::is_default_browser();
+                    this.default_browser = platform::system::is_default_browser();
                     cx.notify();
                 });
             });
@@ -755,7 +755,7 @@ impl SettingsView {
             })
             .collect();
 
-        let folder = sail_webkit::downloads_dir();
+        let folder = platform::downloads_dir();
         let folder_name = folder.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_else(|| folder.display().to_string());
         let custom_folder = settings.download_folder.is_some();
         let folder_control = div()
@@ -819,7 +819,7 @@ impl SettingsView {
             div().flex().gap(px(14.)).children(apps).into_any_element()
         };
 
-        let is_app = sail_webkit::system::is_app();
+        let is_app = platform::system::is_app();
         let sail_icon = app_icon("/Applications/Sail.app", cx);
         let (title, line): (&str, &str) = if self.default_browser {
             ("Sail è il browser predefinito", "I link delle altre app si aprono qui.")
@@ -1139,7 +1139,7 @@ impl SettingsView {
     // MARK: Estensioni
 
     fn render_extensions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !sail_webkit::extensions::supported() {
+        if !platform::extensions::supported() {
             return vec![quiet_card("Le estensioni di WebKit arrivano con macOS 15.4: con questa versione non ci sono.")];
         }
         let state = cx.global::<Extensions>();
@@ -1192,7 +1192,7 @@ impl SettingsView {
                 let id = listed.id.clone();
                 let menu_id = listed.id.clone();
                 let shown = !hidden_buttons.contains(&listed.id);
-                let everywhere = sail_webkit::extensions::has_all_sites(&listed.id);
+                let everywhere = platform::extensions::has_all_sites(&listed.id);
                 let warning = extensions::warning(&listed.id);
                 let usable = sail_core::extensions::incompatible(&listed.id).is_none();
                 div()

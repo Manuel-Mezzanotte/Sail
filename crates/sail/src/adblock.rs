@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, Global};
 use sail_core::adblock::{FILTER_SOURCES, FilterSource, list_fingerprint, to_webkit_rules};
-use sail_webkit::{RuleList, compile_rules, look_up_rules, remove_rules};
+use platform::{RuleList, compile_rules, look_up_rules, remove_rules};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;

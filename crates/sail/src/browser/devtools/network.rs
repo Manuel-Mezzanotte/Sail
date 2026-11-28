@@ -15,7 +15,7 @@ use gpui::{
     uniform_list,
 };
 use sail_core::downloads::format_size;
-use sail_webkit::ResourceEvent;
+use platform::ResourceEvent;
 use serde_json::Value;
 
 use super::sources::{Highlight, code_line};
@@ -639,7 +639,7 @@ impl Browser {
 
     pub(super) fn fetch_body_natively(&mut self, url: String, cx: &mut Context<Self>) {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        sail_webkit::fetch_bytes(&url, move |outcome| {
+        platform::fetch_bytes(&url, move |outcome| {
             let _ = sender.send(outcome);
         });
         cx.spawn(async move |this, cx| {

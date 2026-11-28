@@ -1675,14 +1675,14 @@ impl WebView {
                 );
                 let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
                     WKUserScript::alloc(mtm),
-                    &NSString::from_str(scripts::DEVTOOLS),
+                    &NSString::from_str(&devtools_script()),
                     WKUserScriptInjectionTime::AtDocumentStart,
                     true,
                     &page,
                 );
                 self.content.addUserScript(&script);
                 self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                    &NSString::from_str(scripts::DEVTOOLS),
+                    &NSString::from_str(&devtools_script()),
                     None,
                     &page,
                     None,
@@ -2045,6 +2045,16 @@ fn moved_a_video(result: *mut AnyObject) -> bool {
         .is_some_and(|number| number.as_bool())
 }
 
+/// One of Sail's scripts, posting to its message handler in Sail's world.
+fn bound(script: &str) -> String {
+    scripts::bind(script, "window.webkit.messageHandlers.sail.postMessage")
+}
+
+/// The developer tools' script, posting to their handler while it exists.
+fn devtools_script() -> String {
+    scripts::bind_devtools("window.webkit?.messageHandlers?.sailDevtools?.postMessage")
+}
+
 /// Sail's script in every frame, in its own world; with `scriptlets`, the
 /// ones that block ads in the page's world too.
 fn add_user_scripts(
@@ -2056,7 +2066,7 @@ fn add_user_scripts(
     unsafe {
         let page = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
-            &NSString::from_str(scripts::PAGE),
+            &NSString::from_str(&bound(scripts::PAGE)),
             WKUserScriptInjectionTime::AtDocumentStart,
             false,
             world,
@@ -2064,7 +2074,7 @@ fn add_user_scripts(
         content.addUserScript(&page);
         let store = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
-            &NSString::from_str(&scripts::store_button()),
+            &NSString::from_str(&bound(&scripts::store_button())),
             WKUserScriptInjectionTime::AtDocumentEnd,
             true,
             world,
@@ -2072,7 +2082,7 @@ fn add_user_scripts(
         content.addUserScript(&store);
         let logins = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
-            &NSString::from_str(scripts::LOGINS),
+            &NSString::from_str(&bound(scripts::LOGINS)),
             WKUserScriptInjectionTime::AtDocumentEnd,
             true,
             world,

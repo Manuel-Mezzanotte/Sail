@@ -13,8 +13,7 @@
         const batch = queue;
         queue = [];
         try {
-            const handler = window.webkit?.messageHandlers?.sailDevtools;
-            if (handler) handler.postMessage("devtools:" + JSON.stringify(batch));
+            __sailDevtoolsPost("devtools:" + JSON.stringify(batch));
         } catch (error) {}
     };
     const push = (item) => {

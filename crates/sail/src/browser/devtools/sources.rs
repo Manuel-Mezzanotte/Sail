@@ -219,7 +219,7 @@ impl Browser {
     /// The page could not read a file: Sail reads it from the network.
     pub(super) fn fetch_source(&mut self, key: String, url: String, cx: &mut Context<Self>) {
         let (sender, receiver) = futures::channel::oneshot::channel();
-        sail_webkit::fetch_text(&url, move |outcome| {
+        platform::fetch_text(&url, move |outcome| {
             let _ = sender.send(outcome);
         });
         cx.spawn(async move |this, cx| {

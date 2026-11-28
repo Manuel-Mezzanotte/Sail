@@ -1,7 +1,7 @@
 //! Windows over a browser window's page, such as the command bar.
 //! GPUI cannot draw above a page, so each is a transparent GPUI window of
 //! its own, attached to the browser window as a child (see
-//! `sail_webkit::overlays`): it moves with it and never covers other apps.
+//! `platform::overlays`): it moves with it and never covers other apps.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -101,7 +101,7 @@ pub fn open_over<V: Render + 'static>(
         .update(cx, |_, window, _| ns_view(window))
         .ok()
         .flatten()?;
-    sail_webkit::overlays::attach_overlay(parent_host, host, focus);
+    platform::overlays::attach_overlay(parent_host, host, focus);
     Some(Overlay {
         handle: handle.into(),
     })
@@ -109,7 +109,7 @@ pub fn open_over<V: Render + 'static>(
 
 /// macOS's frosted glass under these cards of an overlay window (their
 /// bounds in the window and corner radius), dark or light as Sail's
-/// theme: see `sail_webkit::overlays::frost`.
+/// theme: see `platform::overlays::frost`.
 pub fn frost(window: &Window, cards: &[(Bounds<Pixels>, f32)]) {
     let Some(host) = ns_view(window) else { return };
     let regions: Vec<([f64; 4], f64)> = cards
@@ -119,5 +119,5 @@ pub fn frost(window: &Window, cards: &[(Bounds<Pixels>, f32)]) {
             ([number(bounds.origin.x), number(bounds.origin.y), number(bounds.size.width), number(bounds.size.height)], f64::from(*radius))
         })
         .collect();
-    sail_webkit::overlays::frost(host, &regions, !crate::style::is_light());
+    platform::overlays::frost(host, &regions, !crate::style::is_light());
 }
