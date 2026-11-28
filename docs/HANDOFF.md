@@ -1,6 +1,6 @@
 # Sail — passaggio di consegne
 
-*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 28 novembre notte, con la fase 1 della versione per Windows (il codice diviso fra Mac, Windows e parte comune). L'app installata è la build 84: le modifiche dopo non cambiano quello che fa sul Mac. Si aggiorna a ogni giro di lavoro (punto 7).*
+*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 28 novembre notte, con la fase 1 della versione per Windows (il codice diviso fra Mac, Windows e parte comune). L'app installata è la build 93, con la fase 1: sul Mac fa le stesse cose di prima. Si aggiorna a ogni giro di lavoro (punto 7).*
 
 Questo documento serve a chi prende in mano Sail senza averne seguito la storia: una persona, un'altra sessione, un'altra IA. Dopo averlo letto si deve sapere:
 - che cos'è Sail, per chi è e perché esiste;
@@ -82,7 +82,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 93 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (i commit dopo sono documenti e la divisione del codice per Windows, che sul Mac non cambia nulla) |
+| Commit | 94 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 93 (con la fase 1 per Windows, che sul Mac non cambia nulla) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
@@ -1206,7 +1206,7 @@ Primo push su richiesta: `develop` e `main` su GitHub.
   - `2977852` programmi rifiutati da macOS;
   - `e3e8317` estensioni incompatibili.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
-- **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice.
+- **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice prima di Windows. Dopo la fase 1 per Windows, installata la build 93 (non pushata).
 - **28 novembre notte, Windows, fase 1** ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)): la macchina virtuale Windows sul Mac con gli strumenti; `e75f4fe` `crates/webkit` diventa `crates/macos` e nasce `crates/web`, l'app usa `platform`; `e1956f2` il native messaging senza le cartelle del Mac in `core`; `400ed7b` file, immagini, password e app per il Dock passano dal crate del Mac; `b39d546` le scorciatoie con `secondary-` e le etichette dei tasti dal sistema; `93294d3` gli script per la macchina virtuale. Provato in una Sail di prova: i messaggi delle pagine, le icone dei siti scaricate e convertite, le sezioni dai comandi di prova.
 - **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
