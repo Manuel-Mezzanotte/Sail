@@ -260,11 +260,10 @@ fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Opens an extension's page of settings in a tab of the window in front.
-pub fn open_options(id: &str, cx: &mut App) {
-    if let Some(url) = sail_webkit::extensions::options_page(id) {
-        crate::library::open_addresses(vec![url], cx);
-    }
+/// Opens an extension's page of settings: in a dialog over the window of
+/// `host`, or in a tab if the extension wants one.
+pub fn open_options(id: &str, host: Option<std::ptr::NonNull<std::ffi::c_void>>) {
+    sail_webkit::extensions::open_options(id, host);
 }
 
 /// The version in an extension folder's manifest.

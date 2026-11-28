@@ -730,6 +730,13 @@ fn target_window(asked: Option<&ProtocolObject<dyn WKWebExtensionWindow>>) -> Op
     })
 }
 
+/// Opens a page in a tab of the window in front, and brings it forward.
+pub(super) fn open_in_front(url: String) {
+    let Some(window) = target_window(None) else { return };
+    window.ask(Request::Open { url: Some(url), active: true, opened: Reply::new(|_| {}) });
+    window.ask(Request::Focus);
+}
+
 /// `tabs.create`, and the options page.
 pub(super) fn open_tab(configuration: &WKWebExtensionTabConfiguration, reply: TabReply) {
     let asked = unsafe { configuration.window() };

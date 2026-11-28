@@ -9,6 +9,7 @@
 #![allow(unused_unsafe)]
 
 mod native;
+mod options;
 mod tabs;
 
 pub use native::set_data_folder as set_native_folder;
@@ -372,10 +373,12 @@ fn name_of(context: &WKWebExtensionContext) -> String {
         .unwrap_or_else(|| "Un'estensione".into())
 }
 
-/// The address of an extension's page of settings.
-pub fn options_page(id: &str) -> Option<String> {
-    let url = unsafe { context(id)?.optionsPageURL() }?;
-    unsafe { url.absoluteString() }.map(|url| url.to_string())
+/// Opens an extension's page of settings: in a dialog over the window of
+/// `host`, as Chrome, or in a tab if the extension wants one.
+pub fn open_options(id: &str, host: Option<NonNull<c_void>>) {
+    if let Some(context) = context(id) {
+        options::open(&context, host);
+    }
 }
 
 /// Adds, at the end of a page's right-click menu, the items the
@@ -970,6 +973,18 @@ define_class!(
             completion: &DynBlock<dyn Fn(*mut NSError)>,
         ) {
             native::connect(port, &id_of(context), completion);
+        }
+
+        /// `runtime.openOptionsPage`.
+        #[unsafe(method(webExtensionController:openOptionsPageForExtensionContext:completionHandler:))]
+        fn open_options_page(
+            &self,
+            _controller: &WKWebExtensionController,
+            context: &WKWebExtensionContext,
+            completion: &DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            options::open(context, None);
+            completion.call((null_mut(),));
         }
 
         #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]

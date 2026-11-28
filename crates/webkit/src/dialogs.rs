@@ -231,7 +231,7 @@ fn alert(mtm: MainThreadMarker, title: &str, message: &str, buttons: &[&str]) ->
 }
 
 /// Sail is dark whatever the system's appearance; its sheets follow.
-fn dark(window: &NSWindow) {
+pub(crate) fn dark(window: &NSWindow) {
     if let Some(appearance) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
         window.setAppearance(Some(&appearance));
     }

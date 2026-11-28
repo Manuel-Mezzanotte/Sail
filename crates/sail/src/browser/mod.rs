@@ -1038,6 +1038,8 @@ impl Browser {
             "note-edit" => self.debug_edit_block(argument.parse().unwrap_or(0), window, cx),
             // The settings on a page: `aspetto`, `nuova`, `generale`…
             "settings" => crate::settings_window::open_page(&argument, cx),
+            // An extension's page of settings, over this window.
+            "ext-options" => crate::extensions::open_options(&argument, Some(self.host)),
             // The window that changes the favorite n (from 0).
             "fav-edit" => {
                 let favorite = cx.global::<Library>().favorites.get(argument.parse().unwrap_or(0)).map(|favorite| favorite.id);

@@ -304,7 +304,7 @@ impl SettingsView {
                 sail_webkit::extensions::set_all_sites(&value, !everywhere);
                 cx.refresh_windows();
             }
-            "ext-options" => extensions::open_options(&value, cx),
+            "ext-options" => extensions::open_options(&value, ns_view(window)),
             "ext-remove" => {
                 let name = extensions::listed(cx).into_iter().find(|listed| listed.id == value).map(|listed| listed.name);
                 self.remove_extension(value.clone(), name.unwrap_or(value), window, cx);

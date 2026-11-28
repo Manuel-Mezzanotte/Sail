@@ -55,9 +55,27 @@ pub fn crx_zip_offset(bytes: &[u8]) -> Option<usize> {
     bytes.get(offset..offset + 4).filter(|magic| *magic == b"PK\x03\x04").map(|_| offset)
 }
 
+/// Whether an extension's page of settings opens in a tab: `options_page`,
+/// or `options_ui` with `open_in_tab`; otherwise in a dialog, as Chrome.
+pub fn options_in_tab(manifest: &serde_json::Value) -> bool {
+    match manifest.get("options_ui") {
+        Some(ui) => ui.get("open_in_tab").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_open_in_a_tab_only_when_asked() {
+        use serde_json::json;
+        assert!(!options_in_tab(&json!({ "options_ui": { "page": "settings.html", "open_in_tab": false } })));
+        assert!(!options_in_tab(&json!({ "options_ui": { "page": "settings.html" } })));
+        assert!(options_in_tab(&json!({ "options_ui": { "page": "o.html", "open_in_tab": true } })));
+        assert!(options_in_tab(&json!({ "options_page": "o.html" })));
+    }
 
     const ID: &str = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
 
