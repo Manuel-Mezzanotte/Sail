@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{App, BorrowAppContext, Global};
-use sail_core::extensions::{chrome_store_download, chrome_store_id, crx_zip_offset};
+use sail_core::extensions::{chrome_store_download, chrome_store_id, crx_zip_offset, incompatible};
 use sail_webkit::extensions::Extension;
 
 use crate::paths;
@@ -159,12 +159,16 @@ pub fn set_enabled(id: &str, on: bool, cx: &mut App) {
     }
 }
 
-/// Loads one extension folder and records how it went.
+/// Loads one extension folder and records how it went. One known not to
+/// work in Sail stays out: the settings say why.
 fn load(dir: &Path, cx: &mut App) {
     let id = dir
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default();
+    if incompatible(&id).is_some() {
+        return;
+    }
     let app = cx.to_async();
     sail_webkit::extensions::load(dir, &id.clone(), move |result| {
         app.update(|cx| {
@@ -192,6 +196,13 @@ pub fn install_from_store(text: &str, cx: &mut App) {
         set_status("Non è un link del Chrome Web Store.", cx);
         return;
     };
+    if let Some(why) = incompatible(&id) {
+        set_status(&format!("Non funziona in Sail: {why}"), cx);
+        for browser in crate::library::browsers(cx) {
+            browser.update(cx, |browser, _| browser.tell_store(&id, false));
+        }
+        return;
+    }
     set_status("Scaricamento in corso…", cx);
     let dir = folder().join(&id);
     cx.spawn(async move |cx| {
@@ -322,6 +333,12 @@ fn check_updates(cx: &mut App) {
         })
         .detach();
     }
+}
+
+/// Why an installed extension does not work, if Sail knows: one that
+/// cannot work in Sail, or whose app macOS would not let Sail start.
+pub fn warning(id: &str) -> Option<String> {
+    incompatible(id).map(|why| format!("Non funziona in Sail: {why}")).or_else(|| sail_webkit::extensions::warning(id))
 }
 
 /// Takes an extension out of the pages and moves its folder to the Trash.

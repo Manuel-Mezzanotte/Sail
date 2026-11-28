@@ -265,13 +265,42 @@ pub(crate) fn fill_login(user: &str, password: &str) -> String {
 
 /// On the Chrome Web Store, a button to install the extension shown in
 /// Sail; it posts `install <id>` to Sail. The store is a single page that
-/// changes address by itself, so the button follows the address.
+/// changes address by itself, so the button follows the address. An
+/// extension known not to work in Sail gets «Non funziona in Sail» and why.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const STORE_BUTTON: &str = r#"
+pub(crate) fn store_button() -> String {
+    let known: serde_json::Map<String, serde_json::Value> = sail_core::extensions::INCOMPATIBLE
+        .iter()
+        .map(|(id, why)| (id.to_string(), serde_json::Value::String(why.to_string())))
+        .collect();
+    STORE_BUTTON.replace("__SAIL_INCOMPATIBLE__", &serde_json::Value::Object(known).to_string())
+}
+
+const STORE_BUTTON: &str = r#"
 (() => {
     if (location.hostname !== 'chromewebstore.google.com' || window.__sailStore) return;
     window.__sailStore = true;
     const idOf = () => (location.pathname.match(/\/detail\/(?:[^/]+\/)?([a-p]{32})/) || [])[1];
+    // Extensions that cannot work in Sail, with why.
+    const incompatible = __SAIL_INCOMPATIBLE__;
+    const refusal = 'Non funziona in Sail';
+    // Why, under the button, for the extension shown only: laid over the
+    // page, so the store's own layout stays as it is.
+    const note = (button, id, why) => {
+        for (const old of document.querySelectorAll('[data-sail-note]')) if (old.dataset.sailNote !== id) old.remove();
+        if (!why || !button) return;
+        let words = document.querySelector(`[data-sail-note="${id}"]`);
+        if (!words) {
+            words = document.createElement('div');
+            words.dataset.sailNote = id;
+            words.textContent = why;
+            words.style.cssText = 'position:absolute;z-index:2147483646;width:300px;text-align:right;font:13px/1.4 -apple-system,system-ui,sans-serif;color:#d93025;pointer-events:none';
+            document.body.appendChild(words);
+        }
+        const place = button.getBoundingClientRect();
+        words.style.top = `${place.bottom + scrollY + 8}px`;
+        words.style.left = `${Math.min(place.right, document.documentElement.clientWidth - 16) + scrollX - 300}px`;
+    };
     // The store's own button, as it shows to Chrome: it installs into Sail.
     const native = /^(Aggiungi|Aggiungi a Chrome|Add|Add to Chrome|Rimuovi da Chrome|Remove from Chrome)$/;
     // Without Chrome's own install functions the store says the item is
@@ -314,13 +343,24 @@ pub(crate) const STORE_BUTTON: &str = r#"
             return;
         }
         hideNotice();
+        const why = incompatible[id];
+        if (!why) note(null, id, null);
         let found = false;
         for (const button of document.querySelectorAll('button')) {
             const label = (button.textContent || '').trim();
             if (!button.__sail && (!native.test(label) || button.getAttribute('aria-label'))) continue;
             found = true;
+            if (why) {
+                if (label !== refusal) leaf(button).textContent = refusal;
+                button.disabled = true;
+                button.title = why;
+                note(button, id, why);
+            } else if (label === refusal) {
+                leaf(button).textContent = 'Aggiungi a Sail';
+                button.removeAttribute('title');
+            }
             // The store draws it again now and then: it stays Sail's.
-            if (!button.__sailBusy && !pending.has(button) && label !== 'Aggiunta a Sail') {
+            if (!why && !button.__sailBusy && !pending.has(button) && label !== 'Aggiunta a Sail') {
                 if (label !== 'Aggiungi a Sail' && label !== 'Riprova ad aggiungere') leaf(button).textContent = 'Aggiungi a Sail';
                 button.disabled = false;
                 button.removeAttribute('disabled');
@@ -330,7 +370,7 @@ pub(crate) const STORE_BUTTON: &str = r#"
             button.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                if (button.__sailBusy) return;
+                if (button.__sailBusy || incompatible[idOf()]) return;
                 button.__sailBusy = true;
                 pending.set(button, idOf());
                 leaf(button).textContent = 'Aggiunta in corso…';
@@ -344,6 +384,7 @@ pub(crate) const STORE_BUTTON: &str = r#"
             fallback.textContent = 'Aggiungi a Sail';
             fallback.style.cssText = 'position:fixed;right:24px;bottom:24px;z-index:2147483647;padding:12px 20px;border:0;border-radius:24px;background:#3b6df0;color:#fff;font:600 14px -apple-system,system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);cursor:pointer';
             fallback.addEventListener('click', () => {
+                if (incompatible[idOf()]) return;
                 pending.set(fallback, idOf());
                 fallback.textContent = 'Aggiunta in corso…';
                 window.webkit.messageHandlers.sail.postMessage('install ' + idOf());
@@ -352,6 +393,12 @@ pub(crate) const STORE_BUTTON: &str = r#"
         } else if (found && fallback) {
             fallback.remove();
             fallback = null;
+        }
+        if (fallback && !pending.has(fallback)) {
+            fallback.textContent = why ? refusal : 'Aggiungi a Sail';
+            fallback.disabled = !!why;
+            fallback.title = why || '';
+            fallback.style.opacity = why ? '0.6' : '1';
         }
     };
     // At once when the store draws, and now and then besides.

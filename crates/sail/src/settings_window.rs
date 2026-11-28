@@ -1193,6 +1193,8 @@ impl SettingsView {
                 let menu_id = listed.id.clone();
                 let shown = !hidden_buttons.contains(&listed.id);
                 let everywhere = sail_webkit::extensions::has_all_sites(&listed.id);
+                let warning = extensions::warning(&listed.id);
+                let usable = sail_core::extensions::incompatible(&listed.id).is_none();
                 div()
                     .px(px(18.))
                     .py(px(12.))
@@ -1218,8 +1220,20 @@ impl SettingsView {
                             .flex()
                             .flex_col()
                             .child(div().text_size(px(13.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(listed.name.clone())))
-                            .when(!version.is_empty(), |words| {
+                            .when(!version.is_empty() && warning.is_none(), |words| {
                                 words.child(div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(format!("Versione {version}"))))
+                            })
+                            .when_some(warning, |words, warning| {
+                                words.child(
+                                    div()
+                                        .pt(px(3.))
+                                        .min_w_0()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(5.))
+                                        .child(div().pt(px(1.)).flex_none().child(sized_icon("icons/triangle-alert.svg", style::danger(), 12.)))
+                                        .child(div().flex_1().min_w_0().text_size(px(11.5)).text_color(style::danger()).child(SharedString::from(warning))),
+                                )
                             }),
                     )
                     .child(
@@ -1237,7 +1251,7 @@ impl SettingsView {
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     let mut menu = NativeMenu::new();
-                                    if has_options {
+                                    if has_options && usable {
                                         menu = menu.menu("Opzioni", Box::new(SettingChoice(format!("ext-options:{menu_id}"))));
                                     }
                                     menu = menu
@@ -1251,10 +1265,20 @@ impl SettingsView {
                             )
                             .child(sized_icon("icons/ellipsis.svg", style::muted(), 15.)),
                     )
-                    .child(toggle_owned(SharedString::from(format!("ext-on-{id}")), on, move |_, _, cx| {
-                        extensions::set_enabled(&id, !on, cx);
-                        cx.refresh_windows();
-                    }))
+                    .child(if usable {
+                        toggle_owned(SharedString::from(format!("ext-on-{id}")), on, move |_, _, cx| {
+                            extensions::set_enabled(&id, !on, cx);
+                            cx.refresh_windows();
+                        })
+                        .into_any_element()
+                    } else {
+                        // One that cannot work: no switch, only the way out.
+                        let name = listed.name.clone();
+                        button(SharedString::from(format!("remove-unusable-{id}")), "Rimuovi", true, true, cx.listener(move |this, _, window, cx| {
+                            this.remove_extension(id.clone(), name.clone(), window, cx)
+                        }))
+                        .into_any_element()
+                    })
                     .into_any_element()
             })
             .collect();

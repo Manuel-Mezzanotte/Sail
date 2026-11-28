@@ -2064,7 +2064,7 @@ fn add_user_scripts(
         content.addUserScript(&page);
         let store = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
-            &NSString::from_str(scripts::STORE_BUTTON),
+            &NSString::from_str(&scripts::store_button()),
             WKUserScriptInjectionTime::AtDocumentEnd,
             true,
             world,

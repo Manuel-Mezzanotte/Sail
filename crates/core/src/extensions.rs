@@ -55,6 +55,19 @@ pub fn crx_zip_offset(bytes: &[u8]) -> Option<usize> {
     bytes.get(offset..offset + 4).filter(|magic| *magic == b"PK\x03\x04").map(|_| offset)
 }
 
+/// Extensions known not to work in Sail, by their Chrome Web Store id, with
+/// why in a few words: the store shows them as such, and Sail does not load
+/// one already installed.
+pub const INCOMPATIBLE: &[(&str, &str)] = &[(
+    "pejdijmoenmkgeppbflobdenhhabjlaj",
+    "macOS lascia parlare con l'app Password solo Chrome e pochi altri browser.",
+)];
+
+/// Why an extension cannot work in Sail, if it is known not to.
+pub fn incompatible(id: &str) -> Option<&'static str> {
+    INCOMPATIBLE.iter().find(|(known, _)| *known == id).map(|(_, why)| *why)
+}
+
 /// Whether an extension's page of settings opens in a tab: `options_page`,
 /// or `options_ui` with `open_in_tab`; otherwise in a dialog, as Chrome.
 pub fn options_in_tab(manifest: &serde_json::Value) -> bool {
@@ -67,6 +80,12 @@ pub fn options_in_tab(manifest: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icloud_passwords_is_known_not_to_work() {
+        assert!(incompatible("pejdijmoenmkgeppbflobdenhhabjlaj").is_some());
+        assert_eq!(incompatible("cjpalhdlnbpafiamejdnhcphjbkeiagm"), None);
+    }
 
     #[test]
     fn settings_open_in_a_tab_only_when_asked() {
