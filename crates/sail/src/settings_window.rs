@@ -547,7 +547,11 @@ impl SettingsView {
         let picture = settings.new_tab_image.clone().filter(|path| path.exists());
         let picture_card = |id: &'static str, label: &'static str, chosen: bool, image: Option<std::sync::Arc<gpui::RenderImage>>, set: &'static str| {
             let preview = match image {
-                Some(image) => img(gpui::ImageSource::Render(image)).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                Some(image) => img(gpui::ImageSource::Render(image))
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .rounded(px(PREVIEW_RADIUS))
+                    .into_any_element(),
                 None => mini_window(theme_sample(&settings.theme, settings.custom_theme), style::is_light(), false),
             };
             choice_card(id, preview, label.into(), chosen, BACKDROP_CARD.0, BACKDROP_CARD.1)
@@ -584,6 +588,7 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded(px(PREVIEW_RADIUS))
                     .bg(style::veil(0.05))
                     .child(sized_icon("icons/image-plus.svg", style::muted(), 20.))
                     .into_any_element(),
@@ -1589,6 +1594,11 @@ fn setting_toggle(
     row(label, detail, toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element())
 }
 
+/// How round the pictures inside a choice are: GPUI clips only to
+/// rectangles, so each picture rounds its own corners, one point less
+/// than its frame.
+const PREVIEW_RADIUS: f32 = 9.;
+
 /// A choice shown by its picture: a ring of the accent and a tick when it
 /// is the chosen one.
 fn choice_card(
@@ -1663,6 +1673,7 @@ fn mini_window((top, bottom): (Hsla, Hsla), light: bool, icons_only: bool) -> An
         .p(px(5.))
         .flex()
         .gap(px(5.))
+        .rounded(px(PREVIEW_RADIUS))
         .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
         .child(
             div()
