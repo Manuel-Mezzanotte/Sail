@@ -1796,7 +1796,7 @@ fn empty(text: &'static str) -> AnyElement {
         .p(px(18.))
         .text_size(px(12.))
         .text_color(style::faint_text())
-        .child(text)
+        .child(crate::widgets::keys(text))
         .into_any_element()
 }
 

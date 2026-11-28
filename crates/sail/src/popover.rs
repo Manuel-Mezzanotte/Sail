@@ -248,7 +248,7 @@ impl Popover {
             .child(div().flex_1().text_size(px(13.)).child(label))
             .when(checked, |row| row.child(icon("icons/check.svg", style::accent())))
             .when(!keys.is_empty(), |row| {
-                row.child(div().text_size(px(11.5)).text_color(style::faint_text()).child(keys))
+                row.child(div().text_size(px(11.5)).text_color(style::faint_text()).child(crate::widgets::keys(keys)))
             })
             .into_any_element()
     }

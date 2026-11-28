@@ -1054,7 +1054,7 @@ fn pair(name: &str, value: &str, color: Option<Hsla>) -> AnyElement {
 }
 
 fn note(text: &'static str) -> AnyElement {
-    div().px(px(12.)).py(px(4.)).text_size(px(11.5)).text_color(style::faint_text()).child(text).into_any_element()
+    div().px(px(12.)).py(px(4.)).text_size(px(11.5)).text_color(style::faint_text()).child(crate::widgets::keys(text)).into_any_element()
 }
 
 fn headers_tab(request: &Request) -> AnyElement {

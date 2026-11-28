@@ -95,7 +95,7 @@ impl Browser {
                             .text_size(px(12.5))
                             .child(SharedString::from(tab.label().to_string())),
                     )
-                    .child(div().text_size(px(11.)).text_color(style::faint_text()).child("⇧⌘D"))
+                    .child(div().text_size(px(11.)).text_color(style::faint_text()).child(crate::widgets::keys("⇧⌘D")))
                     .into_any_element(),
             );
         }

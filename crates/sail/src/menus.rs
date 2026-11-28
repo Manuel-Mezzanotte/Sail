@@ -1,8 +1,8 @@
 //! The menu bar and the keys. The keys work while a page has the keyboard
-//! too: GPUI sees them before WebKit, and Copy and Paste go to whoever has
-//! the keyboard through macOS's own editing actions.
+//! too: GPUI sees them before the engine, and Copy and Paste go to whoever
+//! has the keyboard through the system's own editing actions.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
+use gpui::{Action, App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::library::{NewPrivateWindow, NewWindow};
@@ -36,71 +36,74 @@ pub fn init(cx: &mut App) {
         }
     });
 
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
+    // `secondary` is ⌘ on the Mac and Ctrl on Windows; ⌘H, ⌥⌘H and ⌘M are
+    // the Mac's own.
+    let keys = [
+        key("secondary-q", Quit, cx),
+        key("secondary-,", OpenSettings, cx),
         KeyBinding::new("cmd-h", HideSail, None),
         KeyBinding::new("cmd-alt-h", HideOtherApps, None),
         KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("cmd-n", NewWindow, None),
-        KeyBinding::new("cmd-alt-n", NewPrivateWindow, None),
-        KeyBinding::new("cmd-shift-w", CloseWindow, None),
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-l", FocusAddress, None),
-        KeyBinding::new("cmd-r", Reload, None),
-        KeyBinding::new("cmd-[", GoBack, None),
-        KeyBinding::new("cmd-]", GoForward, None),
+        key("secondary-n", NewWindow, cx),
+        key("secondary-alt-n", NewPrivateWindow, cx),
+        key("secondary-shift-w", CloseWindow, cx),
+        key("secondary-t", NewTab, cx),
+        key("secondary-w", CloseTab, cx),
+        key("secondary-l", FocusAddress, cx),
+        key("secondary-r", Reload, cx),
+        key("secondary-[", GoBack, cx),
+        key("secondary-]", GoForward, cx),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
-        KeyBinding::new("cmd-shift-p", TogglePictureInPicture, None),
-        KeyBinding::new("cmd-d", ToggleFavorite, None),
-        KeyBinding::new("cmd-shift-n", NewSpace, None),
-        KeyBinding::new("cmd-alt-right", NextSpace, None),
-        KeyBinding::new("cmd-alt-left", PreviousSpace, None),
-        KeyBinding::new("cmd-shift-t", ReopenClosedTab, None),
-        KeyBinding::new("cmd-f", Find, None),
-        KeyBinding::new("cmd-s", ToggleSidebar, None),
-        KeyBinding::new("cmd-shift-j", ShowDownloads, None),
-        KeyBinding::new("cmd-shift-h", GoHome, None),
-        KeyBinding::new("cmd-shift-k", ShowActivities, None),
-        KeyBinding::new("cmd-shift-e", ShowNotes, None),
-        KeyBinding::new("cmd-shift-u", ShowTime, None),
-        KeyBinding::new("cmd-shift-b", ShowBookmarks, None),
-        KeyBinding::new("cmd-shift-d", ToggleBookmark, None),
-        KeyBinding::new("cmd-y", ShowHistory, None),
-        KeyBinding::new("cmd-g", FindNext, None),
-        KeyBinding::new("cmd-shift-g", FindPrevious, None),
-        KeyBinding::new("cmd-p", Print, None),
+        key("secondary-shift-]", NextTab, cx),
+        key("secondary-shift-[", PreviousTab, cx),
+        key("secondary-shift-p", TogglePictureInPicture, cx),
+        key("secondary-d", ToggleFavorite, cx),
+        key("secondary-shift-n", NewSpace, cx),
+        key("secondary-alt-right", NextSpace, cx),
+        key("secondary-alt-left", PreviousSpace, cx),
+        key("secondary-shift-t", ReopenClosedTab, cx),
+        key("secondary-f", Find, cx),
+        key("secondary-s", ToggleSidebar, cx),
+        key("secondary-shift-j", ShowDownloads, cx),
+        key("secondary-shift-h", GoHome, cx),
+        key("secondary-shift-k", ShowActivities, cx),
+        key("secondary-shift-e", ShowNotes, cx),
+        key("secondary-shift-u", ShowTime, cx),
+        key("secondary-shift-b", ShowBookmarks, cx),
+        key("secondary-shift-d", ToggleBookmark, cx),
+        key("secondary-y", ShowHistory, cx),
+        key("secondary-g", FindNext, cx),
+        key("secondary-shift-g", FindPrevious, cx),
+        key("secondary-p", Print, cx),
         // ⌘+ is its own key on an Italian keyboard, ⌘= on an American one.
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-shift-=", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ZoomReset, None),
-        KeyBinding::new("cmd-shift-r", ReloadFromOrigin, None),
-        KeyBinding::new("cmd-alt-r", ReaderMode, None),
-        KeyBinding::new("cmd-alt-shift-t", ReopenClosedWindow, None),
-        KeyBinding::new("cmd-.", StopLoading, None),
-        KeyBinding::new("cmd-shift-m", ToggleMute, None),
-        KeyBinding::new("cmd-alt-i", ShowInspector, None),
-        KeyBinding::new("cmd-alt-u", ViewSource, None),
-        KeyBinding::new("cmd-1", SelectTabNumber(1), None),
-        KeyBinding::new("cmd-2", SelectTabNumber(2), None),
-        KeyBinding::new("cmd-3", SelectTabNumber(3), None),
-        KeyBinding::new("cmd-4", SelectTabNumber(4), None),
-        KeyBinding::new("cmd-5", SelectTabNumber(5), None),
-        KeyBinding::new("cmd-6", SelectTabNumber(6), None),
-        KeyBinding::new("cmd-7", SelectTabNumber(7), None),
-        KeyBinding::new("cmd-8", SelectTabNumber(8), None),
-        KeyBinding::new("cmd-9", SelectTabNumber(9), None),
+        key("secondary-+", ZoomIn, cx),
+        key("secondary-=", ZoomIn, cx),
+        key("secondary-shift-=", ZoomIn, cx),
+        key("secondary--", ZoomOut, cx),
+        key("secondary-0", ZoomReset, cx),
+        key("secondary-shift-r", ReloadFromOrigin, cx),
+        key("secondary-alt-r", ReaderMode, cx),
+        key("secondary-alt-shift-t", ReopenClosedWindow, cx),
+        key("secondary-.", StopLoading, cx),
+        key("secondary-shift-m", ToggleMute, cx),
+        key("secondary-alt-i", ShowInspector, cx),
+        key("secondary-alt-u", ViewSource, cx),
+        key("secondary-1", SelectTabNumber(1), cx),
+        key("secondary-2", SelectTabNumber(2), cx),
+        key("secondary-3", SelectTabNumber(3), cx),
+        key("secondary-4", SelectTabNumber(4), cx),
+        key("secondary-5", SelectTabNumber(5), cx),
+        key("secondary-6", SelectTabNumber(6), cx),
+        key("secondary-7", SelectTabNumber(7), cx),
+        key("secondary-8", SelectTabNumber(8), cx),
+        key("secondary-9", SelectTabNumber(9), cx),
         // In the address bar: move through the suggestions, or give up.
         KeyBinding::new("up", SuggestionUp, Some("Input")),
         KeyBinding::new("down", SuggestionDown, Some("Input")),
         KeyBinding::new("escape", AddressEscape, Some("Input")),
-    ]);
+    ];
+    cx.bind_keys(keys);
 
     set_menus(cx);
 }
@@ -214,4 +217,9 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Spazio precedente", PreviousSpace),
         ]),
     ]);
+}
+
+/// A shortcut whose `secondary` key is ⌘ on the Mac and Ctrl on Windows.
+fn key<A: Action>(keys: &str, action: A, cx: &App) -> KeyBinding {
+    KeyBinding::load(keys, Box::new(action), None, false, None, cx).expect("a valid shortcut")
 }

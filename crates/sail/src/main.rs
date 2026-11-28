@@ -95,7 +95,7 @@ fn main() {
         if !platform::hotkey::register_launcher(move || {
             let _ = pressed.unbounded_send(());
         }) {
-            eprintln!("sail: ⌘⇧Spazio è già usato da un'altra app: niente lanciatore");
+            eprintln!("sail: {} è già usato da un'altra app: niente lanciatore", crate::widgets::keys("⌘⇧Spazio"));
         }
         cx.spawn(async move |cx| {
             while presses.next().await.is_some() {

@@ -48,5 +48,5 @@ pub fn from_arc(cx: &mut App) -> String {
         .map(|(title, url)| (url, title, 1, now))
         .collect();
     let imported = HistoryStore::import(cx, &pages);
-    format!("Da Arc: {imported} schede nella cronologia, da ritrovare con ⌘Y o scrivendo nella barra comandi.")
+    crate::widgets::keys(&format!("Da Arc: {imported} schede nella cronologia, da ritrovare con ⌘Y o scrivendo nella barra comandi.")).to_string()
 }

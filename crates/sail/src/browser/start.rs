@@ -352,7 +352,7 @@ impl Browser {
                     .text_color(light(0.72))
                     .child("Cerca o apri un indirizzo"),
             )
-            .child(div().text_size(px(12.)).text_color(light(0.5)).child("⌘T"))
+            .child(div().text_size(px(12.)).text_color(light(0.5)).child(crate::widgets::keys("⌘T")))
     }
 
     /// Under the search: the sites visited most, the favorites, or nothing,

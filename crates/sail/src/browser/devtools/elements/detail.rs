@@ -1154,7 +1154,7 @@ fn attributes_tab(
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(div().text_size(px(11.)).text_color(style::faint_text()).child("L'elemento come HTML: Applica lo mette nella pagina al suo posto (⌘Z annulla)."))
+            .child(div().text_size(px(11.)).text_color(style::faint_text()).child(crate::widgets::keys("L'elemento come HTML: Applica lo mette nella pagina al suo posto (⌘Z annulla).")))
             .child(
                 div()
                     .h(px(190.))

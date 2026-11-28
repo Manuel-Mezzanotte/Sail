@@ -85,10 +85,17 @@ fn tip_for(id: &str) -> Option<&'static str> {
     })
 }
 
-/// A tooltip with `text`, as gpui-component draws them.
+/// A tooltip with `text`, as gpui-component draws them, its shortcuts as
+/// the system writes them.
 pub(crate) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let text: SharedString = text.into();
+    let text = keys(&text.into());
     move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+}
+
+/// A text with its shortcuts as the system writes them: Sail's labels
+/// say «⇧⌘K», which Windows reads «Ctrl+Maiusc+K».
+pub(crate) fn keys(text: &str) -> SharedString {
+    SharedString::from(platform::keys::shown(text).into_owned())
 }
 
 /// An address as Sail shows it: without `https://` and `www.`, and

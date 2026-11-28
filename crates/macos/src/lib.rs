@@ -15,6 +15,7 @@ pub mod extensions;
 pub mod files;
 pub mod hotkey;
 pub mod images;
+pub mod keys;
 mod mac;
 pub mod overlays;
 pub mod passwords;
