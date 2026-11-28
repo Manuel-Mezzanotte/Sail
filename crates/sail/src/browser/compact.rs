@@ -267,7 +267,7 @@ impl Browser {
                     this.show_tab_menu(id, event.position, window, cx);
                 }),
             )
-            .child(big_site_icon(Favicons::for_page(cx, &tab.url), tab.label()))
+            .child(big_site_icon(Self::favorite_icon(tab, cx), Self::favorite_label(tab, cx)))
             .into_any_element()
     }
 }

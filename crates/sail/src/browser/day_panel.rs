@@ -359,6 +359,17 @@ impl Browser {
                     day::remove_activity(id, cx);
                 }
             }
+            // A favorite's menu: change it, or take it away (by its tab).
+            "fav-edit" | "fav-remove" => {
+                let favorite = argument.parse::<u64>().ok().and_then(|tab| self.tab(tab)).and_then(|tab| tab.favorite);
+                if let Some(favorite) = favorite {
+                    if verb == "fav-edit" {
+                        self.show_site_window(Some(favorite), window, cx);
+                    } else {
+                        crate::library::remove_favorite(favorite, cx);
+                    }
+                }
+            }
             // A space from the menu of the space's name.
             "space" => {
                 if let Ok(index) = argument.parse::<usize>() {

@@ -81,6 +81,12 @@ pub struct SavedTab {
     /// The folder of its space it is in, by position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<usize>,
+    /// A favorite's name and picture chosen by the author: they stay as
+    /// its page changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl SavedWindow {
@@ -173,6 +179,8 @@ mod tests {
 
     fn tab(url: &str) -> SavedTab {
         SavedTab {
+            name: None,
+            icon: None,
             folder: None,
             url: url.into(),
             title: String::new(),
@@ -249,5 +257,18 @@ mod tests {
         assert_eq!(window.selected_favorite, None);
         assert_eq!(window.spaces[0].selected, Some(0));
         assert_eq!(window.bounds, None);
+    }
+
+    #[test]
+    fn a_favorites_own_name_and_picture_are_kept() {
+        let mut favorite = tab("https://x.com/");
+        favorite.name = Some("Il mio X".into());
+        favorite.icon = Some("/tmp/x.png".into());
+        let session = Session::new(vec![favorite.clone()], Vec::new());
+        let back = Session::from_json(&session.to_json());
+        assert_eq!(back.favorites[0], favorite);
+        // Sessions written before have neither.
+        let old = Session::from_json(r#"{"favorites":[{"url":"https://a.it/"}],"windows":[]}"#);
+        assert_eq!((old.favorites[0].name.clone(), old.favorites[0].icon.clone()), (None, None));
     }
 }

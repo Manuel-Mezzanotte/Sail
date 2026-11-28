@@ -524,6 +524,8 @@ impl Tab {
             title: self.title.clone(),
             state,
             folder: None,
+            name: None,
+            icon: None,
         }
     }
 }
@@ -1036,6 +1038,13 @@ impl Browser {
             "note-edit" => self.debug_edit_block(argument.parse().unwrap_or(0), window, cx),
             // The settings on a page: `aspetto`, `nuova`, `generale`…
             "settings" => crate::settings_window::open_page(&argument, cx),
+            // The window that changes the favorite n (from 0).
+            "fav-edit" => {
+                let favorite = cx.global::<Library>().favorites.get(argument.parse().unwrap_or(0)).map(|favorite| favorite.id);
+                if let Some(favorite) = favorite {
+                    self.show_site_window(Some(favorite), window, cx);
+                }
+            }
             // The new tab's favorites, on this page.
             "home-page" => {
                 self.home_page = argument.parse().unwrap_or(0);
@@ -3103,6 +3112,9 @@ impl Browser {
             }
             menu = menu.submenu("Cartella", folders);
         }
+        if favorite {
+            menu = menu.menu("Modifica preferito…", Box::new(DayCommand(format!("fav-edit:{id}"))));
+        }
         menu.menu(
             if favorite { "Togli dai preferiti" } else { "Aggiungi ai preferiti" },
             Box::new(ToggleFavoriteById(id)),
@@ -3594,6 +3606,45 @@ fn place(web: &WebView, bounds: Bounds<Pixels>) {
 }
 
 impl Browser {
+    /// From the settings: the window that changes a favorite, over this
+    /// browser.
+    pub fn edit_favorite(&mut self, id: crate::library::FavoriteId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_site_window(Some(id), window, cx);
+    }
+
+    /// A favorite's address changed in its settings: its tab goes there.
+    pub fn favorite_moved(&mut self, id: crate::library::FavoriteId, url: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.favorite == Some(id)).map(|tab| (tab.id, tab.opened())) else { return };
+        match tab {
+            (tab, true) => self.navigate(tab, url.to_string(), cx),
+            (tab, false) => {
+                if let Some(tab) = self.tab_mut(tab) {
+                    tab.url = url.to_string();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// A favorite's picture: the author's own, else its site's icon.
+    pub(super) fn favorite_icon(tab: &Tab, cx: &App) -> Option<std::path::PathBuf> {
+        tab.favorite
+            .and_then(|id| crate::library::favorite(id, cx))
+            .and_then(|favorite| favorite.icon)
+            .filter(|icon| icon.exists())
+            .or_else(|| Favicons::for_page(cx, &tab.url))
+    }
+
+    /// A favorite's name: the author's, else its page's title.
+    pub(super) fn favorite_label(tab: &Tab, cx: &App) -> SharedString {
+        tab.favorite
+            .and_then(|id| crate::library::favorite(id, cx))
+            .and_then(|favorite| favorite.name)
+            .filter(|name| !name.trim().is_empty())
+            .map(SharedString::from)
+            .unwrap_or_else(|| tab.label())
+    }
+
     /// An extension asked from the Chrome Web Store is in (or not): its
     /// pages say so on their button.
     pub fn tell_store(&self, id: &str, installed: bool) {

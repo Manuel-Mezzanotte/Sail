@@ -10,7 +10,6 @@ use gpui::{
 
 use super::Browser;
 use super::start::{frost, glass, glass_hover, light};
-use crate::services::Favicons;
 use crate::widgets::{big_site_icon, sized_icon};
 
 /// Favorites on a page.
@@ -20,9 +19,9 @@ const SWIPE: f32 = 50.;
 
 impl Browser {
     pub(super) fn render_favorite_pages(&self, cx: &mut Context<Self>) -> AnyElement {
-        let favorites: Vec<(u64, String, SharedString)> = self
+        let favorites: Vec<(u64, Option<std::path::PathBuf>, SharedString)> = self
             .favorites()
-            .map(|tab| (tab.id, tab.url.clone(), tab.label()))
+            .map(|tab| (tab.id, Self::favorite_icon(tab, cx), Self::favorite_label(tab, cx)))
             .collect();
         // The + is the last tile.
         let tiles = favorites.len() + 1;
@@ -32,7 +31,7 @@ impl Browser {
         let shown: Vec<AnyElement> = (page * PER_PAGE..((page + 1) * PER_PAGE).min(tiles))
             .enumerate()
             .map(|(slot, index)| match favorites.get(index) {
-                Some((id, url, label)) => self.favorite_tile(slot, *id, url, label.clone(), cx),
+                Some((id, icon, label)) => self.favorite_tile(slot, *id, icon.clone(), label.clone(), cx),
                 None => add_tile(slot, cx),
             })
             .collect();
@@ -70,9 +69,11 @@ impl Browser {
             .into_any_element()
     }
 
-    fn favorite_tile(&self, slot: usize, id: u64, url: &str, label: SharedString, cx: &mut Context<Self>) -> AnyElement {
+    fn favorite_tile(&self, slot: usize, id: u64, icon: Option<std::path::PathBuf>, label: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let group = SharedString::from(format!("home-favorite-{slot}"));
         frost(glass(div()), format!("favorite-slot-{slot}"), 14.)
             .id(("home-favorite", id as usize))
+            .group(group.clone())
             .w(px(104.))
             .h(px(88.))
             .flex()
@@ -89,9 +90,9 @@ impl Browser {
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.show_tab_menu(id, event.position, window, cx)),
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.show_favorite_menu(id, event.position, window, cx)),
             )
-            .child(big_site_icon(Favicons::for_page(cx, url), label.clone()))
+            .child(big_site_icon(icon, label.clone()))
             .child(
                 div()
                     .w_full()
@@ -104,7 +105,45 @@ impl Browser {
                     .text_center()
                     .child(label),
             )
+            // Its own little button, under the pointer: change it or take it away.
+            .child(
+                div()
+                    .id(("home-favorite-more", id as usize))
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(gpui::hsla(0., 0., 0., 0.38))
+                    .border_1()
+                    .border_color(light(0.25))
+                    .opacity(0.)
+                    .group_hover(group, |button| button.opacity(1.))
+                    .hover(|button| button.bg(gpui::hsla(0., 0., 0., 0.55)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.show_favorite_menu(id, event.position, window, cx);
+                        }),
+                    )
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(sized_icon("icons/ellipsis.svg", light(0.95), 12.)),
+            )
             .into_any_element()
+    }
+
+    /// A favorite's menu on the new tab: change it, or take it away.
+    fn show_favorite_menu(&mut self, tab: u64, position: gpui::Point<gpui::Pixels>, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        use gpui_component::native_menu::NativeMenu;
+        window.focus(&self.focus, cx);
+        NativeMenu::new()
+            .menu("Modifica…", Box::new(super::DayCommand(format!("fav-edit:{tab}"))))
+            .menu("Elimina", Box::new(super::DayCommand(format!("fav-remove:{tab}"))))
+            .show(position, window, cx);
     }
 
     /// Two fingers sideways: one page per swipe, whichever way.

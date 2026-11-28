@@ -614,14 +614,14 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().size(px(18.)).flex_none().child(site_icon(Favicons::for_page(cx, &favorite.url), style::faint())))
+                    .child(div().size(px(18.)).flex_none().child(site_icon(favorite.icon.clone().filter(|icon| icon.exists()).or_else(|| Favicons::for_page(cx, &favorite.url)), style::faint())))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(favorite.title.clone())))
+                            .child(div().text_size(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(favorite.label())))
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -631,6 +631,20 @@ impl SettingsView {
                                     .text_ellipsis()
                                     .child(SharedString::from(crate::widgets::pretty_url(&favorite.url))),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id(("edit-favorite", id as usize))
+                            .size(px(26.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|button| button.bg(style::veil(0.10)))
+                            .on_click(move |_, _, cx| edit_favorite_in_browser(id, cx))
+                            .child(sized_icon("icons/pencil.svg", style::muted(), 12.)),
                     )
                     .child(
                         div()
@@ -1472,6 +1486,16 @@ fn section(title: &'static str, note: Option<&'static str>, content: AnyElement)
         )
         .child(content)
         .into_any_element()
+}
+
+/// A favorite's window, opened over the browser in front.
+fn edit_favorite_in_browser(id: crate::library::FavoriteId, cx: &mut App) {
+    let Some(browser) = crate::library::front_browser(cx) else { return };
+    let handle = browser.read(cx).window_handle();
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        browser.update(cx, |browser, cx| browser.edit_favorite(id, window, cx));
+    });
 }
 
 /// A raised card.

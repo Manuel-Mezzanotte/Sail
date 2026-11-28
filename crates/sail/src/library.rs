@@ -27,8 +27,21 @@ pub type FavoriteId = u64;
 #[derive(Clone, Debug)]
 pub struct Favorite {
     pub id: FavoriteId,
+    /// Where it reopens: its page's address, following it.
     pub url: String,
+    /// Its page's title, following it.
     pub title: String,
+    /// The name the author gave it, shown in place of the title.
+    pub name: Option<String>,
+    /// The author's picture for it, in place of the site's icon.
+    pub icon: Option<std::path::PathBuf>,
+}
+
+impl Favorite {
+    /// The name to show: the author's, else the page's title.
+    pub fn label(&self) -> String {
+        self.name.clone().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| self.title.clone())
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +94,8 @@ pub fn open_session(addresses: Vec<String>, cx: &mut App) {
                 id,
                 url: saved.url.clone(),
                 title: saved.title.clone(),
+                name: saved.name.clone(),
+                icon: saved.icon.clone().map(std::path::PathBuf::from),
             });
             if let Some(state) = saved.state.as_deref().and_then(|state| BASE64.decode(state).ok()) {
                 states.insert(id, state);
@@ -288,7 +303,7 @@ pub fn reopen_closed_window(cx: &mut App) {
 pub fn add_favorite(url: String, title: String, cx: &mut App) -> FavoriteId {
     cx.update_global::<Library, _>(|library, _| {
         let id = library.next_id();
-        library.favorites.push(Favorite { id, url, title });
+        library.favorites.push(Favorite { id, url, title, name: None, icon: None });
         library.dirty = true;
         id
     })
@@ -307,6 +322,44 @@ pub fn move_favorite(id: FavoriteId, before: Option<FavoriteId>, cx: &mut App) {
         library.favorites.insert(to, favorite);
         library.dirty = true;
     });
+}
+
+pub fn favorite(id: FavoriteId, cx: &App) -> Option<Favorite> {
+    cx.global::<Library>().favorites.iter().find(|favorite| favorite.id == id).cloned()
+}
+
+/// The author changed a favorite: its name, its address, its picture. Every
+/// window's tab of it goes to the new address.
+pub fn edit_favorite(id: FavoriteId, name: Option<String>, url: String, icon: Option<std::path::PathBuf>, cx: &mut App) {
+    let mut moved = false;
+    let mut old_icon = None;
+    cx.update_global::<Library, _>(|library, _| {
+        if let Some(favorite) = library.favorites.iter_mut().find(|favorite| favorite.id == id) {
+            moved = favorite.url != url;
+            if favorite.icon != icon {
+                old_icon = favorite.icon.take();
+            }
+            favorite.name = name.filter(|name| !name.trim().is_empty());
+            favorite.url = url.clone();
+            favorite.icon = icon;
+        }
+        library.dirty = true;
+    });
+    // A picture of the author's no longer used goes.
+    if let Some(old) = old_icon.filter(|old| old.starts_with(favorite_icons())) {
+        let _ = std::fs::remove_file(old);
+    }
+    if moved {
+        for browser in browsers(cx) {
+            browser.update(cx, |browser, cx| browser.favorite_moved(id, &url, cx));
+        }
+    }
+    cx.refresh_windows();
+}
+
+/// Where the author's pictures for favorites are kept.
+pub fn favorite_icons() -> std::path::PathBuf {
+    paths::data_subdir("favorite-icons")
 }
 
 /// What was written for a favorite, as an address: `github.com` becomes
@@ -373,6 +426,8 @@ pub fn save_all(cx: &mut App) {
         .iter()
         .map(|favorite| SavedTab {
             folder: None,
+            name: favorite.name.clone(),
+            icon: favorite.icon.as_ref().map(|icon| icon.display().to_string()),
             url: favorite.url.clone(),
             title: favorite.title.clone(),
             state: browsers

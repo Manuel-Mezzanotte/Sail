@@ -867,7 +867,7 @@ impl Browser {
                     cx.stop_propagation();
                     this.drop_tab(dragged.id, DropTarget::Before(id), window, cx);
                 }))
-                .child(big_site_icon(Favicons::for_page(cx, &tab.url), tab.label()))
+                .child(big_site_icon(Self::favorite_icon(tab, cx), Self::favorite_label(tab, cx)))
         })
         .collect::<Vec<_>>();
         Some(
