@@ -1,11 +1,13 @@
 //! Native messaging, as Chrome does it: an extension talks to an app of the
-//! Mac through a small program the app installs (its "host"), described by
-//! a JSON manifest in Chrome's folders. Sail reads the same manifests, so an
-//! app that works with Chrome works with Sail.
+//! computer through a small program the app installs (its "host"),
+//! described by a JSON manifest that Chrome finds (in its folders on the
+//! Mac, through the registry on Windows: each system's crate knows where).
+//! Sail reads the same manifests, so an app that works with Chrome works
+//! with Sail.
 //!
 //! The host is started with the extension's origin as its argument; each
-//! message is JSON, after its length in four bytes (the Mac's own order,
-//! little-endian).
+//! message is JSON, after its length in four bytes (the computer's own
+//! order, little-endian on the Mac and on Windows).
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -31,30 +33,6 @@ pub struct Host {
     pub allowed_origins: Vec<String>,
 }
 
-/// The folders where the apps put their hosts' manifests: Chrome's first,
-/// then the other browsers' made of Chromium, then Sail's own; the user's
-/// before the whole Mac's.
-pub fn manifest_folders(home: &Path, sail_data: &Path) -> Vec<PathBuf> {
-    let support = home.join("Library/Application Support");
-    let mut folders: Vec<PathBuf> = [
-        "Google/Chrome",
-        "Google/Chrome Beta",
-        "Google/Chrome Canary",
-        "Chromium",
-        "BraveSoftware/Brave-Browser",
-        "Microsoft Edge",
-        "Vivaldi",
-        "Arc/User Data",
-    ]
-    .iter()
-    .map(|browser| support.join(browser).join("NativeMessagingHosts"))
-    .collect();
-    folders.push(sail_data.join("NativeMessagingHosts"));
-    folders.push(PathBuf::from("/Library/Google/Chrome/NativeMessagingHosts"));
-    folders.push(PathBuf::from("/Library/Application Support/Chromium/NativeMessagingHosts"));
-    folders
-}
-
 /// Chrome's rule for a host's name: lowercase letters, digits, dots and
 /// underscores, never starting or ending with a dot, never two dots.
 pub fn valid_name(name: &str) -> bool {
@@ -70,21 +48,40 @@ pub fn origin(extension_id: &str) -> String {
     format!("chrome-extension://{extension_id}/")
 }
 
-/// The host named, from the first folder that has it, if it lets this
-/// extension talk to it; otherwise why not, in words.
+/// The host named, from the first folder that has its manifest, if it lets
+/// this extension talk to it; otherwise why not, in words.
 pub fn find_host(name: &str, extension_id: &str, folders: &[PathBuf]) -> Result<Host, String> {
     if !valid_name(name) {
         return Err(format!("«{name}» non è un nome di app valido."));
     }
-    let Some(text) = folders.iter().find_map(|folder| std::fs::read_to_string(folder.join(format!("{name}.json"))).ok()) else {
+    let manifests: Vec<PathBuf> = folders.iter().map(|folder| folder.join(format!("{name}.json"))).collect();
+    host_from(name, extension_id, &manifests)
+}
+
+/// The host from the first of these manifests that exists (on Windows the
+/// registry names each manifest's file), if it lets this extension talk to
+/// it; otherwise why not, in words.
+pub fn host_from(name: &str, extension_id: &str, manifests: &[PathBuf]) -> Result<Host, String> {
+    let Some((manifest, text)) =
+        manifests.iter().find_map(|manifest| Some((manifest, std::fs::read_to_string(manifest).ok()?)))
+    else {
         return Err(format!("L'app «{name}» non è installata, o non si è registrata per Chrome."));
     };
-    let host: Host = serde_json::from_str(&text).map_err(|_| format!("Il manifest dell'app «{name}» non si legge."))?;
+    let mut host: Host = serde_json::from_str(&text).map_err(|_| format!("Il manifest dell'app «{name}» non si legge."))?;
     if host.kind != "stdio" {
         return Err(format!("L'app «{name}» non parla con le estensioni nel modo di Chrome."));
     }
     if !host.allowed_origins.iter().any(|allowed| allowed == &origin(extension_id)) {
         return Err(format!("L'app «{name}» non accetta questa estensione."));
+    }
+    if host.path.as_os_str().is_empty() {
+        return Err(format!("L'app «{name}» non dice dove sta il suo programma."));
+    }
+    // On Windows Chrome lets the program's path be relative to its manifest.
+    if host.path.is_relative()
+        && let Some(folder) = manifest.parent()
+    {
+        host.path = folder.join(&host.path);
     }
     if !host.path.is_absolute() {
         return Err(format!("L'app «{name}» non dice dove sta il suo programma."));
@@ -116,14 +113,14 @@ pub fn with_refused(list: &str, program: &Path, stamp: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// The app a host's program belongs to, as the Finder names it: the first
-/// `.app` in its path, or the program's own name.
+/// The app a host's program belongs to, as the system names it: the first
+/// `.app` in its path (the Mac), or the program's own name, without `.exe`.
 pub fn app_name(program: &Path) -> String {
     program
         .components()
         .filter_map(|part| part.as_os_str().to_str())
         .find_map(|part| part.strip_suffix(".app"))
-        .or_else(|| program.file_name().and_then(|name| name.to_str()))
+        .or_else(|| program.file_stem().and_then(|name| name.to_str()))
         .unwrap_or_default()
         .to_string()
 }
@@ -203,17 +200,24 @@ mod tests {
         let (first, second) = (dir.join("one"), dir.join("two"));
         std::fs::create_dir_all(&first).unwrap();
         std::fs::create_dir_all(&second).unwrap();
-        let manifest = |origin: &str| {
-            format!(r#"{{"name":"com.example.app","path":"/Applications/Example.app/host","type":"stdio","allowed_origins":["{origin}"]}}"#)
+        let program = dir.join("Example.app").join("host");
+        let manifest = |path: &str, origin: &str| {
+            serde_json::json!({"name": "com.example.app", "path": path, "type": "stdio", "allowed_origins": [origin]}).to_string()
         };
-        std::fs::write(second.join("com.example.app.json"), manifest("chrome-extension://abcdefghijklmnopabcdefghijklmnop/")).unwrap();
+        let allowed = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+        std::fs::write(second.join("com.example.app.json"), manifest(&program.to_string_lossy(), allowed)).unwrap();
         let folders = vec![first.clone(), second.clone()];
         let host = find_host("com.example.app", "abcdefghijklmnopabcdefghijklmnop", &folders).unwrap();
-        assert_eq!(host.path, PathBuf::from("/Applications/Example.app/host"));
+        assert_eq!(host.path, program);
         assert!(find_host("com.example.app", "pppppppppppppppppppppppppppppppp", &folders).unwrap_err().contains("non accetta"));
         assert!(find_host("com.example.missing", "abcdefghijklmnopabcdefghijklmnop", &folders).unwrap_err().contains("non è installata"));
+
+        // A path relative to the manifest, as Chrome allows on Windows.
+        std::fs::write(first.join("com.example.app.json"), manifest("host.exe", allowed)).unwrap();
+        let host = host_from("com.example.app", "abcdefghijklmnopabcdefghijklmnop", &[first.join("com.example.app.json")]).unwrap();
+        assert_eq!(host.path, first.join("host.exe"));
+        std::fs::write(first.join("com.example.app.json"), manifest("", allowed)).unwrap();
+        assert!(find_host("com.example.app", "abcdefghijklmnopabcdefghijklmnop", &folders).unwrap_err().contains("non dice dove"));
         let _ = std::fs::remove_dir_all(&dir);
-        let folders = manifest_folders(Path::new("/Users/x"), Path::new("/Users/x/sail"));
-        assert_eq!(folders[0], PathBuf::from("/Users/x/Library/Application Support/Google/Chrome/NativeMessagingHosts"));
     }
 }

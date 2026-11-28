@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -152,7 +152,31 @@ pub fn set_data_folder(folder: PathBuf) {
 
 fn folders() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    SAIL_FOLDER.with_borrow(|sail| native::manifest_folders(&home, sail))
+    SAIL_FOLDER.with_borrow(|sail| manifest_folders(&home, sail))
+}
+
+/// The folders where the apps put their hosts' manifests: Chrome's first,
+/// then the other browsers' made of Chromium, then Sail's own; the user's
+/// before the whole Mac's.
+fn manifest_folders(home: &Path, sail_data: &Path) -> Vec<PathBuf> {
+    let support = home.join("Library/Application Support");
+    let mut folders: Vec<PathBuf> = [
+        "Google/Chrome",
+        "Google/Chrome Beta",
+        "Google/Chrome Canary",
+        "Chromium",
+        "BraveSoftware/Brave-Browser",
+        "Microsoft Edge",
+        "Vivaldi",
+        "Arc/User Data",
+    ]
+    .iter()
+    .map(|browser| support.join(browser).join("NativeMessagingHosts"))
+    .collect();
+    folders.push(sail_data.join("NativeMessagingHosts"));
+    folders.push(PathBuf::from("/Library/Google/Chrome/NativeMessagingHosts"));
+    folders.push(PathBuf::from("/Library/Application Support/Chromium/NativeMessagingHosts"));
+    folders
 }
 
 fn next_id() -> u64 {
@@ -402,4 +426,16 @@ fn stop(connection: &Connection) {
             let _ = program.wait();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chromes_folders_come_first() {
+        let folders = manifest_folders(Path::new("/Users/x"), Path::new("/Users/x/sail"));
+        assert_eq!(folders[0], PathBuf::from("/Users/x/Library/Application Support/Google/Chrome/NativeMessagingHosts"));
+        assert!(folders.contains(&PathBuf::from("/Users/x/sail/NativeMessagingHosts")));
+    }
 }
