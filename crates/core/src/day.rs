@@ -368,6 +368,43 @@ pub fn parse_activity(text: &str, now: Moment) -> (String, Option<Due>) {
     (text, due)
 }
 
+/// What an activity written in words says: its text, when it is due, the
+/// list named with `#` and how much it matters, with `!` to `!!!`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Reading {
+    pub text: String,
+    pub due: Option<Due>,
+    pub list: Option<String>,
+    pub priority: u8,
+}
+
+/// Reads an activity as it is typed: «domani alle 10 chiamare Marco
+/// #lavoro !!» is «chiamare Marco», due tomorrow at 10, in the list
+/// «lavoro», of priority 2.
+pub fn read_activity(text: &str, now: Moment) -> Reading {
+    let mut list = None;
+    let mut priority = 0u8;
+    let mut rest = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(name) = word.strip_prefix('#').filter(|name| !name.is_empty() && !name.starts_with('#')) {
+            list = Some(name.trim_end_matches([',', ';', '.']).to_string());
+        } else if !word.is_empty() && word.chars().all(|c| c == '!') {
+            priority = priority.max(word.len().min(3) as u8);
+        } else {
+            rest.push(word);
+        }
+    }
+    let (text, due) = parse_activity(&rest.join(" "), now);
+    Reading { text, due, list, priority }
+}
+
+/// A page an activity was written about.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page {
+    pub url: String,
+    pub title: String,
+}
+
 /// An activity of the list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
@@ -377,6 +414,18 @@ pub struct Activity {
     pub due: Option<Due>,
     #[serde(default)]
     pub done: bool,
+    /// The list it belongs to; none is the inbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<String>,
+    /// 0 none, 1 low, 2 medium, 3 high.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 /// Where an activity goes in the list.
@@ -422,12 +471,23 @@ impl Activity {
         }
     }
 
-    /// Earlier first; those without a date last.
-    pub fn order_key(&self) -> (bool, i64) {
+    /// Earlier first, the more important first at the same time; those
+    /// without a date last.
+    pub fn order_key(&self) -> (bool, i64, std::cmp::Reverse<u8>, u64) {
         match self.due {
-            Some(due) => (false, due.moment().minutes()),
-            None => (true, self.id as i64),
+            Some(due) => (false, due.moment().minutes(), std::cmp::Reverse(self.priority), self.id),
+            None => (true, 0, std::cmp::Reverse(self.priority), self.id),
         }
+    }
+}
+
+/// The same, as the composer's chip shows it: «Domani 10:00».
+pub fn due_chip(due: Due, today: Date) -> String {
+    let label = due_label(due, today);
+    let mut chars = label.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => label,
     }
 }
 
@@ -447,15 +507,52 @@ pub fn due_label(due: Due, today: Date) -> String {
 
 // MARK: Time on each site
 
-/// Seconds spent on each site, day by day (`2026-11-27`).
+/// Seconds spent on each site, day by day (`2026-11-27`), and in each hour
+/// of the day.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SiteTime {
     pub days: BTreeMap<String, BTreeMap<String, u64>>,
+    /// The day's seconds hour by hour, 24 of them.
+    #[serde(default)]
+    pub hours: BTreeMap<String, Vec<u64>>,
 }
 
 impl SiteTime {
-    pub fn add(&mut self, day: Date, site: &str, seconds: u64) {
+    /// Counts `seconds` on `site`, in the `hour` (0–23) of `day`.
+    pub fn add(&mut self, day: Date, hour: u32, site: &str, seconds: u64) {
         *self.days.entry(day.key()).or_default().entry(site.to_string()).or_default() += seconds;
+        let hours = self.hours.entry(day.key()).or_insert_with(|| vec![0; 24]);
+        hours.resize(24, 0);
+        hours[(hour as usize).min(23)] += seconds;
+    }
+
+    /// The day's seconds in each of its 24 hours.
+    pub fn hours(&self, day: Date) -> [u64; 24] {
+        let mut hours = [0; 24];
+        if let Some(kept) = self.hours.get(&day.key()) {
+            for (hour, seconds) in kept.iter().take(24).enumerate() {
+                hours[hour] = *seconds;
+            }
+        }
+        hours
+    }
+
+    /// The sites of the seven days up to `day`, the most visited first.
+    pub fn week_sites(&self, day: Date) -> Vec<(String, u64)> {
+        let mut sum: BTreeMap<String, u64> = BTreeMap::new();
+        for back in 0..7 {
+            for (site, seconds) in self.sites(day.add_days(-back)) {
+                *sum.entry(site).or_default() += seconds;
+            }
+        }
+        let mut sites: Vec<(String, u64)> = sum.into_iter().collect();
+        sites.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sites
+    }
+
+    /// The seven days' seconds together.
+    pub fn week_total(&self, day: Date) -> u64 {
+        self.week(day).iter().map(|(_, seconds)| seconds).sum()
     }
 
     /// The day's sites, the most visited first.
@@ -482,6 +579,7 @@ impl SiteTime {
     pub fn prune(&mut self, day: Date, keep: i64) {
         let oldest = day.add_days(-keep).key();
         self.days.retain(|key, _| *key >= oldest);
+        self.hours.retain(|key, _| *key >= oldest);
     }
 }
 
@@ -552,8 +650,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_lists_and_priorities() {
+        let reading = read_activity("domani alle 10 chiamare Marco #lavoro !!", now());
+        assert_eq!(reading.text, "chiamare Marco");
+        assert_eq!(reading.list.as_deref(), Some("lavoro"));
+        assert_eq!(reading.priority, 2);
+        assert_eq!(reading.due.map(|due| due.date.key()), Some("2026-11-28".into()));
+        let plain = read_activity("comprare il latte", now());
+        assert_eq!((plain.list, plain.priority), (None, 0));
+        assert_eq!(read_activity("!!!!! urgente", now()).priority, 3);
+        // A lone «#» or «##» is a word like the others.
+        assert_eq!(read_activity("punto # due", now()).text, "punto # due");
+        assert_eq!(due_chip(Due { date: now().date.add_days(1), time: Some((10, 0)) }, now().date), "Domani 10:00");
+    }
+
+    #[test]
     fn groups_activities() {
-        let activity = |due: Option<Due>, done| Activity { id: 1, text: "x".into(), due, done };
+        let activity = |due: Option<Due>, done| Activity {
+            id: 1,
+            text: "x".into(),
+            due,
+            done,
+            list: None,
+            priority: 0,
+            page: None,
+        };
         let at = |date: Date, time| Some(Due { date, time });
         let today = now().date;
         assert_eq!(activity(at(today, Some((9, 0))), false).group(now()), Group::Overdue);
@@ -571,16 +692,24 @@ mod tests {
     fn counts_time_on_sites() {
         let mut time = SiteTime::default();
         let today = now().date;
-        time.add(today, "youtube.com", 600);
-        time.add(today, "github.com", 1200);
-        time.add(today, "youtube.com", 60);
-        time.add(today.add_days(-1), "github.com", 30);
+        time.add(today, 9, "youtube.com", 600);
+        time.add(today, 15, "github.com", 1200);
+        time.add(today, 15, "youtube.com", 60);
+        time.add(today.add_days(-1), 22, "github.com", 30);
         assert_eq!(time.sites(today)[0], ("github.com".into(), 1200));
         assert_eq!(time.total(today), 1860);
         assert_eq!(time.week(today).last().copied(), Some((today, 1860)));
         assert_eq!(time.week(today)[5].1, 30);
+        assert_eq!(time.hours(today)[15], 1260);
+        assert_eq!(time.hours(today)[9], 600);
+        assert_eq!(time.hours(today.add_days(-1))[22], 30);
+        assert_eq!(time.week_sites(today)[0], ("github.com".into(), 1230));
+        assert_eq!(time.week_total(today), 1890);
+        // Kept from before the hours: the days still read.
+        let old: SiteTime = serde_json::from_str(r#"{"days":{"2026-11-27":{"a.it":5}}}"#).unwrap();
+        assert_eq!((old.total(today), old.hours(today)[0]), (5, 0));
         time.prune(today, 0);
-        assert_eq!(time.days.len(), 1);
+        assert_eq!((time.days.len(), time.hours.len()), (1, 1));
         assert_eq!(duration_label(42), "42 s");
         assert_eq!(duration_label(754), "12 min");
         assert_eq!(duration_label(3900), "1 h 05 min");

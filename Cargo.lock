@@ -5383,6 +5383,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "raw-window-handle",
  "sail-core",
  "sail-webkit",

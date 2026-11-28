@@ -19,6 +19,64 @@ use crate::{clock, motion, stats};
 thread_local! {
     /// The new tab is drawn without a picture: the theme's colors.
     static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// While the new tab is drawn: its picture blurred, where the page
+    /// was, and where each glass was, for the frost under them.
+    static FROSTING: std::cell::RefCell<Option<Frosting>> = const { std::cell::RefCell::new(None) };
+}
+
+struct Frosting {
+    picture: String,
+    blurred: std::sync::Arc<image::RgbaImage>,
+    area: Option<gpui::Bounds<gpui::Pixels>>,
+    places: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
+}
+
+/// Frosted glass under an element of the new tab: the piece of the
+/// blurred picture it covers, rounded as it is, and a veil to read on.
+/// Elements made with it get their layers first, under what they hold.
+pub(super) fn frost<E: ParentElement + Styled>(element: E, key: impl Into<String>, radius: f32) -> E {
+    let key = key.into();
+    FROSTING.with_borrow(|frosting| {
+        let Some(frosting) = frosting else { return element };
+        let places = frosting.places.clone();
+        let place = places.borrow().get(&key).copied();
+        let piece = match (place, frosting.area) {
+            (Some(place), Some(area)) => {
+                let relative = gpui::Bounds { origin: place.origin - area.origin, size: place.size };
+                crate::frost::cut(&key, &frosting.picture, &frosting.blurred, relative, area.size)
+            }
+            _ => None,
+        };
+        let inner = (radius - 1.).max(0.);
+        let recorder_key = key.clone();
+        element
+            .relative()
+            .children(piece.map(|piece| {
+                img(gpui::ImageSource::Render(piece))
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill)
+                    .rounded(px(inner))
+            }))
+            .child(div().absolute().top_0().left_0().size_full().rounded(px(inner)).bg(hsla(220. / 360., 0.32, 0.10, 0.22)))
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let old = places.borrow_mut().insert(recorder_key.clone(), bounds);
+                        if old != Some(bounds) {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    })
 }
 
 fn plain() -> bool {
@@ -70,6 +128,28 @@ impl Browser {
             .get()
             .is_none_or(|page| f32::from(page.size.height) >= super::start_cards::ROOM_FOR_CARDS);
         PLAIN.with(|cell| cell.set(backdrop == Backdrop::Plain));
+        // The picture blurred, for the frost under the glass.
+        let blurred = match &backdrop {
+            Backdrop::Sky | Backdrop::Painting => {
+                let (sky, woven) = (Sky::now(now), backdrop == Backdrop::Sky);
+                let key = format!("{sky:?}-{woven}");
+                crate::frost::blurred(&key, move || Some(sky.bytes(woven).to_vec()), cx).map(|image| (key, image))
+            }
+            Backdrop::Picture(path) => {
+                let (key, path) = (path.display().to_string(), path.clone());
+                crate::frost::blurred(&key, move || std::fs::read(path).ok(), cx).map(|image| (key, image))
+            }
+            Backdrop::Plain => None,
+        };
+        FROSTING.with_borrow_mut(|frosting| {
+            *frosting = blurred.map(|(picture, blurred)| Frosting {
+                picture,
+                blurred,
+                area: self.start_area.get(),
+                places: self.start_glass.clone(),
+            });
+        });
+        let area = self.start_area.clone();
         let picture: Option<AnyElement> = match backdrop {
             Backdrop::Sky | Backdrop::Painting => Some(
                 img(Sky::now(now).image(backdrop == Backdrop::Sky, cx))
@@ -103,9 +183,16 @@ impl Browser {
                 .text_color(light(0.96))
                 .child(SharedString::from(letter.to_string()))
         });
-        div()
+        let start = div()
             .absolute()
             .size_full()
+            .child(
+                gpui::canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .children(picture)
             .child(
                 div()
@@ -146,13 +233,15 @@ impl Browser {
             .child(self.render_chips(cx))
             .child(self.render_backdrop_button(cx))
             .child(self.render_theme_button(cx))
-            .into_any_element()
+            .into_any_element();
+        FROSTING.with_borrow_mut(|frosting| *frosting = None);
+        start
     }
 
     /// The button beside the backdrop's that opens the palette of themes.
     fn render_theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.theme_panel.is_some();
-        glass(div())
+        frost(glass(div()), "theme-button", 16.)
             .id("theme-button")
             .absolute()
             .top(px(14.))
@@ -177,7 +266,7 @@ impl Browser {
 
     /// The button in the corner that changes the backdrop.
     fn render_backdrop_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        glass(div())
+        frost(glass(div()), "backdrop-button", 16.)
             .id("backdrop-button")
             .absolute()
             .top(px(14.))
@@ -253,7 +342,7 @@ impl Browser {
         let place = self.start_search.clone();
         // The bar opens in its place: under it, it stays out of sight.
         let covered = self.palette.is_some();
-        glass(div())
+        frost(glass(div()), "start-search", 26.)
             .id("start-search")
             .relative()
             .when(covered, |search| search.opacity(0.))
@@ -298,7 +387,7 @@ impl Browser {
             let url = page.url.clone();
             let label: SharedString =
                 if page.title.is_empty() { pretty_url(&page.url).into() } else { page.title.clone().into() };
-            glass(div())
+            frost(glass(div()), format!("top-site-{index}"), 14.)
                 .id(("top-site", index))
                 .w(px(104.))
                 .h(px(88.))
@@ -362,23 +451,27 @@ impl Browser {
         let blocked = stats::blocked_today(cx);
         let (sleeping, freed) = self.sleeping();
         let downloading = cx.global::<Downloads>().running().count();
-        let mut chips: Vec<(&'static str, String)> = vec![(
-            "icons/shield.svg",
-            match blocked {
-                1 => "1 pubblicità o tracker bloccato oggi".to_string(),
-                count => format!("{} pubblicità e tracker bloccati oggi", thousands(count)),
-            },
-        )];
+        // The card «Bloccati» says it, when the cards show.
+        let cards = self
+            .content
+            .get()
+            .is_none_or(|page| f32::from(page.size.height) >= super::start_cards::ROOM_FOR_CARDS);
+        let mut chips: Vec<(&'static str, String)> = Vec::new();
+        if !cards {
+            chips.push((
+                "icons/shield.svg",
+                match blocked {
+                    1 => "1 pubblicità o tracker bloccato oggi".to_string(),
+                    count => format!("{} pubblicità e tracker bloccati oggi", thousands(count)),
+                },
+            ));
+        }
         if sleeping > 0 {
             let tabs = if sleeping == 1 { "1 scheda dorme".to_string() } else { format!("{sleeping} schede dormono") };
             let text = if freed > 0 { format!("{tabs} · {} liberati", format_size(freed)) } else { tabs };
             chips.push(("icons/moon.svg", text));
         }
         // The card «Oggi» already says it, when the cards show.
-        let cards = self
-            .content
-            .get()
-            .is_none_or(|page| f32::from(page.size.height) >= super::start_cards::ROOM_FOR_CARDS);
         let due = crate::day::due_now(cx);
         if due > 0 && !cards {
             let text = if due == 1 { "1 attività per oggi".to_string() } else { format!("{due} attività per oggi") };
@@ -401,8 +494,8 @@ impl Browser {
             .justify_center()
             .flex_wrap()
             .gap(px(8.))
-            .children(chips.into_iter().map(|(icon, text)| {
-                glass(div())
+            .children(chips.into_iter().enumerate().map(|(index, (icon, text))| {
+                frost(glass(div()), format!("chip-{index}"), 14.)
                     .flex()
                     .items_center()
                     .gap(px(7.))

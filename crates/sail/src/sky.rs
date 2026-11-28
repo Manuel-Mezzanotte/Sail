@@ -58,7 +58,7 @@ impl Sky {
     }
 
     /// The sky woven of characters, or the painting it was woven from.
-    fn bytes(self, woven: bool) -> &'static [u8] {
+    pub(crate) fn bytes(self, woven: bool) -> &'static [u8] {
         match (self, woven) {
             (Sky::Morning, true) => include_bytes!("../../../assets/sky/morning.jpg"),
             (Sky::Noon, true) => include_bytes!("../../../assets/sky/noon.jpg"),

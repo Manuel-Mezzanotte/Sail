@@ -160,11 +160,11 @@ pub fn is_glass() -> bool {
 /// little enough to see the light through.
 pub fn glass_cover() -> (f32, f32) {
     if is_light() {
-        (0.55, 0.68)
+        (0.48, 0.62)
     } else if is_sky() {
-        (0.58, 0.74)
+        (0.50, 0.68)
     } else {
-        (0.62, 0.80)
+        (0.54, 0.74)
     }
 }
 
@@ -255,6 +255,23 @@ pub fn accent() -> Hsla {
         Some(custom) => hsla(custom.hue.rem_euclid(360.) / 360., mix(0.9, 0.85, custom.day()), mix(0.68, 0.48, custom.day()), 1.),
         None => hsla(212. / 360., 0.95, 0.68, 1.),
     }
+}
+
+/// A card raised over a panel, as the composer of the activities: nearly
+/// white on the light themes, a lighter glass on the dark ones.
+pub fn card() -> Hsla {
+    if is_light() {
+        let mut card: Hsla = color(PANEL).into();
+        card.a = 0.86;
+        card
+    } else {
+        veil(0.07)
+    }
+}
+
+/// The thread of light along a card's edge.
+pub fn card_edge() -> Hsla {
+    veil(if is_light() { 0.07 } else { 0.10 })
 }
 
 /// A veil over the background, light on the dark theme and dark on the

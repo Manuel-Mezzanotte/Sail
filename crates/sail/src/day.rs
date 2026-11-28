@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui::{App, Global};
-use sail_core::day::{Activity, Date, Moment, SiteTime, parse_activity};
+use sail_core::day::{Activity, Date, Moment, Page, SiteTime, read_activity};
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings};
@@ -25,6 +25,9 @@ pub const DISTRACTING: &[&str] =
 struct Activities {
     next_id: u64,
     list: Vec<Activity>,
+    /// The lists made by the author, even while empty.
+    #[serde(default)]
+    lists: Vec<String>,
 }
 
 #[derive(Default)]
@@ -106,20 +109,105 @@ pub fn save(cx: &mut App) {
 
 // MARK: Activities
 
-/// Adds an activity written in words; its date is read from them.
-pub fn add_activity(text: &str, cx: &mut App) -> Option<Activity> {
-    let (words, due) = parse_activity(text.trim(), now());
-    let words = if words.is_empty() { text.trim().to_string() } else { words };
+/// What the composer adds besides the words: the list chosen, the
+/// priority and the page it was written about.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    pub list: Option<String>,
+    pub priority: u8,
+    pub page: Option<Page>,
+}
+
+/// Adds an activity written in words; its date, its list (`#lavoro`) and
+/// its priority (`!!`) are read from them.
+pub fn add_activity(text: &str, extras: Extras, cx: &mut App) -> Option<Activity> {
+    let reading = read_activity(text.trim(), now());
+    let words = if reading.text.is_empty() {
+        // Only a date was written: the words stay as they are.
+        text.split_whitespace().filter(|word| !word.starts_with('#') && !word.chars().all(|c| c == '!')).collect::<Vec<_>>().join(" ")
+    } else {
+        reading.text
+    };
     if words.is_empty() {
         return None;
     }
+    let list = reading.list.or(extras.list).filter(|list| !list.is_empty());
     let day = cx.global_mut::<Day>();
     day.activities.next_id += 1;
-    let activity = Activity { id: day.activities.next_id, text: capitalized(&words), due, done: false };
+    let activity = Activity {
+        id: day.activities.next_id,
+        text: capitalized(&words),
+        due: reading.due,
+        done: false,
+        priority: reading.priority.max(extras.priority).min(3),
+        page: extras.page,
+        list: list.clone(),
+    };
+    if let Some(list) = list
+        && !day.activities.lists.contains(&list)
+    {
+        day.activities.lists.push(list);
+    }
     day.activities.list.push(activity.clone());
     day.activities_dirty = true;
     cx.refresh_windows();
     Some(activity)
+}
+
+/// Changes an activity in place.
+fn change(id: u64, cx: &mut App, change: impl FnOnce(&mut Activity)) {
+    let day = cx.global_mut::<Day>();
+    if let Some(activity) = day.activities.list.iter_mut().find(|activity| activity.id == id) {
+        change(activity);
+        day.activities_dirty = true;
+    }
+    cx.refresh_windows();
+}
+
+pub fn set_priority(id: u64, priority: u8, cx: &mut App) {
+    change(id, cx, |activity| activity.priority = priority.min(3));
+}
+
+pub fn set_list(id: u64, list: Option<String>, cx: &mut App) {
+    if let Some(list) = &list {
+        add_list(list, cx);
+    }
+    change(id, cx, |activity| activity.list = list);
+}
+
+/// The lists: those made, and those the activities name.
+pub fn lists(cx: &App) -> Vec<String> {
+    let activities = &cx.global::<Day>().activities;
+    let mut lists = activities.lists.clone();
+    for list in activities.list.iter().filter_map(|activity| activity.list.as_ref()) {
+        if !lists.contains(list) {
+            lists.push(list.clone());
+        }
+    }
+    lists
+}
+
+pub fn add_list(name: &str, cx: &mut App) {
+    let name = name.trim().trim_start_matches('#').trim().to_string();
+    if name.is_empty() {
+        return;
+    }
+    let day = cx.global_mut::<Day>();
+    if !day.activities.lists.contains(&name) {
+        day.activities.lists.push(name);
+        day.activities_dirty = true;
+    }
+}
+
+/// Takes a list away; its activities stay, out of any list.
+pub fn remove_list(name: &str, cx: &mut App) {
+    let day = cx.global_mut::<Day>();
+    day.activities.lists.retain(|list| list != name);
+    for activity in day.activities.list.iter_mut().filter(|activity| activity.list.as_deref() == Some(name)) {
+        activity.list = None;
+    }
+    day.activities_dirty = true;
+    cx.refresh_windows();
 }
 
 fn capitalized(text: &str) -> String {
@@ -175,8 +263,9 @@ pub fn due_now(cx: &App) -> usize {
 
 /// Counts `seconds` more on `site` today.
 pub fn add_time(site: &str, seconds: u64, cx: &mut App) {
+    let now = now();
     let day = cx.global_mut::<Day>();
-    day.time.add(now().date, site, seconds);
+    day.time.add(now.date, now.hour, site, seconds);
     day.time_dirty = true;
 }
 
@@ -190,15 +279,32 @@ pub fn site_time(cx: &App) -> SiteTime {
 /// then.
 pub fn start_focus(minutes: u64, cx: &mut App) {
     let until = (crate::services::now_seconds().max(0) as u64) + minutes * 60;
-    settings::update(cx, |settings| settings.focus_until = Some(until));
+    settings::update(cx, |settings| {
+        settings.focus_until = Some(until);
+        settings.focus_minutes = Some(minutes);
+    });
     apply_focus(cx);
     cx.refresh_windows();
 }
 
 pub fn end_focus(cx: &mut App) {
-    settings::update(cx, |settings| settings.focus_until = None);
+    settings::update(cx, |settings| {
+        settings.focus_until = None;
+        settings.focus_minutes = None;
+    });
     apply_focus(cx);
     cx.refresh_windows();
+}
+
+/// The focus on now: the seconds left, the seconds it lasts in all, and
+/// when it ends (`16:20`).
+pub fn focus_left(cx: &App) -> Option<(u64, u64, String)> {
+    let settings = cx.global::<Settings>();
+    let until = settings.focus_until?;
+    let now = crate::services::now_seconds().max(0) as u64;
+    let left = until.checked_sub(now).filter(|left| *left > 0)?;
+    let whole = settings.focus_minutes.map(|minutes| minutes * 60).unwrap_or(left).max(left);
+    Some((left, whole, clock::at(until).clock()))
 }
 
 /// Whether the focus is on now, and until when (`16:20`).

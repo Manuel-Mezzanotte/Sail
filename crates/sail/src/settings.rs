@@ -94,6 +94,9 @@ pub struct Settings {
     /// The focus is on until then, in seconds since 1970.
     #[serde(default)]
     pub focus_until: Option<u64>,
+    /// How long the focus on now lasts, in minutes, for its ring.
+    #[serde(default)]
+    pub focus_minutes: Option<u64>,
     /// The window is glass: the desktop shows through the sidebar,
     /// blurred by macOS, and the command bar frosts the page under it.
     pub glass: bool,
@@ -128,6 +131,7 @@ impl Default for Settings {
             glass: true,
             focus_sites: None,
             focus_until: None,
+            focus_minutes: None,
             new_tab_background: "sky".into(),
             new_tab_image: None,
             hidden_top_sites: Vec::new(),

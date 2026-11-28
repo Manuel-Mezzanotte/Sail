@@ -37,17 +37,19 @@ type Glass = (Bounds<Pixels>, f32);
 pub enum Only {
     Activities,
     Notes,
+    Bookmarks,
     History,
     Downloads,
 }
 
 impl Only {
-    const ALL: [Only; 4] = [Only::Activities, Only::Notes, Only::History, Only::Downloads];
+    const ALL: [Only; 5] = [Only::Activities, Only::Notes, Only::Bookmarks, Only::History, Only::Downloads];
 
     fn label(self) -> &'static str {
         match self {
             Only::Activities => "Attività",
             Only::Notes => "Note",
+            Only::Bookmarks => "Segnalibri",
             Only::History => "Cronologia",
             Only::Downloads => "Download",
         }
@@ -57,10 +59,25 @@ impl Only {
         match self {
             Only::Activities => "icons/list-checks.svg",
             Only::Notes => "icons/file-text.svg",
+            Only::Bookmarks => "icons/bookmark.svg",
             Only::History => "icons/clock.svg",
             Only::Downloads => "icons/arrow-down-to-line.svg",
         }
     }
+}
+
+/// The bookmarks that match the words, the folder said beside them.
+fn bookmark_choices(words: &[String], most: usize, cx: &gpui::App) -> Vec<Choice> {
+    crate::bookmarks::all(cx)
+        .into_iter()
+        .filter(|bookmark| matches(words, &bookmark.title, &bookmark.url))
+        .take(most)
+        .map(|bookmark| Choice::Page {
+            when: Some(bookmark.folder.unwrap_or_else(|| "Segnalibro".into()).into()),
+            title: bookmark.title.into(),
+            url: bookmark.url,
+        })
+        .collect()
 }
 
 /// Rows the bar shows at most, and in the history.
@@ -393,8 +410,17 @@ impl Palette {
 
         if !text.is_empty() {
             let open: HashSet<&str> = tabs.iter().map(|tab| tab.url.as_str()).collect();
+            let kept = bookmark_choices(&words, 3, cx);
+            let kept_urls: Vec<String> = kept
+                .iter()
+                .filter_map(|choice| match choice {
+                    Choice::Page { url, .. } => Some(url.clone()),
+                    _ => None,
+                })
+                .collect();
+            choices.extend(kept);
             for page in HistoryStore::suggest(cx, &text, 6) {
-                if open.contains(page.url.as_str()) {
+                if open.contains(page.url.as_str()) || kept_urls.contains(&page.url) {
                     continue;
                 }
                 let title = if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() };
@@ -440,6 +466,7 @@ impl Palette {
                 .take(MOST_LAUNCHER)
                 .map(|note| Choice::Note { when: crate::notes::when(note.modified).into(), title: note.title.into(), path: note.path })
                 .collect(),
+            Only::Bookmarks => bookmark_choices(words, MOST_LAUNCHER, cx),
             Only::History => {
                 let pages = if text.is_empty() { HistoryStore::recent(cx, MOST_HISTORY) } else { HistoryStore::suggest(cx, text, MOST_HISTORY) };
                 let now = crate::services::now_seconds();
@@ -523,6 +550,7 @@ impl Palette {
             for (path, name) in found {
                 choices.push(Choice::Download { path, name: name.into() });
             }
+            choices.extend(bookmark_choices(words, 3, cx));
             let open: HashSet<&str> = self.tabs.iter().map(|tab| tab.url.as_str()).collect();
             for page in HistoryStore::suggest(cx, text, 4) {
                 if open.contains(page.url.as_str()) {

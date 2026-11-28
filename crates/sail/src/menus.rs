@@ -12,7 +12,7 @@ use crate::browser::{
     GoBack, GoForward, NewSpace, NewTab, NextSpace, NextTab, PreviousSpace, PreviousTab, Print,
     Reload, ReloadFromOrigin, ReopenClosedTab, ReopenClosedWindow, SaveAsPdf, SelectTabNumber, SharePage, ShowHistory,
     AddToDock, EditBoost, EndSplit, ReaderMode, ShowArchive, ShowInspector, ShowWebKitInspector, StopLoading, TranslatePage, SuggestionDown, SuggestionUp, ToggleFavorite, ToggleMute,
-    TogglePictureInPicture, ToggleSidebar, GoHome, ShowDownloads, ShowActivities, ShowNotes, ShowTime, ViewSource, ZoomIn, ZoomOut, ZoomReset,
+    TogglePictureInPicture, ToggleSidebar, GoHome, ShowDownloads, ShowActivities, ShowNotes, ShowTime, ShowBookmarks, ToggleBookmark, ViewSource, ZoomIn, ZoomOut, ZoomReset,
 };
 
 actions!(sail, [Quit, HideSail, HideOtherApps, ShowAllApps, Minimize, ToggleSidebarPip, OpenSettings, About, ShowMemoryLog, LogMemoryNow]);
@@ -68,6 +68,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", ShowActivities, None),
         KeyBinding::new("cmd-shift-e", ShowNotes, None),
         KeyBinding::new("cmd-shift-u", ShowTime, None),
+        KeyBinding::new("cmd-shift-b", ShowBookmarks, None),
+        KeyBinding::new("cmd-shift-d", ToggleBookmark, None),
         KeyBinding::new("cmd-y", ShowHistory, None),
         KeyBinding::new("cmd-g", FindNext, None),
         KeyBinding::new("cmd-shift-g", FindPrevious, None),
@@ -169,6 +171,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Attività", ShowActivities),
             MenuItem::action("Note", ShowNotes),
             MenuItem::action("Tempo e concentrazione", ShowTime),
+            MenuItem::action("Segnalibri", ShowBookmarks),
             MenuItem::action("Cronologia", ShowHistory),
             MenuItem::action("Schede archiviate", ShowArchive),
             MenuItem::action("Esci dalla vista affiancata", EndSplit),
@@ -191,6 +194,7 @@ fn set_menus(cx: &mut App) {
                 .checked(pip_in_sidebar),
             MenuItem::separator(),
             MenuItem::action("Aggiungi o togli dai preferiti", ToggleFavorite),
+            MenuItem::action("Aggiungi o togli dai segnalibri", ToggleBookmark),
         ]),
         Menu::new("Sviluppo").items([
             MenuItem::action("Strumenti per sviluppatori", ShowInspector),

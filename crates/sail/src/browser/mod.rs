@@ -10,6 +10,8 @@
 mod arc;
 mod compact;
 mod day_panel;
+mod bookmarks_panel;
+mod note_page;
 mod devtools;
 mod folders;
 mod interface;
@@ -115,9 +117,17 @@ actions!(
         ShowTime,
         ChooseBackdropPicture,
         GoHome,
-        ToggleOutlines
+        ToggleOutlines,
+        ToggleBookmark,
+        ShowBookmarks
     ]
 );
+
+/// A command of the day's panels and their menus: `filter:<list>`,
+/// `priority:<id>:<n>`, `bm-move:<id>:<folder>`…
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct DayCommand(pub String);
 
 // What the right-click menus do, each on the item it was opened on.
 
@@ -664,10 +674,11 @@ pub struct Browser {
     pub day_panel: Option<day_panel::DayPanel>,
     day_inputs: Option<day_panel::DayInputs>,
     day_subscriptions: Vec<Subscription>,
+    /// What the day's panels remember: the list shown, the composer's
+    /// chips, the note open, the folders closed.
+    day: day_panel::DayState,
     /// The notes, as last read from their folder.
     notes: Vec<crate::notes::Note>,
-    /// A note's editor, open over the page.
-    note_editor: Option<Overlay>,
     /// The new tab's palette of themes, open, and when it last closed.
     theme_panel: Option<Overlay>,
     theme_panel_closed: Option<Instant>,
@@ -676,6 +687,10 @@ pub struct Browser {
     vault_closed: Option<Instant>,
     /// Where the new tab's search field is, as last drawn.
     start_search: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Where the new tab and each of its glasses were, as last drawn, for
+    /// the frost under them.
+    start_area: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    start_glass: std::rc::Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Sail's developer tools, at the right of the page.
     devtools: Option<devtools::Devtools>,
     /// Their edge is being dragged.
@@ -830,13 +845,15 @@ impl Browser {
             day_panel: None,
             day_inputs: None,
             day_subscriptions: Vec::new(),
+            day: Default::default(),
             notes: crate::notes::list(),
-            note_editor: None,
             theme_panel: None,
             theme_panel_closed: None,
             vault: None,
             vault_closed: None,
             start_search: Default::default(),
+            start_area: Default::default(),
+            start_glass: Default::default(),
             devtools: None,
             devtools_resizing: false,
             console_history: Vec::new(),
@@ -987,7 +1004,22 @@ impl Browser {
             }
             // An activity written in words, as typed in its panel.
             "activity" => {
-                crate::day::add_activity(&argument, cx);
+                crate::day::add_activity(&argument, Default::default(), cx);
+            }
+            // Words in the activities' composer, not yet added: its chips.
+            "compose" => {
+                self.show_day_panel(day_panel::DayPanel::Activities, window, cx);
+                if let Some(inputs) = &self.day_inputs {
+                    let input = inputs.activity.clone();
+                    input.update(cx, |input, cx| input.set_value(argument.clone(), window, cx));
+                }
+            }
+            // A block of the open note, to write in.
+            "note-edit" => self.debug_edit_block(argument.parse().unwrap_or(0), window, cx),
+            // The time panel's week, or today.
+            "time-week" => {
+                self.day.week = argument != "off";
+                cx.notify();
             }
             // The focus for these minutes, as its panel starts it.
             "focus" => {
@@ -1080,6 +1112,21 @@ impl Browser {
                     if !this.active_tab().is_some_and(Tab::opened) {
                         // The notes may have changed outside Sail.
                         this.notes = crate::notes::list();
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // The focus's ring, a second at a time while the time panel shows.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.day_panel == Some(day_panel::DayPanel::Time) && crate::day::focus(cx).is_some() {
                         cx.notify();
                     }
                 });
@@ -2675,7 +2722,18 @@ impl Browser {
         if settings.sidebar_compact {
             return compact::COMPACT_WIDTH;
         }
-        self.resizing.unwrap_or_else(|| settings.sidebar_width())
+        self.full_width(cx)
+    }
+
+    /// The whole sidebar's width: as dragged or set, wider while a note
+    /// is written in it.
+    pub fn full_width(&self, cx: &App) -> f32 {
+        let width = self.resizing.unwrap_or_else(|| cx.global::<Settings>().sidebar_width());
+        if self.day_panel == Some(day_panel::DayPanel::Notes) && self.day.note.is_some() {
+            width.max(note_page::NOTE_WIDTH)
+        } else {
+            width
+        }
     }
 
     // MARK: The site's settings
@@ -3038,6 +3096,28 @@ impl Browser {
 
     pub fn show_space_menu(&mut self, id: SpaceId, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.space_settings_menu(id, NativeMenu::new()).show(position, window, cx);
+    }
+
+    /// The spaces to go to, a new one, and this one's settings: from the
+    /// space's name at the top of the sidebar.
+    pub fn show_spaces_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let mut menu = NativeMenu::new();
+        for (index, space) in self.spaces.iter().enumerate() {
+            let label = match &space.icon {
+                Some(icon) => format!("{icon}  {}", space.name),
+                None => space.name.clone(),
+            };
+            menu = menu.menu_with_check(label, index == self.current, Box::new(DayCommand(format!("space:{index}"))));
+        }
+        menu = menu.separator().menu("Nuovo spazio", Box::new(NewSpace)).separator();
+        let id = self.current_space().id;
+        self.space_settings_menu(id, menu).show(position, window, cx);
+    }
+
+    /// A space's settings, added to a menu.
+    fn space_settings_menu(&self, id: SpaceId, menu: NativeMenu) -> NativeMenu {
         let space = self.spaces.iter().find(|space| space.id == id);
         let color = space.and_then(|space| space.color.clone());
         let emoji = space.and_then(|space| space.icon.clone());
@@ -3050,17 +3130,16 @@ impl Browser {
         for icon in crate::style::SPACE_ICONS {
             icons = icons.menu_with_check(*icon, emoji.as_deref() == Some(*icon), Box::new(SetSpaceIcon(id, Some((*icon).into()))));
         }
-        let menu = NativeMenu::new()
+        let menu = menu
             .menu("Rinomina spazio", Box::new(RenameSpace(id)))
             .submenu("Colore", colors)
             .submenu("Icona", icons)
             .menu_with_check("Cookie e accessi separati", own_profile, Box::new(ToggleSpaceProfile(id)));
-        let menu = if self.spaces.len() > 1 {
+        if self.spaces.len() > 1 {
             menu.separator().menu("Elimina spazio", Box::new(DeleteSpace(id)))
         } else {
             menu
-        };
-        menu.show(position, window, cx);
+        }
     }
 
     pub fn show_download_menu(&mut self, id: u64, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {

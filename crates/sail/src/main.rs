@@ -6,6 +6,7 @@
 mod adblock;
 mod archive;
 mod backdrop;
+mod bookmarks;
 mod browser;
 mod clock;
 mod day;
@@ -13,6 +14,7 @@ mod debug;
 mod downloads;
 mod extensions;
 mod find;
+mod frost;
 mod import;
 mod library;
 mod memory_log;
@@ -79,6 +81,7 @@ fn main() {
         memory_log::init(cx);
         stats::init(cx);
         day::init(cx);
+        bookmarks::init(cx);
         library::open_session(addresses, cx);
         debug::init(cx);
         cx.spawn(async move |cx| {

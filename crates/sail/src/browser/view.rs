@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
+    AnimationExt, AnyElement, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
     SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, img,
     linear_color_stop,
@@ -14,7 +14,7 @@ use sail_core::TabId;
 use sail_webkit::extensions::Action;
 
 use super::{
-    Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward, NewSpace,
+    Browser, DragPreview, DraggedTab, DropTarget, FocusAddress, GoBack, GoForward,
     NewTab, Reload, SpaceId, Tab, TogglePictureInPicture, ToggleSidebar, ZoomReset, place,
 };
 use sail_core::downloads::format_size;
@@ -37,6 +37,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_extensions(window);
         self.follow_page_in_view(window);
+        crate::frost::drop_stale(window);
+        // A note open in a panel no longer shown is written and closed.
+        if self.day_panel != Some(super::day_panel::DayPanel::Notes) && self.day.note.is_some() {
+            self.close_note(cx);
+        }
         let hidden = cx.global::<Settings>().sidebar_hidden;
         let width = self.sidebar_width_now(cx);
         let tint = if self.is_private() {
@@ -170,6 +175,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::on_dom_action))
             .on_action(cx.listener(Self::on_render))
             .on_action(cx.listener(Self::on_show_vault))
+            .on_action(cx.listener(Self::on_day_command))
+            .on_action(cx.listener(Self::on_toggle_bookmark))
+            .on_action(cx.listener(Self::on_show_bookmarks))
             // Dragging the docked video out of the sidebar detaches it; a
             // press without a drag goes back to its tab. Dragging the
             // sidebar's edge resizes it.
@@ -228,7 +236,7 @@ impl Render for Browser {
             self.width_motion = crate::motion::Motion::at(target);
         }
         let full = self.width_motion.follow(target, motion::SMOOTH, window);
-        let whole = self.resizing.unwrap_or_else(|| cx.global::<Settings>().sidebar_width());
+        let whole = self.full_width(cx);
         let compact_now = full < super::compact::COMPACT_SWAP;
         // Out for a moment at the window's edge, while hidden.
         let peek = self
@@ -455,7 +463,6 @@ impl Browser {
                     .flex_col()
                     .children(self.render_favorites(cx))
                     .child(self.render_space_header(cx))
-                    .child(self.render_new_tab_row(cx))
                     .children(self.render_space_tabs(cx))
                     // A space shown, or the tabs back from the downloads,
                     // come in from the left.
@@ -716,6 +723,19 @@ impl Browser {
                         .with_animation("pip-in", motion::entrance(), |button, delta| button.opacity(delta)),
                 )
             })
+            // The page is among the bookmarks: the star takes it away.
+            .when(url.as_deref().is_some_and(|url| crate::bookmarks::find(url, cx).is_some()), |bar| {
+                bar.child(
+                    address_button("address-bookmark", "icons/star-fill.svg", false)
+                        .tooltip(tip("Nei segnalibri   ⇧⌘D"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.on_toggle_bookmark(&super::ToggleBookmark, window, cx);
+                        }))
+                        .with_animation("bookmark-in", motion::entrance(), |button, delta| button.opacity(delta)),
+                )
+            })
             // What the adblock stopped here: a click shows it.
             .when(site && shield_on, |bar| {
                 let bounds = shield.clone();
@@ -857,32 +877,76 @@ impl Browser {
         )
     }
 
+    /// The space's name, a menu of the spaces; the others as dots when
+    /// there are more; + for a new tab. A tab dropped here comes to it.
     fn render_space_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let space = self.current_space();
         let id: SpaceId = space.id;
-        let can_delete = self.spaces.len() > 1;
         let renaming = self
             .renaming
             .as_ref()
             .filter(|renaming| renaming.space == id)
             .map(|renaming| renaming.input.clone());
-        let weak = cx.entity().downgrade();
-
+        let dots = self.spaces.iter().enumerate().filter(|_| self.spaces.len() > 1).map(|(index, space)| {
+            let current = index == self.current;
+            let space_id = space.id;
+            let lit = space.color.as_deref().and_then(style::hex).map(gpui::Hsla::from).unwrap_or(style::text());
+            div()
+                .id(("space", space.id as usize))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|dot| dot.bg(style::veil(0.07)))
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_space(index, window, cx)))
+                .drag_over::<DraggedTab>(|dot, _, _, _| dot.bg(style::accent().opacity(0.35)))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
+                    cx.stop_propagation();
+                    this.drop_tab(dragged.id, DropTarget::Space(space_id), window, cx);
+                }))
+                .child(match &space.icon {
+                    Some(emoji) => div()
+                        .text_size(px(11.))
+                        .opacity(if current { 1. } else { 0.45 })
+                        .child(emoji.clone())
+                        .into_any_element(),
+                    None => div()
+                        .rounded_full()
+                        .with_spring(
+                            ("dot", space_id as usize),
+                            SpringAnimation::new(motion::LIVELY).to(current),
+                            move |dot, phase| {
+                                dot.size(px(5. + 2. * phase.0.max(0.)))
+                                    .bg(phase.interpolate_clamped(style::faint(), lit))
+                            },
+                        )
+                        .into_any_element(),
+                })
+        });
         div()
             .id("space-header")
-            .group("space-header")
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     this.show_space_menu(id, event.position, window, cx);
                 }),
             )
+            .drag_over::<DraggedTab>(|header, _, _, _| header.bg(style::veil(0.08)))
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                let space = this.current_space().id;
+                this.drop_tab(dragged.id, DropTarget::Space(space), window, cx);
+            }))
             .mt(px(14.))
+            .mb(px(2.))
             .h(px(28.))
-            .px(px(10.))
+            .pl(px(10.))
+            .pr(px(2.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(2.))
+            .rounded(px(8.))
             .text_size(px(12.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(style::muted())
@@ -895,64 +959,48 @@ impl Browser {
                 None => div()
                     .id("space-name")
                     .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            this.start_rename(id, window, cx);
-                        }
-                    }))
-                    .child(match (&space.icon, self.is_private()) {
-                        (_, true) => format!("Finestra privata · {}", space.name),
-                        (Some(icon), false) => format!("{icon}  {}", space.name),
-                        (None, false) => space.name.clone(),
-                    })
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .hover(|name| name.text_color(style::text()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.show_spaces_menu(event.position, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(match (&space.icon, self.is_private()) {
+                                (_, true) => format!("Finestra privata · {}", space.name),
+                                (Some(icon), false) => format!("{icon}  {}", space.name),
+                                (None, false) => space.name.clone(),
+                            }),
+                    )
+                    .child(sized_icon("icons/chevron-down.svg", style::faint_text(), 12.))
                     .into_any_element(),
             })
-            .when(can_delete, |header| {
-                header.child(
-                    div()
-                        .id("delete-space")
-                        .size(px(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .invisible()
-                        .group_hover("space-header", |button| button.visible())
-                        .hover(|button| button.bg(style::veil(0.08)))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.delete_space(id, window, cx));
-                        })
-                        .child(icon("icons/trash.svg", style::faint())),
-                )
-            })
-    }
-
-    fn render_new_tab_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("new-tab")
-            .h(px(32.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .text_size(px(13.))
-            .text_color(style::muted())
-            .hover(|row| row.bg(style::veil(0.05)))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)))
-            .drag_over::<DraggedTab>(|row, _, _, _| row.bg(style::veil(0.08)))
-            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
-                let space = this.current_space().id;
-                this.drop_tab(dragged.id, DropTarget::Space(space), window, cx);
-            }))
-            .child(icon("icons/plus.svg", style::muted()))
-            .child("Nuova scheda")
+            .children(dots)
+            .child(
+                div()
+                    .id("new-tab")
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|button| button.bg(style::veil(0.08)))
+                    .tooltip(tip("Nuova scheda   ⌘T"))
+                    .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)))
+                    .child(icon("icons/plus.svg", style::muted())),
+            )
     }
 
     pub(super) fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1078,52 +1126,10 @@ impl Browser {
             })
     }
 
+    /// The bottom of the sidebar: the sections, the day's panels and the
+    /// downloads, each lit while it shows.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dots = self.spaces.iter().enumerate().map(|(index, space)| {
-            let current = index == self.current;
-            let space_id = space.id;
-            let emoji = space.icon.clone();
-            let lit = space.color.as_deref().and_then(style::hex).map(gpui::Hsla::from).unwrap_or(style::text());
-            div()
-                .id(("space", space.id as usize))
-                .size(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(|dot| dot.bg(style::veil(0.07)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.switch_space(index, window, cx);
-                }))
-                .drag_over::<DraggedTab>(|dot, _, _, _| dot.bg(style::accent().opacity(0.35)))
-                .on_drop(cx.listener(move |this, dragged: &DraggedTab, window, cx| {
-                    this.drop_tab(dragged.id, DropTarget::Space(space_id), window, cx);
-                }))
-                .active(|dot| dot.bg(style::veil(0.12)))
-                .child(match emoji {
-                    Some(emoji) => div()
-                        .text_size(px(13.))
-                        .child(emoji)
-                        .with_spring(
-                            ("dot", space_id as usize),
-                            SpringAnimation::new(motion::LIVELY).to(current),
-                            |icon, phase| icon.opacity(0.45 + 0.55 * phase.0.clamp(0., 1.)),
-                        )
-                        .into_any_element(),
-                    None => div()
-                        .rounded_full()
-                        .with_spring(
-                            ("dot", space_id as usize),
-                            SpringAnimation::new(motion::LIVELY).to(current),
-                            move |dot, phase| {
-                                dot.size(px(6. + 2. * phase.0.max(0.)))
-                                    .bg(phase.interpolate_clamped(style::faint(), lit))
-                            },
-                        )
-                        .into_any_element(),
-                })
-        });
+        use super::day_panel::DayPanel;
         let overall = cx.global::<Downloads>().overall();
         let downloads_button = div()
             .id("downloads")
@@ -1135,8 +1141,9 @@ impl Browser {
             .gap(px(2.))
             .rounded(px(7.))
             .cursor_pointer()
-            .when(self.downloads_open, |button| button.bg(style::veil(0.08)))
+            .when(self.downloads_open, |button| button.bg(style::veil(0.10)))
             .hover(|button| button.bg(style::veil(0.07)))
+            .tooltip(tip("Download   ⇧⌘J"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.downloads_open = !this.downloads_open;
                 this.day_panel = None;
@@ -1175,24 +1182,57 @@ impl Browser {
                     .absolute()
                     .size_full(),
             );
+        let due = crate::day::due_now(cx);
+        let panel_button = |panel: DayPanel, id: &'static str, path: &'static str, label: &'static str, badge: usize| {
+            let on = self.day_panel == Some(panel);
+            div()
+                .id(id)
+                .relative()
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(on, |button| button.bg(style::veil(0.10)))
+                .hover(|button| button.bg(style::veil(0.07)))
+                .tooltip(tip(label))
+                .on_click(cx.listener(move |this, _, window, cx| this.toggle_day_panel(panel, window, cx)))
+                .child(icon(path, if on { style::text() } else { style::muted() }))
+                .when(badge > 0, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(0.))
+                            .min_w(px(13.))
+                            .h(px(13.))
+                            .px(px(3.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(style::accent())
+                            .text_size(px(8.5))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(gpui::white())
+                            .child(SharedString::from(badge.min(99).to_string())),
+                    )
+                })
+        };
         div()
             .h(px(44.))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(12.))
-            .gap(px(4.))
-            .child(downloads_button)
+            .justify_between()
+            .px(px(10.))
             .child(sections_button)
-            .child(div().flex_1())
-            .children(dots)
-            .child(div().flex_1())
-            .child(icon_button(
-                "new-space",
-                "icons/plus.svg",
-                true,
-                cx.listener(|this, _, window, cx| this.on_new_space(&NewSpace, window, cx)),
-            ))
+            .child(panel_button(DayPanel::Activities, "bottom-activities", "icons/list-todo.svg", "Attività   ⇧⌘K", due))
+            .child(panel_button(DayPanel::Notes, "bottom-notes", "icons/file-text.svg", "Note   ⇧⌘E", 0))
+            .child(panel_button(DayPanel::Time, "bottom-time", "icons/timer.svg", "Tempo   ⇧⌘U", 0))
+            .child(panel_button(DayPanel::Bookmarks, "bottom-bookmarks", "icons/bookmark.svg", "Segnalibri   ⇧⌘B", 0))
+            .child(downloads_button)
     }
 
     /// Recent downloads, above the bottom bar: a click opens the file.
