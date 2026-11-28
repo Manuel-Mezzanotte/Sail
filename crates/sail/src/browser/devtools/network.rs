@@ -665,7 +665,7 @@ impl Browser {
         let time = crate::clock::now();
         let site = if tools.site.is_empty() { "pagina".to_string() } else { tools.site.clone() };
         let name = format!("{site}-{:04}{:02}{:02}-{:02}{:02}.har", time.year, time.month, time.day, time.hour, time.minute);
-        let folder = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads");
+        let folder = platform::downloads_dir();
         let path = folder.join(name);
         if let Ok(text) = serde_json::to_string_pretty(&har)
             && std::fs::write(&path, text).is_ok()

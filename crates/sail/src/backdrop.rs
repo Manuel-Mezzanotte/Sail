@@ -1,7 +1,7 @@
 //! What the new tab shows behind it: the sky of the hour, nothing, or a
 //! picture of the author's. A chosen picture is copied into Sail's data,
-//! made at most 2400 points wide with `sips` so it stays light in memory
-//! (any format macOS reads, HEIC included).
+//! made at most 2400 points wide by the system's crate so it stays light in
+//! memory (on the Mac any format macOS reads, HEIC included).
 
 use std::path::PathBuf;
 
@@ -98,26 +98,5 @@ fn copy_picture(source: &std::path::Path) -> Option<PathBuf> {
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let target = folder.join(format!("sfondo-{stamp}.jpg"));
-    // Smaller pictures stay as they are: `-Z` would enlarge them.
-    let size = std::process::Command::new("/usr/bin/sips")
-        .args(["-g", "pixelWidth", "-g", "pixelHeight"])
-        .arg(source)
-        .output()
-        .ok()?;
-    let largest = String::from_utf8_lossy(&size.stdout)
-        .lines()
-        .filter_map(|line| line.split(':').nth(1)?.trim().parse::<u32>().ok())
-        .max()?;
-    let mut command = std::process::Command::new("/usr/bin/sips");
-    command.args(["-s", "format", "jpeg", "-s", "formatOptions", "88"]);
-    if largest > LARGEST {
-        command.args(["-Z", &LARGEST.to_string()]);
-    }
-    let done = command
-        .arg(source)
-        .arg("--out")
-        .arg(&target)
-        .output()
-        .ok()?;
-    (done.status.success() && target.exists()).then_some(target)
+    platform::images::to_jpeg(source, &target, LARGEST).then_some(target)
 }

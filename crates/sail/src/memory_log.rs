@@ -119,7 +119,7 @@ pub fn show() {
     let dir = folder();
     let csv = dir.join("memory-log.csv");
     let target = if csv.exists() { csv } else { dir };
-    let _ = std::process::Command::new("/usr/bin/open").arg(target).status();
+    platform::files::open(&target);
 }
 
 /// When Sail started, for the minutes since launch.

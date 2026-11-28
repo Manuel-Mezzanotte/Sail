@@ -12,9 +12,12 @@
 pub mod dialogs;
 mod downloads;
 pub mod extensions;
+pub mod files;
 pub mod hotkey;
+pub mod images;
 mod mac;
 pub mod overlays;
+pub mod passwords;
 pub mod processes;
 mod rules;
 pub mod system;

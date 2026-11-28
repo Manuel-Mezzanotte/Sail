@@ -1,6 +1,6 @@
 //! What Sail keeps for the author, in a window of glass over the page:
 //! the extensions (each with its icon, its name and a switch to turn it
-//! off without removing it) and the passwords kept in the Mac's keychain
+//! off without removing it) and the passwords kept in the system's keychain
 //! (each to show, copy or forget).
 
 use std::time::Instant;
@@ -15,7 +15,8 @@ use super::Browser;
 use crate::services::Favicons;
 use crate::style;
 use crate::widgets::{site_icon, sized_icon};
-use crate::{extensions, overlay, passwords};
+use crate::{extensions, overlay};
+use platform::passwords;
 
 const WIDTH: f32 = 440.;
 const HEIGHT: f32 = 520.;

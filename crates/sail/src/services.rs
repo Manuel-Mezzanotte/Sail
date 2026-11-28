@@ -176,28 +176,13 @@ fn host_key(url: &str) -> Option<String> {
         .then_some(host)
 }
 
-/// Downloads with curl and converts with sips, both part of macOS: any
-/// format WebKit's sites use (ICO, PNG, JPEG) becomes a 64-pixel PNG.
+/// Downloads the icon and makes it a 64-pixel PNG, from any format the
+/// sites use (ICO, PNG, JPEG).
 fn download_icon(url: &str, path: &Path) -> bool {
     let raw = path.with_extension("download");
-    let fetched = std::process::Command::new("/usr/bin/curl")
-        .args(["-fsL", "--max-time", "15", "--max-filesize", "2000000", "-o"])
-        .arg(&raw)
-        .arg(url)
-        .status()
-        .is_ok_and(|status| status.success());
-    let converted = fetched
-        && std::process::Command::new("/usr/bin/sips")
-            .args(["-s", "format", "png", "-Z", "64"])
-            .arg(&raw)
-            .arg("--out")
-            .arg(path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
+    let converted = platform::files::download(url, &raw, 15, Some(2_000_000)) && platform::images::to_png(&raw, path, 64);
     let _ = std::fs::remove_file(&raw);
-    converted && path.exists()
+    converted
 }
 
 #[cfg(test)]

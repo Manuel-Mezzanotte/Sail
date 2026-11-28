@@ -166,7 +166,7 @@ pub fn finished(id: u64, cx: &mut App) {
         item.total = item.received;
         item.status = Status::Done;
         if let Some(path) = &item.path {
-            mark_quarantined(path);
+            platform::files::mark_downloaded(path);
         }
     }
     downloads.save();
@@ -265,31 +265,16 @@ async fn poll(cx: &mut AsyncApp) {
     }
 }
 
-/// Marks a file as downloaded from the internet, as Safari does, so macOS
-/// checks it before it first opens.
-fn mark_quarantined(path: &Path) {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default();
-    let _ = std::process::Command::new("/usr/bin/xattr")
-        .args(["-w", "com.apple.quarantine", &format!("0081;{seconds:08x};Sail;")])
-        .arg(path)
-        .status();
-}
-
 /// Opens a downloaded file with its app.
 pub fn open(path: &Path) {
-    let _ = std::process::Command::new("/usr/bin/open").arg(path).status();
+    platform::files::open(path);
 }
 
 /// Shows a downloaded file in the Finder.
 pub fn reveal(path: &Path) {
-    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).status();
+    platform::files::reveal(path);
 }
 
 pub fn open_folder() {
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg(platform::downloads_dir())
-        .status();
+    platform::files::open(&platform::downloads_dir());
 }

@@ -2,8 +2,6 @@
 //! of its bookmarks bar (as favorites), the tabs saved in Arc's sidebar
 //! (as history). Each says what it brought, for the settings to show.
 
-use std::path::PathBuf;
-
 use gpui::App;
 
 use crate::library;
@@ -12,14 +10,9 @@ use crate::services::HistoryStore;
 /// Favorites brought from a bookmarks bar, at most.
 const MOST_FAVORITES: usize = 12;
 
-fn support(path: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support").join(path)
-}
-
 /// Chrome's history and bookmarks bar.
 pub fn from_chrome(cx: &mut App) -> String {
-    let profile = support("Google/Chrome/Default");
+    let profile = platform::files::chrome_profile();
     if !profile.is_dir() {
         return "Chrome non è installato, o non ha un profilo.".into();
     }
@@ -46,7 +39,7 @@ pub fn from_chrome(cx: &mut App) -> String {
 
 /// The tabs kept in Arc's sidebar, into the history.
 pub fn from_arc(cx: &mut App) -> String {
-    let Ok(json) = std::fs::read_to_string(support("Arc/StorableSidebar.json")) else {
+    let Ok(json) = std::fs::read_to_string(platform::files::arc_sidebar()) else {
         return "Arc non è installato, o non ha schede salvate.".into();
     };
     let now = crate::services::now_seconds();

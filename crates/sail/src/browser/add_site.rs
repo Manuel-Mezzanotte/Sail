@@ -158,14 +158,7 @@ impl AddSiteWindow {
                 // when it is ready.
                 let out = crate::library::favorite_icons().join(format!("{id}-{}.png", crate::services::now_seconds()));
                 let work = cx.background_executor().spawn(async move {
-                    std::process::Command::new("/usr/bin/sips")
-                        .args(["-s", "format", "png", "-Z", "128"])
-                        .arg(&path)
-                        .arg("--out")
-                        .arg(&out)
-                        .output()
-                        .is_ok_and(|output| output.status.success())
-                        .then_some(out)
+                    platform::images::to_png(&path, &out, 128).then_some(out)
                 });
                 cx.spawn(async move |_, cx| {
                     let made = work.await;

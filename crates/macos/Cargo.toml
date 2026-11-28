@@ -19,6 +19,7 @@ objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
 objc2-web-kit.workspace = true
 dispatch2 = "0.3"
+security-framework = "3.7"
 
 [lints]
 workspace = true

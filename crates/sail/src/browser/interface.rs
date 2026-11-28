@@ -73,7 +73,7 @@ impl Browser {
                 format!("// Boost di {site}: questo script gira in ogni pagina del sito, quando ha finito di caricare.\n"),
             );
         }
-        let _ = std::process::Command::new("/usr/bin/open").arg("-e").arg(&css).arg(&script).status();
+        platform::files::edit_text(&[&css, &script]);
     }
 
     /// Gives a page that finished loading its site's Boost, once.
@@ -100,8 +100,9 @@ impl Browser {
         }
     }
 
-    /// «Aggiungi al Dock»: a small app in ~/Applications that opens the
-    /// site in Sail, with its icon; the Finder shows it, to drag to the Dock.
+    /// «Aggiungi al Dock»: a small app that opens the site in Sail, with its
+    /// icon, made by the system's crate; the Finder shows it, to drag to the
+    /// Dock.
     pub(super) fn on_add_to_dock(&mut self, _: &AddToDock, _: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().filter(|tab| tab.opened()) else { return };
         let Some(site) = site_of(&tab.url) else { return };
@@ -111,33 +112,9 @@ impl Browser {
             .filter(|character| !matches!(character, '/' | ':' | '\\'))
             .take(40)
             .collect();
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let app = home.join("Applications").join(format!("{}.app", name.trim()));
-        let contents = app.join("Contents");
-        let _ = std::fs::create_dir_all(contents.join("MacOS"));
-        let _ = std::fs::create_dir_all(contents.join("Resources"));
-        let identifier: String = site.chars().filter(|character| character.is_ascii_alphanumeric() || *character == '.').collect();
-        let plist = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-             <plist version=\"1.0\"><dict><key>CFBundleName</key><string>{name}</string>\
-             <key>CFBundleIdentifier</key><string>com.manuelmezzanotte.sail.app.{identifier}</string>\
-             <key>CFBundleExecutable</key><string>apri</string><key>CFBundlePackageType</key><string>APPL</string>\
-             <key>CFBundleIconFile</key><string>icona</string></dict></plist>\n",
-            name = name.trim().replace('&', "&amp;").replace('<', "&lt;"),
-        );
-        let _ = std::fs::write(contents.join("Info.plist"), plist);
-        let url = tab.url.replace('\'', "%27");
-        let launcher = contents.join("MacOS/apri");
-        let _ = std::fs::write(&launcher, format!("#!/bin/sh\nexec /usr/bin/open -b com.manuelmezzanotte.sail '{url}'\n"));
-        let _ = std::process::Command::new("/bin/chmod").arg("+x").arg(&launcher).status();
-        if let Some(icon) = crate::services::Favicons::for_page(cx, &tab.url) {
-            let _ = std::process::Command::new("/usr/bin/sips")
-                .args(["-z", "256", "256", "-s", "format", "icns"])
-                .arg(&icon)
-                .arg("--out")
-                .arg(contents.join("Resources/icona.icns"))
-                .output();
+        let icon = crate::services::Favicons::for_page(cx, &tab.url);
+        if let Some(app) = platform::system::add_site_app(name.trim(), &site, &tab.url, icon.as_deref()) {
+            platform::files::reveal(&app);
         }
-        let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&app).status();
     }
 }

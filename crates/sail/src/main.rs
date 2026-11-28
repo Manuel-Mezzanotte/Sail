@@ -24,7 +24,6 @@ mod overlay;
 mod notes;
 mod palette;
 mod popover;
-mod passwords;
 mod paths;
 mod peek;
 mod services;

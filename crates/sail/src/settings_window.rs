@@ -785,11 +785,11 @@ impl SettingsView {
                 }))
             });
 
-        let apps: Vec<AnyElement> = [("Google Chrome", "/Applications/Google Chrome.app", "chrome"), ("Arc", "/Applications/Arc.app", "arc")]
+        let apps: Vec<AnyElement> = [("Google Chrome", "chrome"), ("Arc", "arc")]
             .into_iter()
-            .filter(|(_, path, _)| std::path::Path::new(path).exists())
-            .map(|(name, path, which)| {
-                let icon = app_icon(path, cx);
+            .filter(|(name, _)| platform::files::installed_app(name).is_some())
+            .map(|(name, which)| {
+                let icon = app_icon(name, cx);
                 div()
                     .w(px(APP_CARD))
                     .p(px(16.))
@@ -820,7 +820,7 @@ impl SettingsView {
         };
 
         let is_app = platform::system::is_app();
-        let sail_icon = app_icon("/Applications/Sail.app", cx);
+        let sail_icon = app_icon("Sail", cx);
         let (title, line): (&str, &str) = if self.default_browser {
             ("Sail è il browser predefinito", "I link delle altre app si aprono qui.")
         } else if is_app {
@@ -1312,7 +1312,7 @@ impl SettingsView {
             div()
                 .flex()
                 .child(button("reveal-extensions", "Cartella delle estensioni", true, false, |_, _, _| {
-                    let _ = std::process::Command::new("/usr/bin/open").arg(extensions::folder()).status();
+                    platform::files::open(&extensions::folder());
                 }))
                 .into_any_element(),
         ]
@@ -1323,7 +1323,7 @@ impl SettingsView {
     fn render_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let folder = paths::data_dir();
         let shown: SharedString = folder.to_string_lossy().replace(&std::env::var("HOME").unwrap_or_default(), "~").into();
-        let icon = app_icon("/Applications/Sail.app", cx);
+        let icon = app_icon("Sail", cx);
         vec![
             div()
                 .pt(px(10.))
@@ -1349,7 +1349,7 @@ impl SettingsView {
                 "Cartella dei dati",
                 Some(&*shown),
                 button("reveal-data", "Mostra nel Finder", true, false, |_, _, _| {
-                    let _ = std::process::Command::new("/usr/bin/open").arg(paths::data_dir()).status();
+                    platform::files::open(&paths::data_dir());
                 })
                 .into_any_element(),
             )]),
@@ -1941,26 +1941,21 @@ thread_local! {
     static APP_ICONS_TRIED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
-/// An app's icon as a small PNG in Sail's data, made once from its bundle
-/// with `sips` in the background; none while it is made.
+/// An installed app's icon (`Google Chrome`, `Arc`, `Sail`) as a small PNG
+/// in Sail's data, made once in the background; none while it is made.
 fn app_icon(app: &str, cx: &mut App) -> Option<PathBuf> {
-    let name: String = std::path::Path::new(app)
-        .file_stem()?
-        .to_string_lossy()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
+    let name: String = app.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let out = paths::data_subdir("app-icons").join(format!("{name}.png"));
     if out.exists() {
         return Some(out);
     }
-    if !std::path::Path::new(app).exists() || !APP_ICONS_TRIED.with_borrow_mut(|tried| tried.insert(name)) {
+    let app = platform::files::installed_app(app)?;
+    if !APP_ICONS_TRIED.with_borrow_mut(|tried| tried.insert(name)) {
         return None;
     }
-    let app = PathBuf::from(app);
     let work = cx.background_executor().spawn({
         let out = out.clone();
-        async move { make_app_icon(&app, &out) }
+        async move { platform::images::app_icon(&app, &out) }
     });
     cx.spawn(async move |cx| {
         if work.await {
@@ -1971,25 +1966,3 @@ fn app_icon(app: &str, cx: &mut App) -> Option<PathBuf> {
     None
 }
 
-/// The bundle's `.icns` (named in its Info.plist) as a 128-pixel PNG.
-fn make_app_icon(app: &std::path::Path, out: &std::path::Path) -> bool {
-    let plist = app.join("Contents/Info.plist");
-    let named = std::process::Command::new("/usr/libexec/PlistBuddy")
-        .args(["-c", "Print :CFBundleIconFile"])
-        .arg(&plist)
-        .output()
-        .ok()
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|name| !name.is_empty());
-    let Some(named) = named else { return false };
-    let file = if named.ends_with(".icns") { named } else { format!("{named}.icns") };
-    let icns = app.join("Contents/Resources").join(file);
-    std::process::Command::new("/usr/bin/sips")
-        .args(["-s", "format", "png", "--resampleWidth", "128"])
-        .arg(&icns)
-        .arg("--out")
-        .arg(out)
-        .output()
-        .is_ok_and(|output| output.status.success())
-        && out.exists()
-}

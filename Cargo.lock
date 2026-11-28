@@ -5388,7 +5388,6 @@ dependencies = [
  "raw-window-handle",
  "sail-core",
  "sail-macos",
- "security-framework",
  "serde",
  "serde_json",
  "url",
@@ -5417,6 +5416,7 @@ dependencies = [
  "objc2-web-kit",
  "sail-core",
  "sail-web",
+ "security-framework",
  "serde_json",
  "url",
 ]

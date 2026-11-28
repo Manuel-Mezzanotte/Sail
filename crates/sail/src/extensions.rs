@@ -235,19 +235,12 @@ fn set_status(status: &str, cx: &mut App) {
     cx.update_global::<Extensions, _>(|extensions, _| extensions.status = Some(status.to_string()));
 }
 
-/// Downloads the `.crx`, takes the ZIP out of it and unpacks it into `dir`,
-/// with curl and ditto, both part of macOS.
+/// Downloads the `.crx`, takes the ZIP out of it and unpacks it into `dir`.
 fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
     let work = std::env::temp_dir().join(format!("sail-extension-{id}"));
     let _ = std::fs::create_dir_all(&work);
     let crx = work.join("extension.crx");
-    let fetched = std::process::Command::new("/usr/bin/curl")
-        .args(["-fsL", "--max-time", "60", "--max-filesize", "100000000", "-o"])
-        .arg(&crx)
-        .arg(chrome_store_download(id))
-        .status()
-        .is_ok_and(|status| status.success());
-    if !fetched {
+    if !platform::files::download(&chrome_store_download(id), &crx, 60, Some(100_000_000)) {
         return Err("Lo scaricamento non è riuscito.".into());
     }
     let bytes = std::fs::read(&crx).map_err(|error| error.to_string())?;
@@ -255,12 +248,7 @@ fn download_and_unpack(id: &str, dir: &Path) -> Result<(), String> {
     let zip = work.join("extension.zip");
     std::fs::write(&zip, &bytes[offset..]).map_err(|error| error.to_string())?;
     let _ = std::fs::create_dir_all(dir);
-    let unpacked = std::process::Command::new("/usr/bin/ditto")
-        .args(["-x", "-k"])
-        .arg(&zip)
-        .arg(dir)
-        .status()
-        .is_ok_and(|status| status.success());
+    let unpacked = platform::files::unzip(&zip, dir);
     let _ = std::fs::remove_file(&crx);
     let _ = std::fs::remove_file(&zip);
     let _ = std::fs::remove_dir(&work);

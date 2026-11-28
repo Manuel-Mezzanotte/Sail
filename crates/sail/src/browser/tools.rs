@@ -232,7 +232,7 @@ impl Browser {
         if !settings.save_passwords || self.is_private() || settings.never_save_passwords.contains(&host) {
             return;
         }
-        if crate::passwords::password(&host, &user).as_deref() == Some(password.as_str()) {
+        if platform::passwords::password(&host, &user).as_deref() == Some(password.as_str()) {
             return;
         }
         let Some(window) = platform::dialogs::host_window(self.host) else { return };
@@ -246,7 +246,7 @@ impl Browser {
         platform::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
             match chosen {
                 Some(0) => {
-                    crate::passwords::save(&host, &user, &password);
+                    platform::passwords::save(&host, &user, &password);
                 }
                 Some(2) => app.update(|cx| {
                     crate::settings::update(cx, |settings| settings.never_save_passwords.push(host));
@@ -262,7 +262,7 @@ impl Browser {
         if self.active != Some(tab) {
             return;
         }
-        let accounts = crate::passwords::accounts(&host);
+        let accounts = platform::passwords::accounts(&host);
         if accounts.is_empty() {
             return;
         }
@@ -282,7 +282,7 @@ impl Browser {
 
     pub(super) fn on_fill_login(&mut self, action: &super::FillLogin, window: &mut Window, cx: &mut Context<Self>) {
         let super::FillLogin(tab, host, user) = action;
-        let Some(password) = crate::passwords::password(host, user) else { return };
+        let Some(password) = platform::passwords::password(host, user) else { return };
         if let Some(web) = self.tab(*tab).and_then(|tab| tab.web.clone()) {
             web.fill_login(user, &password);
             web.focus();

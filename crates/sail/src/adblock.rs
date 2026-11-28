@@ -167,12 +167,7 @@ fn refresh(source: &FilterSource, path: &Path) -> Option<String> {
         .and_then(|modified| SystemTime::now().duration_since(modified).ok());
     if age.is_none_or(|age| age > LIST_MAX_AGE) {
         let temporary = path.with_extension("download");
-        let downloaded = std::process::Command::new("/usr/bin/curl")
-            .args(["-fsSL", "--max-time", "60", "-o"])
-            .arg(&temporary)
-            .arg(source.url)
-            .status()
-            .is_ok_and(|status| status.success());
+        let downloaded = platform::files::download(source.url, &temporary, 60, None);
         if downloaded {
             let _ = std::fs::rename(&temporary, path);
         } else {

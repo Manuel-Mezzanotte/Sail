@@ -1,4 +1,5 @@
-//! Where Sail keeps its files: `~/Library/Application Support/Sail`, or the
+//! Where Sail keeps its files: the folder `Sail` where the system's apps
+//! keep their data (`~/Library/Application Support` on the Mac), or the
 //! folder in `SAIL_DATA_DIR`, which tests and trial runs use so they never
 //! touch the real session, history and downloads.
 
@@ -7,10 +8,7 @@ use std::path::PathBuf;
 pub fn data_dir() -> PathBuf {
     let dir = match std::env::var_os("SAIL_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            home.join("Library/Application Support/Sail")
-        }
+        None => platform::files::data_home().join("Sail"),
     };
     let _ = std::fs::create_dir_all(&dir);
     dir

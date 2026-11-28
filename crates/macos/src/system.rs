@@ -231,3 +231,35 @@ pub fn show_about_panel() {
     let app = NSApplication::sharedApplication(mtm);
     unsafe { app.orderFrontStandardAboutPanel(None) };
 }
+
+/// «Aggiungi al Dock»: a small app in `~/Applications` named `name`, with
+/// the site's icon if there is one, that opens `url` in Sail. Gives the
+/// app, for the Finder to show it and the user to drag it to the Dock.
+pub fn add_site_app(name: &str, site: &str, url: &str, icon: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let app = home.join("Applications").join(format!("{name}.app"));
+    let contents = app.join("Contents");
+    std::fs::create_dir_all(contents.join("MacOS")).ok()?;
+    std::fs::create_dir_all(contents.join("Resources")).ok()?;
+    let identifier: String = site.chars().filter(|character| character.is_ascii_alphanumeric() || *character == '.').collect();
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>CFBundleName</key><string>{name}</string>\
+         <key>CFBundleIdentifier</key><string>com.manuelmezzanotte.sail.app.{identifier}</string>\
+         <key>CFBundleExecutable</key><string>apri</string><key>CFBundlePackageType</key><string>APPL</string>\
+         <key>CFBundleIconFile</key><string>icona</string></dict></plist>\n",
+        name = name.replace('&', "&amp;").replace('<', "&lt;"),
+    );
+    std::fs::write(contents.join("Info.plist"), plist).ok()?;
+    let url = url.replace('\'', "%27");
+    let launcher = contents.join("MacOS/apri");
+    std::fs::write(&launcher, format!("#!/bin/sh\nexec /usr/bin/open -b com.manuelmezzanotte.sail '{url}'\n")).ok()?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).ok()?;
+    }
+    if let Some(icon) = icon {
+        crate::images::to_app_icon(icon, &contents.join("Resources/icona.icns"));
+    }
+    Some(app)
+}
