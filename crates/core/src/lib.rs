@@ -7,6 +7,7 @@ pub mod adblock;
 mod address;
 pub mod day;
 pub mod downloads;
+pub mod extension_compat;
 pub mod extensions;
 pub mod history;
 pub mod import;

@@ -262,6 +262,11 @@ pub fn load(dir: &Path, id: &str, done: impl FnOnce(Result<Extension, String>) +
         return done(Err("Questa versione di macOS non ha le estensioni di WebKit (serve macOS 15.4).".into()));
     };
     FOLDERS.with(|folders| folders.borrow_mut().insert(id.to_string(), dir.to_path_buf()));
+    // What WebKit lacks of Chrome's API, added to the extension's pages and
+    // background before they run.
+    if let Err(error) = sail_core::extension_compat::prepare(dir) {
+        eprintln!("sail: extension {id}: {error}");
+    }
     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&dir.to_string_lossy()), true);
     let id = id.to_string();
     let dir = dir.to_path_buf();
