@@ -193,7 +193,7 @@ impl Popover {
 
     fn render_sections(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>();
-        let (compact, theme) = (settings.sidebar_compact, settings.theme.clone());
+        let (compact, theme, custom) = (settings.sidebar_compact, settings.theme.clone(), settings.custom_theme);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, section) in SECTIONS_TOP.iter().enumerate() {
             rows.push(self.row(("top", index), section.icon, section.label, section.keys, false, section.action, cx));
@@ -209,7 +209,7 @@ impl Popover {
             cx,
         ));
         rows.push(separator());
-        rows.push(render_themes(&theme, cx));
+        rows.push(render_themes(&theme, custom, cx));
         rows.push(separator());
         for (index, section) in SECTIONS_BOTTOM.iter().enumerate() {
             rows.push(self.row(("bottom", index), section.icon, section.label, section.keys, false, section.action, cx));
@@ -399,7 +399,15 @@ fn separator() -> AnyElement {
 }
 
 /// The three themes as little skies to pick.
-fn render_themes(current: &str, cx: &mut Context<Popover>) -> AnyElement {
+fn render_themes(current: &str, custom: settings::CustomTheme, cx: &mut Context<Popover>) -> AnyElement {
+    // The author's own, after Sail's three.
+    let made = custom.style();
+    let own = (
+        "custom",
+        "Tuo",
+        u32::from(made.surface(style::DESK_TOP).unwrap_or_default()),
+        u32::from(made.surface(style::DESK_BOTTOM).unwrap_or_default()),
+    );
     let current = if current == "system" {
         if style::is_light() { "light" } else { "dark" }
     } else {
@@ -411,7 +419,7 @@ fn render_themes(current: &str, cx: &mut Context<Popover>) -> AnyElement {
         .flex()
         .items_center()
         .px(px(4.))
-        .children(THEMES.iter().map(|&(id, name, top, bottom)| {
+        .children(THEMES.iter().copied().chain(std::iter::once(own)).map(|(id, name, top, bottom)| {
             let chosen = current == id;
             div()
                 .id(SharedString::from(format!("theme-{id}")))

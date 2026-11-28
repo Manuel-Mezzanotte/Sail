@@ -69,9 +69,11 @@ pub struct Settings {
     pub save_passwords: bool,
     /// Sites where Sail never offers to keep a password.
     pub never_save_passwords: Vec<String>,
-    /// `dark` (Mezzanotte), `sky` (Cielo), `light`, or `system` to follow
-    /// macOS between the dark and the light one.
+    /// `dark` (Mezzanotte), `sky` (Cielo), `light`, `system` to follow
+    /// macOS between the dark and the light one, or `custom` (the author's).
     pub theme: String,
+    /// The author's own theme, from the new tab's palette.
+    pub custom_theme: CustomTheme,
     /// What the new tab shows behind it: `sky`, `none`, or `image`.
     pub new_tab_background: String,
     /// How wide the developer tools are, as last dragged.
@@ -116,6 +118,7 @@ impl Default for Settings {
             save_passwords: true,
             never_save_passwords: Vec::new(),
             theme: "dark".into(),
+            custom_theme: CustomTheme::default(),
             glass: true,
             focus_sites: None,
             focus_until: None,
@@ -125,6 +128,33 @@ impl Default for Settings {
             devtools_width: None,
             devtools_devices: Vec::new(),
         }
+    }
+}
+
+/// A theme of the author's: its color (hue, 0–360), how strong (0–1), how
+/// light (0–1: light from one half up, with dark words), how much the
+/// window's shade goes down (0–1), and how far its color turns at the
+/// bottom (degrees, −180–180).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomTheme {
+    pub hue: f32,
+    pub saturation: f32,
+    pub lightness: f32,
+    pub gradient: f32,
+    pub shift: f32,
+}
+
+impl Default for CustomTheme {
+    /// Mezzanotte's, to start from.
+    fn default() -> Self {
+        Self { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0. }
+    }
+}
+
+impl CustomTheme {
+    pub fn style(self) -> crate::style::Custom {
+        crate::style::Custom { hue: self.hue, saturation: self.saturation, lightness: self.lightness, gradient: self.gradient, shift: self.shift }
     }
 }
 
@@ -180,13 +210,16 @@ pub fn apply_theme(cx: &mut App) {
 
 /// What WebKit's side needs to know of the settings.
 fn apply(settings: &Settings) {
+    let custom = settings.theme == "custom";
     let light = match settings.theme.as_str() {
         "light" => true,
         "system" => !sail_webkit::system::prefers_dark(),
+        "custom" => settings.custom_theme.lightness >= 0.5,
         _ => false,
     };
     crate::style::set_light(light);
     crate::style::set_sky(settings.theme == "sky");
+    crate::style::set_custom(custom.then(|| settings.custom_theme.style()));
     crate::style::set_glass(settings.glass);
     sail_webkit::set_navigation_options(settings.strip_tracking, settings.upgrade_https);
     sail_webkit::set_ask_where(settings.ask_download_location);
@@ -217,6 +250,15 @@ pub fn init(cx: &mut App) {
 
 /// Changes the settings and writes them down; windows observing them
 /// follow.
+/// A change shown at once but not written yet (a slider being dragged);
+/// `update` writes it.
+pub fn preview(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    cx.update_global::<Settings, _>(|settings, _| {
+        change(settings);
+        apply(settings);
+    });
+}
+
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     cx.update_global::<Settings, _>(|settings, _| {
         change(settings);

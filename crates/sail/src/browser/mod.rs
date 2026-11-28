@@ -15,6 +15,7 @@ mod folders;
 mod interface;
 mod start;
 mod start_cards;
+mod theme_panel;
 mod tools;
 mod view;
 
@@ -661,6 +662,8 @@ pub struct Browser {
     notes: Vec<crate::notes::Note>,
     /// A note's editor, open over the page.
     note_editor: Option<Overlay>,
+    /// The new tab's palette of themes, open.
+    theme_panel: Option<theme_panel::ThemePanel>,
     /// Sail's developer tools, at the right of the page.
     devtools: Option<devtools::Devtools>,
     /// Their edge is being dragged.
@@ -817,6 +820,7 @@ impl Browser {
             day_subscriptions: Vec::new(),
             notes: crate::notes::list(),
             note_editor: None,
+            theme_panel: None,
             devtools: None,
             devtools_resizing: false,
             console_history: Vec::new(),
@@ -922,6 +926,20 @@ impl Browser {
                 "sky" | "painting" | "none" | "image" => crate::backdrop::set(&argument, cx),
                 path => crate::backdrop::use_picture(std::path::PathBuf::from(path), cx),
             },
+            // The new tab's palette: open, a ready theme by number, a slider
+            // (`theme-knob <number> <value>`).
+            "theme-panel" => self.toggle_theme_panel(window, cx),
+            "theme-ready" => {
+                if let Ok(index) = argument.trim().parse::<usize>() {
+                    self.debug_ready_theme(index, window, cx);
+                }
+            }
+            "theme-knob" => {
+                let mut words = argument.split_whitespace();
+                if let (Some(Ok(index)), Some(Ok(value))) = (words.next().map(str::parse::<usize>), words.next().map(str::parse::<f32>)) {
+                    self.debug_knob(index, value, cx);
+                }
+            }
             // Sail's developer tools: a pane to show, or code for the console.
             "devtools" => {
                 if self.devtools.is_none() {

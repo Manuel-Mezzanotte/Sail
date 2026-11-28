@@ -145,7 +145,35 @@ impl Browser {
             )
             .child(self.render_chips(cx))
             .child(self.render_backdrop_button(cx))
+            .child(self.render_theme_button(cx))
+            .children(self.render_theme_panel(cx))
             .into_any_element()
+    }
+
+    /// The button beside the backdrop's that opens the palette of themes.
+    fn render_theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.theme_panel.is_some();
+        glass(div())
+            .id("theme-button")
+            .absolute()
+            .top(px(14.))
+            .right(px(54.))
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .when(open, |button| button.bg(glass_hover()))
+            .hover(|button| button.bg(glass_hover()))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_theme_panel(window, cx);
+                }),
+            )
+            .child(sized_icon("icons/palette.svg", light(0.8), 15.))
     }
 
     /// The button in the corner that changes the backdrop.

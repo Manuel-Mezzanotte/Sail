@@ -52,6 +52,56 @@ thread_local! {
     static SKY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The window is glass (see `Settings::glass`).
     static GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// The author's own theme is on.
+    static CUSTOM: std::cell::Cell<Option<Custom>> = const { std::cell::Cell::new(None) };
+}
+
+/// A theme of the author's (see `settings::CustomTheme`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Custom {
+    pub hue: f32,
+    pub saturation: f32,
+    pub lightness: f32,
+    pub gradient: f32,
+    pub shift: f32,
+}
+
+impl Custom {
+    fn light(self) -> bool {
+        self.lightness >= 0.5
+    }
+
+    /// The window's surfaces in this theme.
+    pub fn surface(self, hex: u32) -> Option<Rgba> {
+        let hue = self.hue.rem_euclid(360.) / 360.;
+        let turned = (self.hue + self.shift).rem_euclid(360.) / 360.;
+        let (saturation, lightness, gradient) = (self.saturation.clamp(0., 1.), self.lightness.clamp(0.02, 0.98), self.gradient.clamp(0., 1.));
+        let light = self.light();
+        let color = match hex {
+            DESK_TOP => hsla(hue, saturation, lightness, 1.),
+            DESK_BOTTOM if light => hsla(turned, saturation, (lightness - gradient * 0.2).max(0.3), 1.),
+            DESK_BOTTOM => hsla(turned, saturation * 0.92, lightness * (1. - gradient * 0.7), 1.),
+            PANEL if light => hsla(hue, saturation * 0.25, 0.99, 1.),
+            PANEL => hsla(hue, saturation, (lightness * 0.78).max(0.03), 1.),
+            POPOVER if light => hsla(hue, saturation * 0.2, 1., 1.),
+            POPOVER => hsla(hue, saturation * 0.9, (lightness + 0.05).min(0.45), 1.),
+            _ => return None,
+        };
+        Some(color.into())
+    }
+}
+
+pub fn set_custom(custom: Option<Custom>) {
+    CUSTOM.with(|cell| cell.set(custom));
+}
+
+pub fn custom() -> Option<Custom> {
+    CUSTOM.with(std::cell::Cell::get)
+}
+
+/// The hue of the words and the veils: the theme's own, or Sail's blue.
+fn base_hue() -> f32 {
+    custom().map(|custom| custom.hue.rem_euclid(360.)).unwrap_or(220.) / 360.
 }
 
 pub fn set_glass(glass: bool) {
@@ -103,6 +153,9 @@ pub fn is_sky() -> bool {
 }
 
 pub fn color(hex: u32) -> Rgba {
+    if let Some(color) = custom().and_then(|custom| custom.surface(hex)) {
+        return color;
+    }
     if is_light() {
         // The light theme's own shades for the window's surfaces.
         let light = match hex {
@@ -128,32 +181,63 @@ pub fn color(hex: u32) -> Rgba {
 }
 
 pub fn text() -> Hsla {
-    if is_light() { hsla(220. / 360., 0.30, 0.13, 1.) } else { hsla(220. / 360., 0.30, 0.93, 1.) }
+    let hue = base_hue();
+    if is_light() { hsla(hue, 0.30, 0.13, 1.) } else { hsla(hue, 0.30, 0.93, 1.) }
 }
 
 pub fn muted() -> Hsla {
-    if is_light() { hsla(220. / 360., 0.12, 0.38, 1.) } else { hsla(220. / 360., 0.14, 0.62, 1.) }
+    let hue = base_hue();
+    if is_light() { hsla(hue, 0.12, 0.38, 1.) } else { hsla(hue, 0.14, 0.62, 1.) }
 }
 
 pub fn faint() -> Hsla {
-    if is_light() { hsla(220. / 360., 0.12, 0.38, 0.4) } else { hsla(220. / 360., 0.14, 0.62, 0.35) }
+    let hue = base_hue();
+    if is_light() { hsla(hue, 0.12, 0.38, 0.4) } else { hsla(hue, 0.14, 0.62, 0.35) }
 }
 
 /// A sleeping tab's name: readable, but quieter than the others.
 pub fn faint_text() -> Hsla {
-    if is_light() { hsla(220. / 360., 0.12, 0.38, 0.65) } else { hsla(220. / 360., 0.14, 0.62, 0.6) }
+    let hue = base_hue();
+    if is_light() { hsla(hue, 0.12, 0.38, 0.65) } else { hsla(hue, 0.14, 0.62, 0.6) }
 }
 
 pub fn danger() -> Hsla {
     hsla(2. / 360., 0.80, 0.68, 1.)
 }
 
+/// The color of what is chosen: Sail's blue, or the author's theme's own
+/// color, always vivid enough to see.
 pub fn accent() -> Hsla {
-    hsla(212. / 360., 0.95, 0.68, 1.)
+    match custom() {
+        Some(custom) if custom.light() => hsla(custom.hue.rem_euclid(360.) / 360., 0.85, 0.48, 1.),
+        Some(custom) => hsla(custom.hue.rem_euclid(360.) / 360., 0.90, 0.68, 1.),
+        None => hsla(212. / 360., 0.95, 0.68, 1.),
+    }
 }
 
 /// A veil over the background, light on the dark theme and dark on the
 /// light one: `strength` from 0 to 1.
 pub fn veil(strength: f32) -> Hsla {
-    if is_light() { hsla(220. / 360., 0.3, 0.2, strength * 0.75) } else { hsla(0., 0., 1., strength) }
+    if is_light() { hsla(base_hue(), 0.3, 0.2, strength * 0.75) } else { hsla(0., 0., 1., strength) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makes_the_authors_theme() {
+        // Mezzanotte's numbers give back about its colors.
+        let midnight = Custom { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0. };
+        let top = midnight.surface(DESK_TOP).expect("a surface");
+        let wanted = rgb(DESK_TOP);
+        assert!((top.r - wanted.r).abs() < 0.03 && (top.g - wanted.g).abs() < 0.03 && (top.b - wanted.b).abs() < 0.03);
+        let bottom = midnight.surface(DESK_BOTTOM).expect("a surface");
+        assert!(bottom.b < top.b);
+        // From one half up it is light, with a white panel.
+        let sand = Custom { hue: 38., saturation: 0.35, lightness: 0.9, gradient: 0.5, shift: 0. };
+        assert!(sand.light());
+        assert!(sand.surface(PANEL).expect("a surface").r > 0.95);
+        assert!(midnight.surface(0x123456).is_none());
+    }
 }
