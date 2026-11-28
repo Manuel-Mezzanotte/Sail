@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::browser::{
-    Browser, ShowActivities, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ShowNotes, ShowTime, ToggleSidebar,
+    Browser, ShowActivities, ShowAdblock, ShowArchive, ShowDownloads, ShowHistory, ShowNotes, ShowTime, ShowVault, ToggleSidebar,
     ToggleSiteAdblock,
 };
 use crate::library::NewPrivateWindow;
@@ -75,6 +75,8 @@ const SECTIONS_TOP: &[Section] = &[
     },
     Section { icon: "icons/archive.svg", label: "Schede archiviate", keys: "", action: || Box::new(ShowArchive) },
     Section { icon: "icons/shield.svg", label: "Pubblicità bloccate", keys: "", action: || Box::new(ShowAdblock) },
+    Section { icon: "icons/puzzle.svg", label: "Estensioni", keys: "", action: || Box::new(ShowVault("extensions".into())) },
+    Section { icon: "icons/key-round.svg", label: "Password", keys: "", action: || Box::new(ShowVault("passwords".into())) },
 ];
 
 const SECTIONS_BOTTOM: &[Section] = &[

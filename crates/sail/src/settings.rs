@@ -65,6 +65,8 @@ pub struct Settings {
     pub archive_after_hours: Option<u32>,
     /// Extensions whose button stays out of the sidebar, by id.
     pub hidden_extension_buttons: Vec<String>,
+    /// Extensions turned off: installed, not loaded.
+    pub disabled_extensions: Vec<String>,
     /// Sail offers to keep the passwords typed in pages, in the keychain.
     pub save_passwords: bool,
     /// Sites where Sail never offers to keep a password.
@@ -117,6 +119,7 @@ impl Default for Settings {
             reveal_sidebar_on_edge: true,
             archive_after_hours: None,
             hidden_extension_buttons: Vec::new(),
+            disabled_extensions: Vec::new(),
             save_passwords: true,
             never_save_passwords: Vec::new(),
             theme: "dark".into(),

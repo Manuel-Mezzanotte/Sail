@@ -64,8 +64,95 @@ pub fn init(cx: &mut App) {
         .filter(|path| path.join("manifest.json").is_file())
         .collect();
     dirs.sort();
+    let disabled = cx.global::<crate::settings::Settings>().disabled_extensions.clone();
     for dir in dirs {
-        load(&dir, cx);
+        let id = dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        if !disabled.contains(&id) {
+            load(&dir, cx);
+        }
+    }
+}
+
+/// An installed extension, as the panel lists it: on or off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<PathBuf>,
+    pub on: bool,
+}
+
+/// What an extension's manifest says of its name and icon.
+fn manifest_info(dir: &Path) -> (String, Option<PathBuf>) {
+    let Some(manifest) = std::fs::read(dir.join("manifest.json")).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return (String::new(), None);
+    };
+    let mut name = manifest.get("name").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    // A name in the extension's own words: `__MSG_name__`.
+    if let Some(key) = name.strip_prefix("__MSG_").and_then(|rest| rest.strip_suffix("__")).map(str::to_lowercase) {
+        let locale = manifest.get("default_locale").and_then(serde_json::Value::as_str).unwrap_or("en");
+        let messages = std::fs::read(dir.join("_locales").join(locale).join("messages.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        if let Some(found) = messages.as_ref().and_then(serde_json::Value::as_object).and_then(|messages| {
+            messages.iter().find(|(entry, _)| entry.to_lowercase() == key).and_then(|(_, value)| value.get("message")).and_then(serde_json::Value::as_str)
+        }) {
+            name = found.to_string();
+        }
+    }
+    // The largest icon it has.
+    let icons = manifest
+        .get("icons")
+        .or_else(|| manifest.get("action").and_then(|action| action.get("default_icon")))
+        .or_else(|| manifest.get("browser_action").and_then(|action| action.get("default_icon")));
+    let icon = match icons {
+        Some(serde_json::Value::Object(sizes)) => sizes
+            .iter()
+            .filter_map(|(size, path)| Some((size.parse::<u32>().unwrap_or(0), path.as_str()?)))
+            .max_by_key(|(size, _)| *size)
+            .map(|(_, path)| dir.join(path.trim_start_matches('/'))),
+        Some(serde_json::Value::String(path)) => Some(dir.join(path.trim_start_matches('/'))),
+        _ => None,
+    };
+    (name, icon.filter(|path| path.is_file()))
+}
+
+/// Every installed extension, on or off, by name.
+pub fn listed(cx: &App) -> Vec<Listed> {
+    let disabled = &cx.global::<crate::settings::Settings>().disabled_extensions;
+    let loaded = &cx.global::<Extensions>().loaded;
+    let Ok(entries) = std::fs::read_dir(folder()) else { return Vec::new() };
+    let mut list: Vec<Listed> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.join("manifest.json").is_file())
+        .map(|dir| {
+            let id = dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            let (written, icon) = manifest_info(&dir);
+            let name = loaded.iter().find(|extension| extension.id == id).map(|extension| extension.name.clone()).filter(|name| !name.is_empty()).unwrap_or(written);
+            Listed { on: !disabled.contains(&id), name: if name.is_empty() { id.clone() } else { name }, icon, id }
+        })
+        .collect();
+    list.sort_by_key(|extension| extension.name.to_lowercase());
+    list
+}
+
+/// An extension turned on (loaded into the pages again) or off (taken out
+/// of them, its folder kept).
+pub fn set_enabled(id: &str, on: bool, cx: &mut App) {
+    crate::settings::update(cx, |settings| {
+        settings.disabled_extensions.retain(|disabled| disabled != id);
+        if !on {
+            settings.disabled_extensions.push(id.to_string());
+        }
+    });
+    if on {
+        load(&folder().join(id), cx);
+    } else {
+        sail_webkit::extensions::unload(id);
+        cx.update_global::<Extensions, _>(|extensions, _| extensions.loaded.retain(|extension| extension.id != id));
+        cx.refresh_windows();
     }
 }
 

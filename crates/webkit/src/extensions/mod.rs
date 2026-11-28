@@ -106,6 +106,19 @@ pub struct Action {
     pub icon: Option<Rc<Vec<u8>>>,
 }
 
+/// An error's words. WebKit hands its own errors (`WKNSError`), which
+/// answer NSError's methods by forwarding: objc2 checks the method in debug
+/// builds and cannot see it. CoreFoundation's bridge reads them all.
+fn error_text(error: &objc2_foundation::NSError) -> String {
+    unsafe extern "C" {
+        fn CFErrorCopyDescription(error: *const c_void) -> *mut objc2_foundation::NSString;
+    }
+    // SAFETY: an NSError is a CFError; the call returns a string the
+    // caller owns (the Copy rule).
+    let text = unsafe { CFErrorCopyDescription(std::ptr::from_ref(error).cast()) };
+    unsafe { Retained::from_raw(text) }.map(|text| text.to_string()).unwrap_or_default()
+}
+
 /// Whether this macOS has WebKit's extensions.
 pub fn supported() -> bool {
     AnyClass::get(c"WKWebExtensionController").is_some()
@@ -268,7 +281,7 @@ pub fn load(dir: &Path, id: &str, done: impl FnOnce(Result<Extension, String>) +
         // SAFETY: WebKit passes the extension, or an error, alive.
         let Some(extension) = (unsafe { extension.as_ref() }) else {
             let reason = unsafe { error.as_ref() }
-                .map(|error| error.localizedDescription().to_string())
+                .map(|error| error_text(error))
                 .unwrap_or_else(|| "Estensione non valida.".into());
             return done(Err(reason));
         };
@@ -311,7 +324,7 @@ fn start(
         grant_remembered(&context, dir, mtm);
         controller
             .loadExtensionContext_error(&context)
-            .map_err(|error| error.localizedDescription().to_string())?;
+            .map_err(|error| error_text(&error))?;
         if std::env::var_os("SAIL_DEBUG").is_some() {
             eprintln!(
                 "sail: extension {id} at {}, options {:?}",
@@ -328,7 +341,7 @@ fn start(
             problems: extension
                 .errors()
                 .iter()
-                .map(|error| error.localizedDescription().to_string())
+                .map(|error| error_text(&error))
                 .collect(),
             has_options: context.optionsPageURL().is_some(),
         })

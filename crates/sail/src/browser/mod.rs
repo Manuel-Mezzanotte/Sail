@@ -16,6 +16,7 @@ mod interface;
 mod start;
 mod start_cards;
 mod theme_panel;
+mod vault;
 mod tools;
 mod view;
 
@@ -187,6 +188,11 @@ pub struct CopyRequest(pub String);
 #[derive(Action, Clone, PartialEq, Deserialize)]
 #[action(namespace = sail, no_json)]
 pub struct DomAction(pub String);
+
+/// The extensions or the passwords Sail keeps: `extensions`, `passwords`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+pub struct ShowVault(pub String);
 
 /// How the tools have the page drawn: `print`, `reduced-motion`,
 /// `contrast`, `transparency`, `vision-<kind>`.
@@ -665,6 +671,9 @@ pub struct Browser {
     /// The new tab's palette of themes, open, and when it last closed.
     theme_panel: Option<Overlay>,
     theme_panel_closed: Option<Instant>,
+    /// The extensions and passwords, open, and when they last closed.
+    vault: Option<Overlay>,
+    vault_closed: Option<Instant>,
     /// Where the new tab's search field is, as last drawn.
     start_search: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Sail's developer tools, at the right of the page.
@@ -825,6 +834,8 @@ impl Browser {
             note_editor: None,
             theme_panel: None,
             theme_panel_closed: None,
+            vault: None,
+            vault_closed: None,
             start_search: Default::default(),
             devtools: None,
             devtools_resizing: false,
@@ -934,6 +945,14 @@ impl Browser {
             // The new tab's palette: open, a ready theme by number, a slider
             // (`theme-knob <number> <value>`).
             "theme-panel" => self.toggle_theme_panel(window, cx),
+            "vault" => self.show_vault(vault::Shelf::named(argument.trim()), window, cx),
+            // An extension on or off: `extension <id> on|off`.
+            "extension" => {
+                let mut words = argument.split_whitespace();
+                if let (Some(id), Some(state)) = (words.next(), words.next()) {
+                    crate::extensions::set_enabled(id, state == "on", cx);
+                }
+            }
             "theme-ready" => {
                 if let Ok(index) = argument.trim().parse::<usize>() {
                     self.debug_ready_theme(index, window, cx);
