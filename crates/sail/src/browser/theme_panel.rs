@@ -1,63 +1,45 @@
-//! The new tab's palette, drawn as a color field: the theme's color is a
-//! point dragged on the colors (across, the hue; down, from vivid to
-//! grey), and with two colors the shade's bottom is a second point; under
-//! it the light (from night to day) and the depth of the shade, each a
-//! bar of its own colors; Sail's themes and some ready ones as round
-//! samples. The whole window follows the hand; the theme is kept when it
-//! lets go.
+//! The new tab's palette: a small window of frosted glass (macOS's own,
+//! rounded) over the top right of the new tab. A field of colors where the
+//! theme's colors are points to drag (across, the hue; down, from vivid
+//! to grey), one to three down the window's shade; the light, from night
+//! to day without a jump, and the shade's depth as bars of their own
+//! colors; Sail's three themes and the author's kept ones; the glass.
+//! The whole window follows the hand; the theme is kept when it lets go.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    AnyElement, Bounds, Context, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, hsla, linear_color_stop, linear_gradient,
-    prelude::*, px,
+    AnyElement, AnyWindowHandle, AppContext, Bounds, Context, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, canvas, div, hsla, linear_color_stop, linear_gradient,
+    point, prelude::*, px,
 };
 
 use super::Browser;
-use crate::settings::{self, CustomTheme};
+use crate::overlay;
+use crate::settings::{self, CustomTheme, SavedTheme};
 use crate::style;
 use crate::widgets::sized_icon;
 
-/// The panel's width and what is inside its margins.
-const WIDTH: f32 = 312.;
-const INNER: f32 = WIDTH - 2. * 18.;
-const FIELD_HEIGHT: f32 = 168.;
+/// The window's size, and what is inside its margins.
+const WIDTH: f32 = 324.;
+const HEIGHT: f32 = 552.;
+const PADDING: f32 = 18.;
+const INNER: f32 = WIDTH - 2. * PADDING;
+const FIELD_HEIGHT: f32 = 172.;
+const RADIUS: f32 = 26.;
+/// The author's themes kept at most (two rows, with the + to keep one).
+const MOST_SAVED: usize = 13;
 
-/// A theme ready to choose: one of Sail's, by its name in the settings, or
-/// one made like the author's.
-#[derive(Clone, Copy)]
-enum Ready {
-    Sail(&'static str),
-    Made(CustomTheme),
-}
-
-const fn made(hue: f32, saturation: f32, lightness: f32, gradient: f32, shift: f32, saturation2: f32) -> Ready {
-    Ready::Made(CustomTheme { hue, saturation, lightness, gradient, shift, saturation2, two: shift != 0. })
-}
-
-const READY: [(&str, Ready); 14] = [
-    ("Mezzanotte", Ready::Sail("dark")),
-    ("Cielo", Ready::Sail("sky")),
-    ("Chiaro", Ready::Sail("light")),
-    ("Viola", made(265., 0.45, 0.14, 0.85, 25., 0.5)),
-    ("Foresta", made(150., 0.35, 0.12, 0.85, 25., 0.4)),
-    ("Bordeaux", made(345., 0.45, 0.13, 0.85, -15., 0.5)),
-    ("Grafite", made(220., 0.06, 0.14, 0.7, 0., 0.06)),
-    ("Oceano", made(195., 0.60, 0.16, 0.85, 25., 0.6)),
-    ("Tramonto", made(20., 0.60, 0.17, 0.9, -45., 0.55)),
-    ("Aurora", made(170., 0.50, 0.14, 0.9, 110., 0.5)),
-    ("Ametista", made(285., 0.40, 0.18, 0.8, -60., 0.55)),
-    ("Sabbia", made(38., 0.35, 0.90, 0.5, 0., 0.35)),
-    ("Menta", made(155., 0.30, 0.90, 0.5, 30., 0.35)),
-    ("Lavanda", made(260., 0.35, 0.90, 0.5, 40., 0.4)),
-];
+/// Sail's three themes, by their name in the settings.
+const SAIL_THEMES: [(&str, &str); 3] = [("dark", "Mezzanotte"), ("sky", "Cielo"), ("light", "Chiaro")];
 
 /// Sail's themes as the field would make them, to start from.
 fn as_made(theme: &str, custom: CustomTheme) -> CustomTheme {
-    let sky = CustomTheme { hue: 212., saturation: 0.58, lightness: 0.41, gradient: 0.49, shift: 2., saturation2: 0.67, two: true };
-    let light = CustomTheme { hue: 218., saturation: 0.30, lightness: 0.95, gradient: 0.2, shift: 0., saturation2: 0.3, two: false };
+    let sky = CustomTheme { hue: 212., saturation: 0.58, lightness: 0.41, gradient: 0.49, more: [Some([214., 0.67]), None] };
+    let light = CustomTheme { hue: 218., saturation: 0.30, lightness: 0.95, gradient: 0.2, more: [None, None] };
     match theme {
         "custom" => custom,
         "sky" => sky,
@@ -67,28 +49,56 @@ fn as_made(theme: &str, custom: CustomTheme) -> CustomTheme {
     }
 }
 
-/// What the hand moves.
+/// The theme as the window shows it now.
+fn theme_now(cx: &gpui::App) -> CustomTheme {
+    let settings = cx.global::<settings::Settings>();
+    as_made(&settings.theme, settings.custom_theme)
+}
+
+/// The author's theme changed: shown at once (every window), kept when
+/// `done`.
+fn change_theme(change: impl FnOnce(&mut CustomTheme), done: bool, cx: &mut gpui::App) {
+    let was_light = style::is_light();
+    let update = |settings: &mut settings::Settings| {
+        if settings.theme != "custom" {
+            settings.custom_theme = as_made(&settings.theme, settings.custom_theme);
+            settings.theme = "custom".into();
+        }
+        change(&mut settings.custom_theme);
+    };
+    if done {
+        settings::update(cx, update);
+    } else {
+        settings::preview(cx, update);
+    }
+    if done || style::is_light() != was_light {
+        settings::apply_theme(cx);
+    } else {
+        cx.refresh_windows();
+    }
+}
+
+/// One of Sail's themes, or one kept, chosen.
+fn choose(theme: Result<&'static str, CustomTheme>, cx: &mut gpui::App) {
+    match theme {
+        Ok(name) => settings::update(cx, |settings| settings.theme = name.to_string()),
+        Err(theme) => settings::update(cx, |settings| {
+            settings.theme = "custom".into();
+            settings.custom_theme = theme;
+        }),
+    }
+    settings::apply_theme(cx);
+}
+
+/// What the hand moves: a color (by its place), the light, the depth.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Grip {
-    /// The color, or the shade's second color.
-    Top,
-    Bottom,
+    Color(usize),
     Light,
     Depth,
 }
 
-#[derive(Default)]
-pub struct ThemePanel {
-    dragging: Option<Grip>,
-    /// Where the field and the two bars are in the window, as last drawn.
-    field: Rc<Cell<Bounds<Pixels>>>,
-    light: Rc<Cell<Bounds<Pixels>>>,
-    depth: Rc<Cell<Bounds<Pixels>>>,
-    /// The ready theme under the pointer, named in the title.
-    hovered: Option<usize>,
-}
-
-/// A share from 0 to 1 of where a point is across (or down) some bounds.
+/// A share from 0 to 1 of where a point is across (and down) some bounds.
 fn share(position: Point<Pixels>, bounds: Bounds<Pixels>) -> (f32, f32) {
     let across = (f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.)).clamp(0., 1.);
     let down = (f32::from(position.y - bounds.origin.y) / f32::from(bounds.size.height).max(1.)).clamp(0., 1.);
@@ -100,66 +110,100 @@ fn vivid(hue: f32, saturation: f32) -> Hsla {
     hsla(hue.rem_euclid(360.) / 360., saturation.clamp(0., 1.), 0.55, 1.)
 }
 
-impl Browser {
-    /// The palette open, or closed.
-    pub(super) fn toggle_theme_panel(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.theme_panel = match self.theme_panel.take() {
-            Some(_) => None,
-            None => Some(ThemePanel::default()),
-        };
-        cx.notify();
-    }
+/// A theme's shade, as a round sample shows it.
+fn sample_colors(theme: CustomTheme) -> (Hsla, Hsla) {
+    let made = theme.style();
+    (made.surface(style::DESK_TOP).unwrap_or_default().into(), made.surface(style::DESK_BOTTOM).unwrap_or_default().into())
+}
 
-    fn theme_now(cx: &Context<Self>) -> CustomTheme {
-        let settings = cx.global::<settings::Settings>();
-        as_made(&settings.theme, settings.custom_theme)
-    }
+pub struct ThemeWindow {
+    browser: WeakEntity<Browser>,
+    parent: AnyWindowHandle,
+    focus: FocusHandle,
+    dragging: Option<Grip>,
+    /// The color last touched, the one − takes away.
+    touched: usize,
+    /// Where the field and the two bars are, as last drawn.
+    field: Rc<Cell<Bounds<Pixels>>>,
+    light: Rc<Cell<Bounds<Pixels>>>,
+    depth: Rc<Cell<Bounds<Pixels>>>,
+    /// The theme under the pointer, named beside its row.
+    hovered: Option<SharedString>,
+    /// The glass under the window, laid for a dark or a light theme.
+    frosted: Option<bool>,
+    was_active: bool,
+    closed: bool,
+    _subscriptions: Vec<Subscription>,
+}
 
-    /// The author's theme changed: shown at once, kept when `done`.
-    fn change_theme(&mut self, change: impl FnOnce(&mut CustomTheme), done: bool, cx: &mut Context<Self>) {
-        let was_light = style::is_light();
-        let update = |settings: &mut settings::Settings| {
-            if settings.theme != "custom" {
-                settings.custom_theme = as_made(&settings.theme, settings.custom_theme);
-                settings.theme = "custom".into();
+impl Focusable for ThemeWindow {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ThemeWindow {
+    fn new(browser: WeakEntity<Browser>, parent: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.was_active = true;
+            } else if this.was_active {
+                this.close(true, window, cx);
             }
-            change(&mut settings.custom_theme);
-        };
-        if done {
-            settings::update(cx, update);
-        } else {
-            settings::preview(cx, update);
+        })];
+        Self {
+            browser,
+            parent,
+            focus,
+            dragging: None,
+            touched: 0,
+            field: Rc::default(),
+            light: Rc::default(),
+            depth: Rc::default(),
+            hovered: None,
+            frosted: None,
+            was_active: false,
+            closed: false,
+            _subscriptions: subscriptions,
         }
-        if done || style::is_light() != was_light {
-            settings::apply_theme(cx);
+    }
+
+    fn close(&mut self, give_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.closed, true) {
+            return;
         }
-        cx.notify();
+        window.remove_window();
+        let browser = self.browser.clone();
+        let _ = self.parent.update(cx, |_, window, cx| {
+            if give_back {
+                window.activate_window();
+            }
+            if let Some(browser) = browser.upgrade() {
+                browser.update(cx, |browser, cx| browser.theme_panel_closed(cx));
+            }
+        });
     }
 
     /// The hand on a grip, at a point of the window.
     fn grip_to(&mut self, grip: Grip, position: Point<Pixels>, done: bool, cx: &mut Context<Self>) {
-        let Some(panel) = &self.theme_panel else { return };
         let bounds = match grip {
-            Grip::Top | Grip::Bottom => panel.field.get(),
-            Grip::Light => panel.light.get(),
-            Grip::Depth => panel.depth.get(),
+            Grip::Color(_) => self.field.get(),
+            Grip::Light => self.light.get(),
+            Grip::Depth => self.depth.get(),
         };
         let (across, down) = share(position, bounds);
-        self.change_theme(
+        change_theme(
             move |theme| match grip {
-                Grip::Top => {
-                    // The second color keeps its place on the field.
-                    let bottom = (theme.hue + theme.shift).rem_euclid(360.);
+                Grip::Color(0) => {
                     theme.hue = across * 360.;
                     theme.saturation = 1. - down;
-                    if theme.two {
-                        theme.shift = (bottom - theme.hue + 540.).rem_euclid(360.) - 180.;
-                    }
                 }
-                Grip::Bottom => {
-                    theme.two = true;
-                    theme.shift = (across * 360. - theme.hue + 540.).rem_euclid(360.) - 180.;
-                    theme.saturation2 = 1. - down;
+                Grip::Color(index) => {
+                    if let Some(color) = theme.more.iter_mut().filter(|color| color.is_some()).nth(index - 1) {
+                        *color = Some([across * 360., 1. - down]);
+                    }
                 }
                 Grip::Light => theme.lightness = 0.02 + across * 0.96,
                 Grip::Depth => theme.gradient = across,
@@ -167,35 +211,35 @@ impl Browser {
             done,
             cx,
         );
+        cx.notify();
     }
 
-    /// A press on the field: the nearer point comes there and follows.
+    /// A press on the field: the nearest color comes there and follows.
     fn press_field(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(panel) = &self.theme_panel else { return };
-        let bounds = panel.field.get();
-        let theme = Self::theme_now(cx);
-        let (across, down) = share(position, bounds);
-        let grip = if theme.two {
-            let top = (theme.hue / 360., 1. - theme.saturation);
-            let bottom = ((theme.hue + theme.shift).rem_euclid(360.) / 360., 1. - theme.saturation2);
-            let distance = |(x, y): (f32, f32)| (x - across).powi(2) + (y - down).powi(2);
-            if distance(bottom) < distance(top) { Grip::Bottom } else { Grip::Top }
-        } else {
-            Grip::Top
-        };
-        self.press_grip(grip, position, cx);
+        let (across, down) = share(position, self.field.get());
+        let colors = theme_now(cx).colors();
+        let nearest = colors
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let distance = |[hue, saturation]: [f32; 2]| (hue / 360. - across).powi(2) + ((1. - saturation) - down).powi(2);
+                distance(**a).total_cmp(&distance(**b))
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        self.press(Grip::Color(nearest), position, cx);
     }
 
-    fn press_grip(&mut self, grip: Grip, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(panel) = &mut self.theme_panel {
-            panel.dragging = Some(grip);
+    fn press(&mut self, grip: Grip, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.dragging = Some(grip);
+        if let Grip::Color(index) = grip {
+            self.touched = index;
         }
         self.grip_to(grip, position, false, cx);
     }
 
-    /// The hand moves, or lets go.
-    fn move_grip(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(grip) = self.theme_panel.as_ref().and_then(|panel| panel.dragging) else { return };
+    fn on_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(grip) = self.dragging else { return };
         if event.pressed_button == Some(MouseButton::Left) {
             self.grip_to(grip, event.position, false, cx);
         } else {
@@ -204,164 +248,249 @@ impl Browser {
     }
 
     fn let_go(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(grip) = self.theme_panel.as_mut().and_then(|panel| panel.dragging.take()) else { return };
-        self.grip_to(grip, position, true, cx);
-    }
-
-    /// A ready theme chosen.
-    fn choose_ready(&mut self, ready: Ready, cx: &mut Context<Self>) {
-        match ready {
-            Ready::Sail(name) => settings::update(cx, |settings| settings.theme = name.to_string()),
-            Ready::Made(theme) => settings::update(cx, |settings| {
-                settings.theme = "custom".into();
-                settings.custom_theme = theme;
-            }),
-        }
-        settings::apply_theme(cx);
-        cx.notify();
-    }
-
-    /// For trials: a ready theme by its number.
-    pub(super) fn debug_ready_theme(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, ready)) = READY.get(index) {
-            self.choose_ready(*ready, cx);
+        if let Some(grip) = self.dragging.take() {
+            self.grip_to(grip, position, true, cx);
         }
     }
 
-    /// For trials: `0` the color's hue, `1` its strength, `2` the light,
-    /// `3` the depth, `4` the second color's hue (degrees from the first),
-    /// let go at a value.
-    pub(super) fn debug_knob(&mut self, index: usize, value: f32, cx: &mut Context<Self>) {
-        self.change_theme(
-            |theme| match index {
-                0 => theme.hue = value,
-                1 => theme.saturation = value / 100.,
-                2 => theme.lightness = value / 100.,
-                3 => theme.gradient = value / 100.,
-                _ => {
-                    theme.two = true;
-                    theme.shift = value;
+    /// One more color down the shade (three at most), a little further on.
+    fn add_color(&mut self, cx: &mut Context<Self>) {
+        let count = theme_now(cx).colors().len();
+        if count >= 3 {
+            return;
+        }
+        change_theme(
+            |theme| {
+                let last = *theme.colors().last().unwrap_or(&[theme.hue, theme.saturation]);
+                if let Some(slot) = theme.more.iter_mut().find(|color| color.is_none()) {
+                    *slot = Some([(last[0] + 45.).rem_euclid(360.), last[1]]);
                 }
             },
             true,
             cx,
         );
+        self.touched = count;
+        cx.notify();
     }
 
-    /// The palette, at the top right of the new tab, over a veil that
-    /// closes it.
-    pub(super) fn render_theme_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let panel = self.theme_panel.as_ref()?;
+    /// The color last touched taken away (never the first).
+    fn remove_color(&mut self, cx: &mut Context<Self>) {
+        let touched = self.touched;
+        change_theme(
+            |theme| {
+                let count = theme.colors().len();
+                let index = if touched > 0 && touched < count { touched } else { count - 1 };
+                if index == 0 {
+                    return;
+                }
+                let mut rest: Vec<[f32; 2]> = theme.more.into_iter().flatten().collect();
+                rest.remove(index - 1);
+                theme.more = [rest.first().copied(), rest.get(1).copied()];
+            },
+            true,
+            cx,
+        );
+        self.touched = 0;
+        cx.notify();
+    }
+
+    /// The theme in view kept among the author's, with the next name.
+    fn keep_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = theme_now(cx);
+        settings::update(cx, |settings| {
+            if settings.saved_themes.iter().any(|saved| saved.theme == theme) || settings.saved_themes.len() >= MOST_SAVED {
+                return;
+            }
+            let mut number = settings.saved_themes.len() + 1;
+            while settings.saved_themes.iter().any(|saved| saved.name == format!("Tema {number}")) {
+                number += 1;
+            }
+            settings.saved_themes.push(SavedTheme { name: format!("Tema {number}"), theme });
+        });
+        cx.notify();
+    }
+
+    fn forget_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+        settings::update(cx, |settings| {
+            if index < settings.saved_themes.len() {
+                settings.saved_themes.remove(index);
+            }
+        });
+        self.hovered = None;
+        cx.notify();
+    }
+
+    fn hover(&mut self, name: SharedString, inside: bool, cx: &mut Context<Self>) {
+        if inside {
+            self.hovered = Some(name);
+        } else if self.hovered.as_ref() == Some(&name) {
+            self.hovered = None;
+        }
+        cx.notify();
+    }
+}
+
+impl Browser {
+    /// The palette open over the new tab's top right, or closed.
+    pub(super) fn toggle_theme_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_panel.take().is_some() {
+            cx.notify();
+            return;
+        }
+        // A press on the button that just closed it (by taking the
+        // keyboard away) does not open it again.
+        if self.theme_panel_closed.is_some_and(|at| at.elapsed().as_millis() < 300) {
+            return;
+        }
+        let page = self.page_rect(window, cx);
+        let rect = Bounds {
+            origin: point(page.right() - px(WIDTH + 14.), page.top() + px(56.)),
+            size: gpui::size(px(WIDTH), px(HEIGHT)),
+        };
+        let browser = cx.entity().downgrade();
+        let parent = self.window;
+        self.theme_panel =
+            overlay::open_over(window, self.host, rect, true, false, cx, move |window, cx| cx.new(|cx| ThemeWindow::new(browser, parent, window, cx)));
+        cx.notify();
+    }
+
+    pub fn theme_panel_closed(&mut self, cx: &mut Context<Self>) {
+        self.theme_panel = None;
+        self.theme_panel_closed = Some(Instant::now());
+        cx.notify();
+    }
+
+    /// For trials: Sail's theme by its number (0–2), or a kept one after.
+    pub(super) fn debug_ready_theme(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) {
+        match SAIL_THEMES.get(index) {
+            Some((name, _)) => choose(Ok(name), cx),
+            None => {
+                let saved = cx.global::<settings::Settings>().saved_themes.get(index - SAIL_THEMES.len()).map(|saved| saved.theme);
+                if let Some(theme) = saved {
+                    choose(Err(theme), cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// For trials: `0` the first color's hue, `1` its strength, `2` the
+    /// light, `3` the depth, `4`/`5` the second/third color's hue (added if
+    /// missing), `6` keeps the theme, let go at a value.
+    pub(super) fn debug_knob(&mut self, index: usize, value: f32, cx: &mut Context<Self>) {
+        if index == 6 {
+            let theme = theme_now(cx);
+            settings::update(cx, |settings| {
+                let number = settings.saved_themes.len() + 1;
+                settings.saved_themes.push(SavedTheme { name: format!("Tema {number}"), theme });
+            });
+            cx.notify();
+            return;
+        }
+        change_theme(
+            |theme| match index {
+                0 => theme.hue = value,
+                1 => theme.saturation = value / 100.,
+                2 => theme.lightness = value / 100.,
+                3 => theme.gradient = value / 100.,
+                more => {
+                    let slot = (more - 4).min(1);
+                    let strength = theme.saturation;
+                    theme.more[slot] = Some([value, theme.more[slot].map(|[_, saturation]| saturation).unwrap_or(strength)]);
+                }
+            },
+            true,
+            cx,
+        );
+        cx.notify();
+    }
+}
+
+impl Render for ThemeWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = !style::is_light();
+        // macOS's glass under the whole window, laid again when the theme
+        // turns from dark to light.
+        if self.frosted != Some(dark) {
+            self.frosted = Some(dark);
+            let size = window.viewport_size();
+            overlay::frost(window, &[(Bounds { origin: point(px(0.), px(0.)), size }, RADIUS)]);
+        }
         let settings = cx.global::<settings::Settings>();
         let current = settings.theme.clone();
-        let saved = settings.custom_theme;
+        let custom = settings.custom_theme;
+        let saved_themes = settings.saved_themes.clone();
         let glass = settings.glass;
-        let theme = as_made(&current, saved);
-        let made = theme.style();
-        let light = made.light();
-        let chosen = READY.iter().position(|(_, ready)| match ready {
-            Ready::Sail(id) => current == *id,
-            Ready::Made(made) => current == "custom" && saved == *made,
-        });
-        let title = match panel.hovered.or(chosen) {
-            Some(index) => READY[index].0.to_string(),
-            None => "Il tuo tema".into(),
-        };
+        let theme = as_made(&current, custom);
+        let colors = theme.colors();
+        let light = theme.style().light();
 
-        // The ready themes, round samples of their shade.
-        let samples: Vec<AnyElement> = READY
+        // The field: the hues across, from vivid to grey down, a fine
+        // grid of dots, the colors as points.
+        let rainbow = (0..6).map(|step| {
+            let from = vivid(step as f32 * 60., 0.9);
+            let to = vivid((step + 1) as f32 * 60., 0.9);
+            div()
+                .flex_1()
+                .h_full()
+                .when(step == 0, |segment| segment.rounded_l(px(20.)))
+                .when(step == 5, |segment| segment.rounded_r(px(20.)))
+                .bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
+        });
+        let cell = (INNER - 24.) / 12.;
+        let dots = (0..(12 * 7))
+            .map(|_| div().size(px(cell)).flex().items_center().justify_center().child(div().size(px(2.)).rounded_full().bg(hsla(0., 0., 1., 0.25))));
+        let points: Vec<AnyElement> = colors
             .iter()
             .enumerate()
-            .map(|(index, (_, ready))| {
-                let ready = *ready;
-                let sample = match ready {
-                    Ready::Sail(id) => as_made(id, saved).style(),
-                    Ready::Made(theme) => theme.style(),
-                };
-                let top: Hsla = sample.surface(style::DESK_TOP).unwrap_or_default().into();
-                let bottom: Hsla = sample.surface(style::DESK_BOTTOM).unwrap_or_default().into();
-                let on = chosen == Some(index);
+            .rev()
+            .map(|(index, [hue, saturation])| {
+                let size = if index == 0 { 26. } else { 20. };
+                let x = (hue.rem_euclid(360.) / 360. * INNER - size / 2.).clamp(-size / 2. + 6., INNER - size / 2. - 6.);
+                let y = ((1. - saturation.clamp(0., 1.)) * FIELD_HEIGHT - size / 2.).clamp(-size / 2. + 6., FIELD_HEIGHT - size / 2. - 6.);
+                let touched = self.touched == index && colors.len() > 1;
                 div()
-                    .id(("ready-theme", index))
-                    .size(px(30.))
-                    .p(px(2.))
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .size(px(size))
+                    .p(px(1.))
                     .rounded_full()
-                    .border_2()
-                    .border_color(if on { style::accent() } else { gpui::transparent_black() })
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
-                        if let Some(panel) = &mut this.theme_panel {
-                            panel.hovered = if *inside { Some(index) } else { panel.hovered.filter(|hovered| *hovered != index) };
-                        }
-                        cx.notify();
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_ready(ready, cx)))
+                    .bg(hsla(0., 0., 0., 0.35))
+                    .shadow_md()
                     .child(
                         div()
                             .size_full()
                             .rounded_full()
-                            .bg(linear_gradient(160., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
-                            .border_1()
-                            .border_color(hsla(0., 0., 1., 0.14)),
+                            .bg(vivid(*hue, *saturation))
+                            .border(px(if touched { 4. } else { 3. }))
+                            .border_color(gpui::white()),
                     )
                     .into_any_element()
             })
             .collect();
-
-        // The field: the hues across, from vivid to grey down, a fine grid
-        // of dots, and the points.
-        let rainbow = (0..6).map(|step| {
-            let from = vivid(step as f32 * 60., 0.9);
-            let to = vivid((step + 1) as f32 * 60., 0.9);
-            div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
-        });
-        let cell = INNER / 13.;
-        let dots = (0..(13 * 8))
-            .map(|_| div().size(px(cell)).flex().items_center().justify_center().child(div().size(px(2.)).rounded_full().bg(hsla(0., 0., 1., 0.22))));
-        let point = |hue: f32, saturation: f32, size: f32| {
-            let x = hue.rem_euclid(360.) / 360. * INNER - size / 2.;
-            let y = (1. - saturation.clamp(0., 1.)) * FIELD_HEIGHT - size / 2.;
-            // A white ring with a thin dark edge: seen on any color.
-            div()
-                .absolute()
-                .left(px(x.clamp(-size / 2., INNER - size / 2.)))
-                .top(px(y.clamp(-size / 2., FIELD_HEIGHT - size / 2.)))
-                .size(px(size))
-                .p(px(1.))
-                .rounded_full()
-                .bg(hsla(0., 0., 0., 0.35))
-                .shadow_md()
-                .child(div().size_full().rounded_full().bg(vivid(hue, saturation)).border_3().border_color(gpui::white()))
-        };
-        let pill = |id: &'static str, icon: &'static str, label: &'static str, on: bool| {
-            let ink = if on { hsla(0., 0., 0.1, 1.) } else { hsla(0., 0., 1., 0.95) };
+        let round_button = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
-                .h(px(26.))
-                .px(px(10.))
+                .size(px(28.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .justify_center()
                 .rounded_full()
-                .bg(if on { hsla(0., 0., 1., 0.92) } else { hsla(0., 0., 0., 0.42) })
-                .text_size(px(11.))
-                .text_color(ink)
+                .bg(hsla(0., 0., 0., 0.42))
+                .border_1()
+                .border_color(hsla(0., 0., 1., 0.18))
                 .cursor_pointer()
-                .hover(|pill| pill.opacity(0.9))
+                .hover(|button| button.bg(hsla(0., 0., 0., 0.55)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(sized_icon(icon, ink, 12.))
-                .child(label)
+                .child(sized_icon(icon, hsla(0., 0., 1., 0.95), 13.))
         };
-        let field_bounds = panel.field.clone();
+        let field_bounds = self.field.clone();
         let field = div()
             .id("theme-field")
             .relative()
             .w(px(INNER))
             .h(px(FIELD_HEIGHT))
-            .rounded(px(18.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(hsla(0., 0., 1., 0.12))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -371,15 +500,15 @@ impl Browser {
                 }),
             )
             .child(div().absolute().inset_0().flex().children(rainbow))
-            .child(div().absolute().inset_0().bg(linear_gradient(
+            .child(div().absolute().inset_0().rounded(px(20.)).bg(linear_gradient(
                 180.,
                 linear_color_stop(hsla(0., 0., 0.55, 0.), 0.),
                 linear_color_stop(hsla(0., 0., 0.55, 1.), 1.),
             )))
-            .child(div().absolute().inset_0().flex().flex_wrap().children(dots))
-            .child(canvas(move |bounds, _, _| field_bounds.set(bounds), |_, _, _, _| {}).absolute().size_full())
-            .children(theme.two.then(|| point(theme.hue + theme.shift, theme.saturation2, 18.)))
-            .child(point(theme.hue, theme.saturation, 24.))
+            .child(div().absolute().inset_0().p(px(12.)).flex().flex_wrap().children(dots))
+            .child(div().absolute().inset_0().rounded(px(20.)).border_1().border_color(hsla(0., 0., 1., 0.16)))
+            .child(canvas(move |bounds, _, _| field_bounds.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .children(points)
             .child(
                 div()
                     .absolute()
@@ -387,28 +516,42 @@ impl Browser {
                     .right(px(10.))
                     .bottom(px(10.))
                     .flex()
-                    .justify_between()
+                    .items_center()
+                    .gap(px(6.))
                     .child(
-                        pill("theme-mode", if light { "icons/sun.svg" } else { "icons/moon.svg" }, if light { "Chiaro" } else { "Scuro" }, false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_theme(|theme| theme.lightness = if theme.lightness >= 0.5 { 0.13 } else { 0.92 }, true, cx);
-                            })),
+                        div()
+                            .id("theme-mode")
+                            .h(px(28.))
+                            .px(px(11.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0., 0.42))
+                            .border_1()
+                            .border_color(hsla(0., 0., 1., 0.18))
+                            .text_size(px(11.5))
+                            .text_color(hsla(0., 0., 1., 0.95))
+                            .cursor_pointer()
+                            .hover(|pill| pill.bg(hsla(0., 0., 0., 0.55)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                change_theme(|theme| theme.lightness = if theme.lightness >= 0.5 { 0.13 } else { 0.92 }, true, cx);
+                                cx.notify();
+                            }))
+                            .child(sized_icon(if light { "icons/sun.svg" } else { "icons/moon.svg" }, hsla(0., 0., 1., 0.95), 12.))
+                            .child(if light { "Chiaro" } else { "Scuro" }),
                     )
-                    .child(pill("theme-two", "icons/blend.svg", "Due colori", theme.two).on_click(cx.listener(|this, _, _, cx| {
-                        this.change_theme(
-                            |theme| {
-                                theme.two = !theme.two;
-                                if theme.two && theme.shift == 0. {
-                                    theme.shift = 40.;
-                                    theme.saturation2 = theme.saturation;
-                                }
-                            },
-                            true,
-                            cx,
-                        );
-                    }))),
+                    .child(div().flex_1())
+                    .when(colors.len() > 1, |row| {
+                        row.child(round_button("theme-less", "icons/minus.svg").on_click(cx.listener(|this, _, _, cx| this.remove_color(cx))))
+                    })
+                    .when(colors.len() < 3, |row| {
+                        row.child(round_button("theme-more", "icons/plus.svg").on_click(cx.listener(|this, _, _, cx| this.add_color(cx))))
+                    }),
             );
 
+        // The light and the depth: bars of their own colors.
         let hue = theme.hue.rem_euclid(360.) / 360.;
         let flat = CustomTheme { gradient: 0., ..theme }.style();
         let deep = CustomTheme { gradient: 1., ..theme }.style();
@@ -418,10 +561,8 @@ impl Browser {
                 label: "Luminosità",
                 value: format!("{:.0}%", theme.lightness * 100.),
                 at: (theme.lightness - 0.02) / 0.96,
-                from: hsla(hue, theme.saturation, 0.04, 1.),
-                middle: Some(hsla(hue, theme.saturation, 0.5, 1.)),
-                to: hsla(hue, theme.saturation * 0.4, 0.97, 1.),
-                bounds: panel.light.clone(),
+                stops: vec![hsla(hue, theme.saturation, 0.04, 1.), hsla(hue, theme.saturation, 0.5, 1.), hsla(hue, theme.saturation * 0.4, 0.97, 1.)],
+                bounds: self.light.clone(),
                 grip: Grip::Light,
             },
             cx,
@@ -432,132 +573,193 @@ impl Browser {
                 label: "Profondità della sfumatura",
                 value: format!("{:.0}%", theme.gradient * 100.),
                 at: theme.gradient,
-                from: flat.surface(style::DESK_BOTTOM).unwrap_or_default().into(),
-                middle: None,
-                to: deep.surface(style::DESK_BOTTOM).unwrap_or_default().into(),
-                bounds: panel.depth.clone(),
+                stops: vec![flat.surface(style::DESK_BOTTOM).unwrap_or_default().into(), deep.surface(style::DESK_BOTTOM).unwrap_or_default().into()],
+                bounds: self.depth.clone(),
                 grip: Grip::Depth,
             },
             cx,
         );
 
-        let top: Hsla = made.surface(style::DESK_TOP).unwrap_or_default().into();
-        let bottom: Hsla = made.surface(style::DESK_BOTTOM).unwrap_or_default().into();
-        Some(
+        // Sail's themes, then the author's, with + to keep the one in view.
+        let sample = |id: SharedString, (top, bottom): (Hsla, Hsla), on: bool| {
             div()
-                .absolute()
-                .inset_0()
-                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.move_grip(event, cx)))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| this.let_go(event.position, cx)))
-                .child(
-                    // Around the palette: a press closes it.
-                    div().id("theme-panel-veil").absolute().inset_0().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.theme_panel = None;
-                            cx.notify();
-                        }),
-                    ),
-                )
+                .id(id)
+                .size(px(32.))
+                .p(px(2.))
+                .rounded_full()
+                .border_2()
+                .border_color(if on { style::accent() } else { gpui::transparent_black() })
+                .cursor_pointer()
                 .child(
                     div()
-                        .id("theme-panel")
-                        .absolute()
-                        .top(px(56.))
-                        .right(px(14.))
-                        .w(px(WIDTH))
-                        .p(px(18.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(16.))
-                        .rounded(px(24.))
-                        .bg(style::color(style::POPOVER))
+                        .size_full()
+                        .rounded_full()
+                        .bg(linear_gradient(160., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
                         .border_1()
-                        .border_color(hsla(0., 0., 1., if light { 0.6 } else { 0.10 }))
-                        .shadow_2xl()
-                        .text_color(style::text())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .size(px(36.))
-                                        .flex_none()
-                                        .rounded(px(11.))
-                                        .bg(linear_gradient(160., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
-                                        .border_1()
-                                        .border_color(hsla(0., 0., 1., 0.16))
-                                        .shadow_sm(),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Tema"))
-                                        .child(div().text_size(px(11.5)).text_color(style::faint_text()).child(SharedString::from(title))),
-                                )
-                                .child(
-                                    div()
-                                        .id("theme-panel-close")
-                                        .size(px(26.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .hover(|button| button.bg(style::veil(0.08)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.theme_panel = None;
-                                            cx.notify();
-                                        }))
-                                        .child(sized_icon("icons/x.svg", style::muted(), 12.)),
-                                ),
-                        )
-                        .child(field)
-                        .child(light_bar)
-                        .child(depth_bar)
-                        .child(div().flex().flex_wrap().gap(px(10.)).children(samples))
-                        .child(div().h(px(1.)).bg(style::veil(0.08)))
-                        .child(
-                            div()
-                                .id("theme-glass")
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    settings::update(cx, |settings| settings.glass = !settings.glass);
-                                    settings::apply_theme(cx);
-                                }))
-                                .child(sized_icon("icons/sparkles.svg", style::muted(), 14.))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .child(div().text_size(px(12.)).child("Vetro"))
-                                        .child(div().text_size(px(10.5)).text_color(style::faint_text()).child("La scrivania sfocata dietro la barra")),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(36.))
-                                        .h(px(22.))
-                                        .p(px(2.))
-                                        .flex()
-                                        .when(glass, |switch| switch.justify_end())
-                                        .rounded_full()
-                                        .bg(if glass { style::accent() } else { style::veil(0.16) })
-                                        .child(div().size(px(18.)).rounded_full().bg(gpui::white()).shadow_sm()),
-                                ),
-                        ),
+                        .border_color(hsla(0., 0., 1., 0.16)),
                 )
-                .into_any_element(),
-        )
+        };
+        let sail_samples: Vec<AnyElement> = SAIL_THEMES
+            .iter()
+            .map(|(id, name)| {
+                let (id, name) = (*id, SharedString::from(*name));
+                sample(SharedString::from(format!("sail-theme-{id}")), sample_colors(as_made(id, CustomTheme::default())), current == id)
+                    .on_hover(cx.listener(move |this, inside: &bool, _, cx| this.hover(name.clone(), *inside, cx)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        choose(Ok(id), cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let mut own: Vec<AnyElement> = saved_themes
+            .iter()
+            .enumerate()
+            .map(|(index, saved)| {
+                let name = SharedString::from(saved.name.clone());
+                let theme = saved.theme;
+                let group = SharedString::from(format!("own-theme-{index}"));
+                div()
+                    .id(("own-theme-wrap", index))
+                    .group(group.clone())
+                    .relative()
+                    .child(
+                        sample(group.clone(), sample_colors(theme), current == "custom" && custom == theme)
+                            .on_hover(cx.listener(move |this, inside: &bool, _, cx| this.hover(name.clone(), *inside, cx)))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                choose(Err(theme), cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("own-theme-forget", index))
+                            .absolute()
+                            .top(px(-3.))
+                            .right(px(-3.))
+                            .size(px(15.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(hsla(0., 0., 0.12, 0.9))
+                            .border_1()
+                            .border_color(hsla(0., 0., 1., 0.25))
+                            .opacity(0.)
+                            .group_hover(group, |button| button.opacity(1.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.forget_theme(index, cx)))
+                            .child(sized_icon("icons/x.svg", hsla(0., 0., 1., 0.9), 8.)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        if saved_themes.len() < MOST_SAVED {
+            own.push(
+                div()
+                    .id("keep-theme")
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(style::veil(0.35))
+                    .cursor_pointer()
+                    .hover(|button| button.bg(style::veil(0.08)))
+                    .on_hover(cx.listener(|this, inside: &bool, _, cx| this.hover("Tieni il tema di adesso".into(), *inside, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.keep_theme(cx)))
+                    .child(sized_icon("icons/plus.svg", style::muted(), 13.))
+                    .into_any_element(),
+            );
+        }
+        let hovered = self.hovered.clone();
+        let label = |text: &'static str| div().text_size(px(11.)).font_weight(gpui::FontWeight::MEDIUM).text_color(style::faint_text()).child(text);
+
+        div()
+            .id("theme-window")
+            .track_focus(&self.focus)
+            .size_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close(true, window, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(Self::on_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.let_go(event.position, cx)))
+            .child(
+                div()
+                    .size_full()
+                    .p(px(PADDING))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .rounded(px(RADIUS))
+                    // The theme's color over the glass, a little deeper at the bottom.
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.22 } else { 0.30 }), 0.),
+                        linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.40 } else { 0.48 }), 1.),
+                    ))
+                    .border_1()
+                    .border_color(hsla(0., 0., 1., if dark { 0.14 } else { 0.55 }))
+                    .text_color(style::text())
+                    .child(field)
+                    .child(light_bar)
+                    .child(depth_bar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .child(label("Temi"))
+                                    .children(hovered.map(|name| div().text_size(px(11.)).text_color(style::muted()).child(name))),
+                            )
+                            .child(div().flex().gap(px(9.)).children(sail_samples))
+                            .child(div().mt(px(4.)).child(label("I tuoi")))
+                            .child(div().flex().flex_wrap().gap(px(9.)).children(own)),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("theme-glass")
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .pt(px(12.))
+                            .border_t_1()
+                            .border_color(style::veil(0.08))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.glass = !settings.glass);
+                                settings::apply_theme(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_size(px(12.5)).child("Vetro"))
+                                    .child(div().text_size(px(10.5)).text_color(style::faint_text()).child("La scrivania sfocata dietro la barra")),
+                            )
+                            .child(
+                                div()
+                                    .w(px(38.))
+                                    .h(px(22.))
+                                    .p(px(2.))
+                                    .flex()
+                                    .when(glass, |switch| switch.justify_end())
+                                    .rounded_full()
+                                    .bg(if glass { style::accent() } else { style::veil(0.18) })
+                                    .child(div().size(px(18.)).rounded_full().bg(gpui::white()).shadow_sm()),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -568,27 +770,31 @@ struct Bar {
     value: String,
     /// Where the grip is, from 0 to 1.
     at: f32,
-    from: Hsla,
-    middle: Option<Hsla>,
-    to: Hsla,
+    stops: Vec<Hsla>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     grip: Grip,
 }
 
-fn bar(bar: Bar, cx: &mut Context<Browser>) -> AnyElement {
-    let Bar { id, label, value, at, from, middle, to, bounds, grip } = bar;
-    let track = match middle {
-        Some(middle) => div()
-            .size_full()
-            .flex()
-            .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(middle, 1.))))
-            .child(div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(middle, 0.), linear_color_stop(to, 1.)))),
-        None => div().size_full().bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))),
-    };
+fn bar(bar: Bar, cx: &mut Context<ThemeWindow>) -> AnyElement {
+    let Bar { id, label, value, at, stops, bounds, grip } = bar;
+    let parts = stops.len().saturating_sub(1).max(1);
+    let segments: Vec<AnyElement> = stops
+        .windows(2)
+        .enumerate()
+        .map(|(index, pair)| {
+            div()
+                .flex_1()
+                .h_full()
+                .when(index == 0, |segment| segment.rounded_l(px(7.)))
+                .when(index + 1 == parts, |segment| segment.rounded_r(px(7.)))
+                .bg(linear_gradient(90., linear_color_stop(pair[0], 0.), linear_color_stop(pair[1], 1.)))
+                .into_any_element()
+        })
+        .collect();
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(px(9.))
         .child(
             div()
                 .flex()
@@ -608,17 +814,18 @@ fn bar(bar: Bar, cx: &mut Context<Browser>) -> AnyElement {
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.press_grip(grip, event.position, cx);
+                        this.press(grip, event.position, cx);
                     }),
                 )
-                .child(div().absolute().inset_0().rounded_full().overflow_hidden().border_1().border_color(hsla(0., 0., 1., 0.10)).child(track))
-                .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().size_full())
+                .child(div().absolute().inset_0().flex().children(segments))
+                .child(div().absolute().inset_0().rounded(px(7.)).border_1().border_color(hsla(0., 0., 1., 0.14)))
+                .child(canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                 .child(
                     div()
                         .absolute()
-                        .top(px(-3.))
-                        .left(px((at.clamp(0., 1.) * INNER - 10.).clamp(-2., INNER - 18.)))
-                        .size(px(20.))
+                        .top(px(-4.))
+                        .left(px((at.clamp(0., 1.) * INNER - 11.).clamp(-3., INNER - 19.)))
+                        .size(px(22.))
                         .rounded_full()
                         .bg(gpui::white())
                         .border_1()
@@ -640,6 +847,7 @@ mod tests {
         assert_eq!(share(Point { x: px(0.), y: px(500.) }, bounds), (0., 1.));
         // Sail's themes start where they are.
         assert!((as_made("sky", CustomTheme::default()).hue - 212.).abs() < 0.1);
-        assert!(READY.iter().all(|(name, _)| !name.is_empty()));
+        let three = CustomTheme { more: [Some([10., 0.5]), Some([20., 0.6])], ..CustomTheme::default() };
+        assert_eq!(three.colors().len(), 3);
     }
 }

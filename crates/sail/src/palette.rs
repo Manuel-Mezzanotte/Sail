@@ -1,15 +1,18 @@
 //! The command bar: ⌘T and ⌘L open it over the page, to type an address
 //! or a search, jump to an open tab, go back to a page from the history or
 //! run one of Sail's commands. It is an overlay window (see `overlay`), so
-//! it floats above the live page.
+//! it floats above the live page, which stays as it is: the field is a
+//! pill of macOS's glass, the rows a card of glass under it, with the
+//! activities, notes, history and downloads a click away at its foot. On
+//! the new tab it opens where its search field is.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{
-    AnimationExt,
-    Action, AnyWindowHandle, Context, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, Styled, Subscription,
-    WeakEntity, Window, div, hsla, prelude::*, px,
+    Action, AnyWindowHandle, Bounds, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, Styled, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use sail_core::TabId;
@@ -25,6 +28,40 @@ use crate::menus::{OpenSettings, ToggleSidebarPip};
 use crate::services::{Favicons, HistoryStore};
 use crate::style;
 use crate::widgets::{icon, pretty_url, site_icon};
+
+/// A card of glass: where, and how round.
+type Glass = (Bounds<Pixels>, f32);
+
+/// One kind of thing alone, from the bar's foot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Only {
+    Activities,
+    Notes,
+    History,
+    Downloads,
+}
+
+impl Only {
+    const ALL: [Only; 4] = [Only::Activities, Only::Notes, Only::History, Only::Downloads];
+
+    fn label(self) -> &'static str {
+        match self {
+            Only::Activities => "Attività",
+            Only::Notes => "Note",
+            Only::History => "Cronologia",
+            Only::Downloads => "Download",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Only::Activities => "icons/list-checks.svg",
+            Only::Notes => "icons/file-text.svg",
+            Only::History => "icons/clock.svg",
+            Only::Downloads => "icons/arrow-down-to-line.svg",
+        }
+    }
+}
 
 /// Rows the bar shows at most, and in the history.
 const MOST: usize = 9;
@@ -178,6 +215,15 @@ pub struct Palette {
     tabs: Vec<TabEntry>,
     choices: Vec<Choice>,
     highlighted: usize,
+    /// On the new tab: where its search field is, in this window.
+    anchor: Option<Bounds<Pixels>>,
+    /// One kind alone, chosen at the bar's foot.
+    only: Option<Only>,
+    /// Where the field and the rows are, as last drawn, and the glass laid
+    /// under them.
+    field: Rc<Cell<Bounds<Pixels>>>,
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    glass: Rc<RefCell<Vec<Glass>>>,
     /// The window was the active one at least once: losing that closes it.
     was_active: bool,
     closed: bool,
@@ -185,12 +231,14 @@ pub struct Palette {
 }
 
 impl Palette {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         browser: WeakEntity<Browser>,
         parent: AnyWindowHandle,
         mode: PaletteMode,
         text: String,
         tabs: Vec<TabEntry>,
+        anchor: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -226,6 +274,11 @@ impl Palette {
             tabs,
             choices: Vec::new(),
             highlighted: 0,
+            anchor,
+            only: None,
+            field: Rc::default(),
+            card: Rc::default(),
+            glass: Rc::default(),
             was_active: false,
             closed: false,
             _subscriptions: subscriptions,
@@ -254,6 +307,13 @@ impl Palette {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
         let tabs = &self.tabs;
         let mut choices = Vec::new();
+
+        if let Some(only) = self.only {
+            self.choices = self.only_choices(only, &text, &words, cx);
+            self.highlighted = 0;
+            cx.notify();
+            return;
+        }
 
         if self.mode == PaletteMode::Archive {
             let now = crate::services::now_seconds();
@@ -357,6 +417,57 @@ impl Palette {
         self.choices = choices;
         self.highlighted = 0;
         cx.notify();
+    }
+
+    /// One kind alone: what matches the words, or the latest with none.
+    fn only_choices(&self, only: Only, text: &str, words: &[String], cx: &mut Context<Self>) -> Vec<Choice> {
+        match only {
+            Only::Activities => {
+                let now = crate::day::now();
+                crate::day::activities(cx)
+                    .iter()
+                    .filter(|activity| !activity.done && matches(words, &activity.text, ""))
+                    .take(MOST_LAUNCHER)
+                    .map(|activity| Choice::Activity {
+                        title: activity.text.clone().into(),
+                        when: activity.due.map(|due| sail_core::day::due_label(due, now.date).into()),
+                    })
+                    .collect()
+            }
+            Only::Notes => crate::notes::list()
+                .into_iter()
+                .filter(|note| matches(words, &note.title, &note.preview))
+                .take(MOST_LAUNCHER)
+                .map(|note| Choice::Note { when: crate::notes::when(note.modified).into(), title: note.title.into(), path: note.path })
+                .collect(),
+            Only::History => {
+                let pages = if text.is_empty() { HistoryStore::recent(cx, MOST_HISTORY) } else { HistoryStore::suggest(cx, text, MOST_HISTORY) };
+                let now = crate::services::now_seconds();
+                pages
+                    .into_iter()
+                    .map(|page| Choice::Page {
+                        title: if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() }.into(),
+                        when: Some(sail_core::history::ago(page.last_visit, now).into()),
+                        url: page.url,
+                    })
+                    .collect()
+            }
+            Only::Downloads => cx
+                .global::<crate::downloads::Downloads>()
+                .items
+                .iter()
+                .filter(|item| matches(words, &item.name, ""))
+                .filter_map(|item| Some(Choice::Download { path: item.path.clone()?, name: item.name.clone().into() }))
+                .take(MOST_LAUNCHER)
+                .collect(),
+        }
+    }
+
+    /// A kind alone, or all again.
+    fn set_only(&mut self, only: Option<Only>, window: &mut Window, cx: &mut Context<Self>) {
+        self.only = if self.only == only { None } else { only };
+        self.input.update(cx, |input, cx| input.focus(window, cx));
+        self.refresh(cx);
     }
 
     /// What the launcher finds: open tabs, activities, notes, downloads,
@@ -539,15 +650,15 @@ impl Palette {
         let highlighted = index == self.highlighted;
         div()
             .id(("choice", index))
-            .h(px(40.))
+            .h(px(42.))
             .flex_none()
             .px(px(10.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(8.))
+            .rounded(px(14.))
             .cursor_pointer()
-            .when(highlighted, |row| row.bg(style::veil(0.09)))
+            .when(highlighted, |row| row.bg(style::veil(0.10)))
             .when(!highlighted, |row| row.hover(|row| row.bg(style::veil(0.05))))
             .on_mouse_down(
                 MouseButton::Left,
@@ -598,14 +709,59 @@ impl Palette {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
-        let width = (f32::from(size.width) - 64.).clamp(300., 640.);
-        let top = (f32::from(size.height) * 0.12).clamp(16., 110.);
+        // On the new tab: where its search field is, a little wider for the
+        // rows; elsewhere at the top, in the middle.
+        let (left, top, width) = match self.anchor {
+            Some(anchor) => {
+                let width = f32::from(anchor.size.width).max(560.).min(f32::from(size.width) - 32.);
+                let center = f32::from(anchor.origin.x) + f32::from(anchor.size.width) / 2.;
+                (center - width / 2., f32::from(anchor.origin.y) - 4., width)
+            }
+            None => {
+                let width = (f32::from(size.width) - 64.).clamp(300., 640.);
+                ((f32::from(size.width) - width) / 2., (f32::from(size.height) * 0.12).clamp(16., 110.), width)
+            }
+        };
         let rows: Vec<_> = self
             .choices
             .iter()
             .enumerate()
             .map(|(index, choice)| self.render_choice(index, choice, cx).into_any_element())
             .collect();
+        let enter = match self.choices.get(self.highlighted) {
+            Some(Choice::Tab { .. }) => "Vai alla scheda",
+            Some(Choice::Go { search: true, .. }) => "Cerca",
+            Some(Choice::Command(_)) => "Esegui",
+            Some(Choice::Activity { .. }) => "Mostra",
+            Some(_) => "Apri",
+            None => "",
+        };
+        let only = self.only;
+        let filters: Vec<_> = Only::ALL
+            .iter()
+            .map(|&kind| {
+                let on = only == Some(kind);
+                div()
+                    .id(SharedString::from(format!("only-{}", kind.label())))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(if on { style::text() } else { style::muted() })
+                    .when(on, |chip| chip.bg(style::veil(0.12)))
+                    .when(!on, |chip| chip.hover(|chip| chip.bg(style::veil(0.06))))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.set_only(Some(kind), window, cx)))
+                    .child(icon(kind.icon(), if on { style::text() } else { style::muted() }))
+                    .child(kind.label())
+                    .into_any_element()
+            })
+            .collect();
+        let (field_bounds, card_bounds) = (self.field.clone(), self.card.clone());
+        let (field_now, card_now, laid) = (self.field.clone(), self.card.clone(), self.glass.clone());
 
         div()
             .id("palette")
@@ -615,72 +771,107 @@ impl Render for Palette {
             .on_action(cx.listener(Self::on_up))
             .on_action(cx.listener(Self::on_down))
             .on_action(cx.listener(Self::on_escape))
-            // The page shows through, dimmed; a click on it gives up.
+            // The page stays as it is; a click on it gives up.
             .child(
                 div()
                     .id("scrim")
                     .absolute()
                     .inset_0()
-                    .rounded(px(10.))
-                    // With glass the page is already frosted by macOS:
-                    // a lighter veil is enough.
-                    .bg(hsla(222. / 360., 0.55, 0.03, if style::is_glass() { 0.32 } else { 0.45 }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close(true, window, cx)),
-                    ),
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(true, window, cx))),
             )
             .child(
                 div()
                     .absolute()
                     .top(px(top))
-                    .left_0()
-                    .right_0()
+                    .left(px(left))
+                    .w(px(width))
                     .flex()
-                    .justify_center()
+                    .flex_col()
+                    .gap(px(8.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // The field: a pill of glass.
                     .child(
                         div()
-                            .id("palette-card")
-                            .w(px(width))
+                            .id("palette-field")
+                            .relative()
+                            .h(px(52.))
+                            .px(px(18.))
                             .flex()
-                            .flex_col()
-                            .rounded(px(14.))
+                            .items_center()
+                            .gap(px(12.))
+                            .rounded_full()
+                            .bg(style::color(style::POPOVER).opacity(0.32))
                             .border_1()
-                            .border_color(style::veil(if style::is_glass() { 0.16 } else { 0.10 }))
-                            .bg(if style::is_glass() {
-                                let mut card = style::color(style::POPOVER);
-                                card.a = 0.78;
-                                card
-                            } else {
-                                style::color(style::POPOVER)
-                            })
-                            .shadow_2xl()
-                            .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .h(px(52.))
-                                    .px(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .text_size(px(16.))
-                                    .child(icon("icons/search.svg", style::muted()))
-                                    .child(
-                                        div().flex_1().child(
-                                            Input::new(&self.input).appearance(false).cleanable(false),
-                                        ),
-                                    ),
-                            )
-                            .when(!rows.is_empty(), |card| {
-                                card.child(div().h(px(1.)).bg(style::veil(0.07)))
-                                    .child(div().p(px(6.)).flex().flex_col().children(rows))
-                            }),
+                            .border_color(style::veil(0.16))
+                            .text_size(px(16.))
+                            .child(canvas(move |bounds, _, _| field_bounds.set(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                            .child(icon("icons/search.svg", style::muted()))
+                            .child(div().flex_1().child(Input::new(&self.input).appearance(false).cleanable(false))),
                     )
-                    // It comes down a little as it appears.
-                    .with_animation("palette-in", crate::motion::quick_entrance(), |card, delta| {
-                        card.opacity(delta).mt(px(-10. * (1. - delta)))
-                    }),
+                    // The rows, and the kinds at the foot: a card of glass.
+                    .child(
+                            div()
+                                .id("palette-card")
+                                .relative()
+                                .flex()
+                                .flex_col()
+                                .rounded(px(22.))
+                                .bg(style::color(style::POPOVER).opacity(0.38))
+                                .border_1()
+                                .border_color(style::veil(0.14))
+                                .child(canvas(move |bounds, _, _| card_bounds.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+                                .when(!rows.is_empty(), |card| card.child(div().p(px(6.)).flex().flex_col().gap(px(2.)).children(rows)))
+                                .when(self.choices.is_empty() && self.only.is_some(), |card| {
+                                    card.child(div().px(px(18.)).py(px(14.)).text_size(px(12.5)).text_color(style::faint_text()).child("Niente qui."))
+                                })
+                                .child(
+                                    div()
+                                        .h(px(44.))
+                                        .px(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .border_t_1()
+                                        .border_color(style::veil(0.08))
+                                        .children(filters)
+                                        .child(div().flex_1())
+                                        .when(!enter.is_empty(), |foot| {
+                                            foot.child(
+                                                div()
+                                                    .h(px(28.))
+                                                    .px(px(10.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .rounded_full()
+                                                    .bg(style::veil(0.08))
+                                                    .text_size(px(12.))
+                                                    .text_color(style::muted())
+                                                    .child(enter)
+                                                    .child(icon("icons/corner-down-left.svg", style::faint_text())),
+                                            )
+                                        }),
+                                ),
+                        ),
+            )
+            // Once laid out: macOS's glass under the field and the card,
+            // laid again only when they moved or grew.
+            .child(
+                canvas(
+                    move |_, window, _| {
+                        let mut cards = vec![(field_now.get(), 26.)];
+                        if let Some(card) = card_now.get() {
+                            cards.push((card, 22.));
+                        }
+                        if *laid.borrow() != cards {
+                            crate::overlay::frost(window, &cards);
+                            *laid.borrow_mut() = cards;
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
             )
     }
 }

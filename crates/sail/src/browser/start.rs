@@ -146,7 +146,6 @@ impl Browser {
             .child(self.render_chips(cx))
             .child(self.render_backdrop_button(cx))
             .child(self.render_theme_button(cx))
-            .children(self.render_theme_panel(cx))
             .into_any_element()
     }
 
@@ -251,20 +250,27 @@ impl Browser {
 
     /// The search, as on the command bar: a click opens it.
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let place = self.start_search.clone();
+        // The bar opens in its place: under it, it stays out of sight.
+        let covered = self.palette.is_some();
         glass(div())
             .id("start-search")
+            .relative()
+            .when(covered, |search| search.opacity(0.))
             .mt(px(30.))
-            .w(px(460.))
+            .w(px(560.))
             .max_w_full()
-            .h(px(44.))
-            .px(px(16.))
+            .h(px(52.))
+            .px(px(18.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(12.))
             .rounded_full()
             .cursor_pointer()
             .hover(|search| search.bg(glass_hover()))
             .on_click(cx.listener(|this, _, window, cx| this.on_new_tab(&NewTab, window, cx)))
+            // Where it is: the bar opens there.
+            .child(gpui::canvas(move |bounds, _, _| place.set(Some(bounds)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(sized_icon("icons/search.svg", light(0.7), 15.))
             .child(
                 div()

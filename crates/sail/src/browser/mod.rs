@@ -662,8 +662,11 @@ pub struct Browser {
     notes: Vec<crate::notes::Note>,
     /// A note's editor, open over the page.
     note_editor: Option<Overlay>,
-    /// The new tab's palette of themes, open.
-    theme_panel: Option<theme_panel::ThemePanel>,
+    /// The new tab's palette of themes, open, and when it last closed.
+    theme_panel: Option<Overlay>,
+    theme_panel_closed: Option<Instant>,
+    /// Where the new tab's search field is, as last drawn.
+    start_search: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Sail's developer tools, at the right of the page.
     devtools: Option<devtools::Devtools>,
     /// Their edge is being dragged.
@@ -821,6 +824,8 @@ impl Browser {
             notes: crate::notes::list(),
             note_editor: None,
             theme_panel: None,
+            theme_panel_closed: None,
+            start_search: Default::default(),
             devtools: None,
             devtools_resizing: false,
             console_history: Vec::new(),
@@ -2360,8 +2365,15 @@ impl Browser {
         // The bar is made while this window is being updated: it gets the
         // tabs now, rather than reading them back.
         let tabs = self.palette_tabs();
-        self.palette = overlay::open(window, self.host, rect, true, cx, move |window, cx| {
-            cx.new(|cx| Palette::new(browser, parent, mode, text, tabs, window, cx))
+        // On the new tab the bar opens where its search field is.
+        let on_start = !self.active_tab().is_some_and(Tab::opened);
+        let anchor = self.start_search.get().filter(|_| on_start && mode == PaletteMode::NewTab).map(|field| Bounds {
+            origin: point(field.origin.x - rect.origin.x, field.origin.y - rect.origin.y),
+            size: field.size,
+        });
+        // The page stays as it is: the bar lays macOS's glass under itself.
+        self.palette = overlay::open_over(window, self.host, rect, true, false, cx, move |window, cx| {
+            cx.new(|cx| Palette::new(browser, parent, mode, text, tabs, anchor, window, cx))
         });
         cx.notify();
     }

@@ -63,35 +63,75 @@ pub struct Custom {
     pub saturation: f32,
     pub lightness: f32,
     pub gradient: f32,
-    /// The bottom's color: degrees from the top's, and its strength.
-    pub shift: f32,
-    pub saturation2: f32,
+    /// More colors down the shade: hue and strength.
+    pub more: [Option<(f32, f32)>; 2],
+}
+
+/// 0 below `from`, 1 above `to`, smooth between.
+fn smooth(from: f32, to: f32, value: f32) -> f32 {
+    let t = ((value - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 impl Custom {
+    /// Dark words on it: from one half up. Only the words change there;
+    /// the colors go from night to day without a jump.
     pub fn light(self) -> bool {
         self.lightness >= 0.5
     }
 
+    /// How far it is towards a light theme, smoothly.
+    fn day(self) -> f32 {
+        smooth(0.15, 0.9, self.lightness)
+    }
+
+    /// The shade's colors from the top: one, two or three.
+    fn stops(self) -> Vec<(f32, f32)> {
+        std::iter::once((self.hue, self.saturation)).chain(self.more.into_iter().flatten()).collect()
+    }
+
+    /// The lightness at the bottom of the shade.
+    fn bottom_lightness(self) -> f32 {
+        let lightness = self.lightness.clamp(0.02, 0.98);
+        let drop = self.gradient.clamp(0., 1.) * (0.62 * lightness).min(0.22);
+        (lightness - drop).max(0.015)
+    }
+
+    fn hsl(hue: f32, saturation: f32, lightness: f32) -> Rgba {
+        hsla(hue.rem_euclid(360.) / 360., saturation.clamp(0., 1.), lightness.clamp(0., 1.), 1.).into()
+    }
+
     /// The window's surfaces in this theme.
     pub fn surface(self, hex: u32) -> Option<Rgba> {
-        let hue = self.hue.rem_euclid(360.) / 360.;
-        let turned = (self.hue + self.shift).rem_euclid(360.) / 360.;
-        let (saturation, lightness, gradient) = (self.saturation.clamp(0., 1.), self.lightness.clamp(0.02, 0.98), self.gradient.clamp(0., 1.));
-        let saturation2 = self.saturation2.clamp(0., 1.);
-        let light = self.light();
-        let color = match hex {
-            DESK_TOP => hsla(hue, saturation, lightness, 1.),
-            DESK_BOTTOM if light => hsla(turned, saturation2, (lightness - gradient * 0.2).max(0.3), 1.),
-            DESK_BOTTOM => hsla(turned, saturation2, lightness * (1. - gradient * 0.7), 1.),
-            PANEL if light => hsla(hue, saturation * 0.25, 0.99, 1.),
-            PANEL => hsla(hue, saturation, (lightness * 0.78).max(0.03), 1.),
-            POPOVER if light => hsla(hue, saturation * 0.2, 1., 1.),
-            POPOVER => hsla(hue, saturation * 0.9, (lightness + 0.05).min(0.45), 1.),
+        let lightness = self.lightness.clamp(0.02, 0.98);
+        let day = self.day();
+        let stops = self.stops();
+        let (hue, saturation) = stops[0];
+        let (last_hue, last_saturation) = *stops.last().unwrap_or(&stops[0]);
+        Some(match hex {
+            DESK_TOP => Self::hsl(hue, saturation, lightness),
+            DESK_BOTTOM => Self::hsl(last_hue, last_saturation, self.bottom_lightness()),
+            PANEL => Self::hsl(hue, mix(saturation, saturation * 0.25, day), mix((lightness * 0.78).max(0.03), 0.985, day)),
+            POPOVER => Self::hsl(hue, mix(saturation * 0.9, saturation * 0.2, day), mix((lightness + 0.05).min(0.45), 1., day)),
             _ => return None,
-        };
-        Some(color.into())
+        })
     }
+
+    /// With three colors, the one in the middle of the shade.
+    pub fn middle(self) -> Option<Rgba> {
+        let stops = self.stops();
+        let (hue, saturation) = *stops.get(1).filter(|_| stops.len() == 3)?;
+        Some(Self::hsl(hue, saturation, (self.lightness.clamp(0.02, 0.98) + self.bottom_lightness()) / 2.))
+    }
+}
+
+/// The middle of the window's shade, when the author's theme has three colors.
+pub fn desk_middle() -> Option<Rgba> {
+    custom()?.middle()
 }
 
 pub fn set_custom(custom: Option<Custom>) {
@@ -212,8 +252,7 @@ pub fn danger() -> Hsla {
 /// color, always vivid enough to see.
 pub fn accent() -> Hsla {
     match custom() {
-        Some(custom) if custom.light() => hsla(custom.hue.rem_euclid(360.) / 360., 0.85, 0.48, 1.),
-        Some(custom) => hsla(custom.hue.rem_euclid(360.) / 360., 0.90, 0.68, 1.),
+        Some(custom) => hsla(custom.hue.rem_euclid(360.) / 360., mix(0.9, 0.85, custom.day()), mix(0.68, 0.48, custom.day()), 1.),
         None => hsla(212. / 360., 0.95, 0.68, 1.),
     }
 }
@@ -231,16 +270,24 @@ mod tests {
     #[test]
     fn makes_the_authors_theme() {
         // Mezzanotte's numbers give back about its colors.
-        let midnight = Custom { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0., saturation2: 0.5 };
+        let midnight = Custom { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, more: [None, None] };
         let top = midnight.surface(DESK_TOP).expect("a surface");
         let wanted = rgb(DESK_TOP);
         assert!((top.r - wanted.r).abs() < 0.03 && (top.g - wanted.g).abs() < 0.03 && (top.b - wanted.b).abs() < 0.03);
         let bottom = midnight.surface(DESK_BOTTOM).expect("a surface");
         assert!(bottom.b < top.b);
         // From one half up it is light, with a white panel.
-        let sand = Custom { hue: 38., saturation: 0.35, lightness: 0.9, gradient: 0.5, shift: 0., saturation2: 0.35 };
+        let sand = Custom { hue: 38., saturation: 0.35, lightness: 0.9, gradient: 0.5, more: [None, None] };
         assert!(sand.light());
         assert!(sand.surface(PANEL).expect("a surface").r > 0.95);
         assert!(midnight.surface(0x123456).is_none());
+        // No jump at one half: only the words change.
+        let below = Custom { lightness: 0.49, ..midnight }.surface(PANEL).expect("a surface");
+        let above = Custom { lightness: 0.51, ..midnight }.surface(PANEL).expect("a surface");
+        assert!((below.r - above.r).abs() < 0.05 && (below.g - above.g).abs() < 0.05);
+        // Three colors: a middle one.
+        let three = Custom { more: [Some((300., 0.5)), Some((20., 0.6))], ..midnight };
+        assert!(three.middle().is_some());
+        assert!(midnight.middle().is_none());
     }
 }

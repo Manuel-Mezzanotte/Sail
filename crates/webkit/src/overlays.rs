@@ -72,6 +72,110 @@ pub fn attach_overlay(parent: NonNull<c_void>, child: NonNull<c_void>, focus: bo
     }
 }
 
+thread_local! {
+    /// The frosted glass under each overlay's cards, by window.
+    static FROSTS: std::cell::RefCell<Vec<(usize, Vec<objc2::rc::Weak<NSView>>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A rounded rectangle as a mask, stretched from its corners.
+fn rounded_mask(radius: f64) -> Retained<NSImage> {
+    let side = radius * 2. + 1.;
+    let handler = block2::RcBlock::new(move |rect: NSRect| -> objc2::runtime::Bool {
+        unsafe {
+            objc2_app_kit::NSColor::blackColor().set();
+            objc2_app_kit::NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, radius, radius).fill();
+        }
+        objc2::runtime::Bool::YES
+    });
+    let image = unsafe { NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &handler) };
+    unsafe {
+        image.setCapInsets(objc2_foundation::NSEdgeInsets { top: radius, left: radius, bottom: radius, right: radius });
+        image.setResizingMode(objc2_app_kit::NSImageResizingMode::Stretch);
+    }
+    image
+}
+
+/// A view of macOS's glass for `frame`: the Liquid Glass of macOS 26
+/// (`NSGlassEffectView`, rounded by itself, with the colors behind it), or
+/// before it the frosted vibrancy, rounded by a mask.
+fn glass_view(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSView> {
+    use objc2_app_kit::{NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectState, NSVisualEffectView};
+    if let Some(class) = objc2::runtime::AnyClass::get(c"NSGlassEffectView") {
+        let view: Option<Retained<NSView>> = unsafe {
+            let made: *mut NSView = objc2::msg_send![class, alloc];
+            let made: *mut NSView = objc2::msg_send![made, initWithFrame: frame];
+            Retained::from_raw(made)
+        };
+        if let Some(view) = view {
+            return view;
+        }
+    }
+    let effect = unsafe { NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame) };
+    unsafe {
+        effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        effect.setState(NSVisualEffectState::Active);
+        effect.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+    }
+    Retained::into_super(effect)
+}
+
+/// macOS's own glass under the cards of the overlay of `host`: what is
+/// behind the window shows through it, blurred, inside each rectangle (x,
+/// y, width, height from the window's top left) with its rounded corners,
+/// and nowhere else. The window gets a shadow that follows them. `dark`
+/// picks the dark glass.
+pub fn frost(host: NonNull<c_void>, regions: &[([f64; 4], f64)], dark: bool) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSVisualEffectMaterial, NSVisualEffectView};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(window) = window_of(host) else { return };
+    let Some(content) = (unsafe { window.contentView() }) else { return };
+    let Some(frame_view) = (unsafe { content.superview() }) else { return };
+    let key = Retained::as_ptr(&window) as usize;
+    let mut views: Vec<Retained<NSView>> = FROSTS.with(|frosts| {
+        let mut frosts = frosts.borrow_mut();
+        frosts.retain(|(_, list)| list.iter().any(|weak| weak.load().is_some()));
+        frosts.iter().find(|(window, _)| *window == key).map(|(_, list)| list.iter().filter_map(|weak| weak.load()).collect()).unwrap_or_default()
+    });
+    let height = frame_view.bounds().size.height;
+    let appearance = NSAppearance::appearanceNamed(unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } });
+    for (index, ([x, y, width, tall], radius)) in regions.iter().enumerate() {
+        let frame = NSRect::new(NSPoint::new(*x, height - y - tall), NSSize::new(*width, *tall));
+        if index >= views.len() {
+            let view = glass_view(mtm, frame);
+            unsafe { frame_view.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, Some(&content)) };
+            views.push(view);
+        }
+        let view = &views[index];
+        unsafe {
+            view.setAppearance(appearance.as_deref());
+            view.setFrame(frame);
+            match view.downcast_ref::<NSVisualEffectView>() {
+                Some(effect) => {
+                    effect.setMaterial(if dark { NSVisualEffectMaterial::HUDWindow } else { NSVisualEffectMaterial::Popover });
+                    effect.setMaskImage(Some(&rounded_mask(*radius)));
+                }
+                // The glass rounds itself.
+                None => {
+                    let _: () = objc2::msg_send![&**view, setCornerRadius: *radius];
+                }
+            }
+        }
+    }
+    for extra in views.drain(regions.len()..) {
+        unsafe { extra.removeFromSuperview() };
+    }
+    FROSTS.with(|frosts| {
+        let mut frosts = frosts.borrow_mut();
+        frosts.retain(|(window, _)| *window != key);
+        frosts.push((key, views.iter().map(objc2::rc::Weak::from_retained).collect()));
+    });
+    unsafe {
+        window.setHasShadow(!regions.is_empty());
+        window.invalidateShadow();
+    }
+}
+
 /// Gives the window of `host` the keyboard again, after an overlay closed.
 pub fn make_key(host: NonNull<c_void>) {
     if let Some(window) = window_of(host) {

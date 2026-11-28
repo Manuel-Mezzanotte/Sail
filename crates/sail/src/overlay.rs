@@ -106,3 +106,18 @@ pub fn open_over<V: Render + 'static>(
         handle: handle.into(),
     })
 }
+
+/// macOS's frosted glass under these cards of an overlay window (their
+/// bounds in the window and corner radius), dark or light as Sail's
+/// theme: see `sail_webkit::overlays::frost`.
+pub fn frost(window: &Window, cards: &[(Bounds<Pixels>, f32)]) {
+    let Some(host) = ns_view(window) else { return };
+    let regions: Vec<([f64; 4], f64)> = cards
+        .iter()
+        .map(|(bounds, radius)| {
+            let number = |value: Pixels| f64::from(f32::from(value));
+            ([number(bounds.origin.x), number(bounds.origin.y), number(bounds.size.width), number(bounds.size.height)], f64::from(*radius))
+        })
+        .collect();
+    sail_webkit::overlays::frost(host, &regions, !crate::style::is_light());
+}

@@ -63,7 +63,24 @@ impl Render for Browser {
             .track_focus(&self.focus)
             .size_full()
             .flex()
-            .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
+            .map(|root| match style::desk_middle() {
+                // Three colors: two shades, one under the other.
+                Some(mut middle) if tint.is_none() => {
+                    if style::is_glass() {
+                        middle.a = (top.a + bottom.a) / 2.;
+                    }
+                    root.relative().child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().flex_1().bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(middle, 1.))))
+                            .child(div().flex_1().bg(linear_gradient(180., linear_color_stop(middle, 0.), linear_color_stop(bottom, 1.)))),
+                    )
+                }
+                _ => root.bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.))),
+            })
             .text_color(style::text())
             .on_action(cx.listener(Self::on_new_tab))
             .on_action(cx.listener(Self::on_close_tab))

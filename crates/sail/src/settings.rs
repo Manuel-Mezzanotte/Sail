@@ -72,8 +72,10 @@ pub struct Settings {
     /// `dark` (Mezzanotte), `sky` (Cielo), `light`, `system` to follow
     /// macOS between the dark and the light one, or `custom` (the author's).
     pub theme: String,
-    /// The author's own theme, from the new tab's palette.
+    /// The author's own theme, from the new tab's palette, and the ones
+    /// kept there.
     pub custom_theme: CustomTheme,
+    pub saved_themes: Vec<SavedTheme>,
     /// What the new tab shows behind it: `sky`, `none`, or `image`.
     pub new_tab_background: String,
     /// How wide the developer tools are, as last dragged.
@@ -119,6 +121,7 @@ impl Default for Settings {
             never_save_passwords: Vec::new(),
             theme: "dark".into(),
             custom_theme: CustomTheme::default(),
+            saved_themes: Vec::new(),
             glass: true,
             focus_sites: None,
             focus_until: None,
@@ -131,10 +134,10 @@ impl Default for Settings {
     }
 }
 
-/// A theme of the author's: its color (hue, 0–360), how strong (0–1), how
-/// light (0–1: light from one half up, with dark words), how much the
-/// window's shade goes down (0–1); with two colors, the bottom's own, as
-/// degrees from the top's (−180–180) and its strength.
+/// A theme of the author's: its color (hue, 0–360, and strength, 0–1),
+/// how light (0–1: light words on it below one half, dark ones above),
+/// how much the window's shade goes down (0–1), and up to two more colors
+/// down the shade (hue and strength), the last at the bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomTheme {
@@ -142,15 +145,13 @@ pub struct CustomTheme {
     pub saturation: f32,
     pub lightness: f32,
     pub gradient: f32,
-    pub shift: f32,
-    pub saturation2: f32,
-    pub two: bool,
+    pub more: [Option<[f32; 2]>; 2],
 }
 
 impl Default for CustomTheme {
     /// Mezzanotte's, to start from.
     fn default() -> Self {
-        Self { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, shift: 0., saturation2: 0.5, two: false }
+        Self { hue: 221., saturation: 0.55, lightness: 0.13, gradient: 0.88, more: [None, None] }
     }
 }
 
@@ -161,10 +162,21 @@ impl CustomTheme {
             saturation: self.saturation,
             lightness: self.lightness,
             gradient: self.gradient,
-            shift: if self.two { self.shift } else { 0. },
-            saturation2: if self.two { self.saturation2 } else { self.saturation * 0.92 },
+            more: self.more.map(|color| color.map(|[hue, saturation]| (hue, saturation))),
         }
     }
+
+    /// Its colors, the first and the others.
+    pub fn colors(self) -> Vec<[f32; 2]> {
+        std::iter::once([self.hue, self.saturation]).chain(self.more.into_iter().flatten()).collect()
+    }
+}
+
+/// A theme the author kept, by its name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTheme {
+    pub name: String,
+    pub theme: CustomTheme,
 }
 
 /// A size of the author's for the device view: its name, width and
