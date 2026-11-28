@@ -281,8 +281,12 @@ pub(crate) const STORE_BUTTON: &str = r#"
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
             if (!unavailable.test(node.textContent.trim())) continue;
+            // Up to the notice's own box, never as far as the extension's
+            // title, icon and button.
             let box = node.parentElement;
-            while (box.parentElement && box.parentElement.textContent.length < 300) box = box.parentElement;
+            while (box.parentElement
+                && !box.parentElement.querySelector('h1, h2, img, button:not([aria-label])')
+                && box.parentElement.textContent.trim().length < 200) box = box.parentElement;
             box.style.display = 'none';
         }
     };
@@ -350,6 +354,14 @@ pub(crate) const STORE_BUTTON: &str = r#"
             fallback = null;
         }
     };
+    // At once when the store draws, and now and then besides.
+    let queued = false;
+    const soon = () => {
+        if (queued) return;
+        queued = true;
+        requestAnimationFrame(() => { queued = false; update(); });
+    };
+    new MutationObserver(soon).observe(document, { subtree: true, childList: true, characterData: true });
     setInterval(update, 800);
     document.addEventListener('DOMContentLoaded', update);
 })();
