@@ -234,6 +234,7 @@ impl Browser {
             .flex_1()
             .min_h_0()
             .mx(px(8.))
+            .mt(px(10.))
             .mb(px(4.))
             .flex()
             .flex_col()
@@ -276,7 +277,7 @@ impl Browser {
             .gap(px(2.))
             .pl(px(12.))
             .pr(px(6.))
-            .child(div().flex_1().min_w_0().child(title))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(title))
             .children(buttons)
             .child(
                 header_button("day-panel-close", "icons/x.svg", false)
@@ -828,15 +829,22 @@ impl Browser {
     // MARK: Time
 
     fn time_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let week = self.day.week;
         let title = div()
             .text_size(px(15.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(DayPanel::Time.title())
             .into_any_element();
-        let switch = div()
-            .mr(px(4.))
-            .h(px(24.))
+        self.panel_header(title, Vec::new(), cx)
+    }
+
+    /// Today or the week: a switch as wide as the panel, so it fits a
+    /// narrow sidebar too.
+    fn time_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let week = self.day.week;
+        div()
+            .mx(px(4.))
+            .mb(px(10.))
+            .h(px(28.))
             .p(px(2.))
             .flex()
             .rounded_full()
@@ -845,23 +853,24 @@ impl Browser {
                 let chosen = week == is_week;
                 div()
                     .id(SharedString::from(format!("time-{label}")))
+                    .flex_1()
+                    .min_w_0()
                     .h_full()
-                    .px(px(9.))
                     .flex()
                     .items_center()
+                    .justify_center()
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .when(chosen, |pill| pill.bg(style::card()).shadow_sm().text_color(style::text()))
-                    .when(!chosen, |pill| pill.text_color(style::muted()))
+                    .when(!chosen, |pill| pill.text_color(style::muted()).hover(|pill| pill.text_color(style::text())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.day.week = is_week;
                         cx.notify();
                     }))
                     .child(label)
             }))
-            .into_any_element();
-        self.panel_header(title, vec![switch], cx)
+            .into_any_element()
     }
 
     fn render_time(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -871,6 +880,7 @@ impl Browser {
         let week = self.day.week;
         let total = if week { time.week_total(today) } else { time.total(today) };
         let mut rows: Vec<AnyElement> = vec![
+            self.time_switch(cx),
             div()
                 .px(px(6.))
                 .mt(px(2.))
@@ -948,11 +958,14 @@ impl Browser {
     fn render_focus(&self, cx: &mut Context<Self>) -> AnyElement {
         let sites = day::focus_sites(cx);
         let open = self.day.focus_sites;
+        // In a narrow sidebar the ring goes above its words.
+        let narrow = self.full_width(cx) < 300.;
         let body = match day::focus_left(cx) {
             Some((left, whole, until)) => div()
                 .flex()
+                .when(narrow, |body| body.flex_col())
                 .items_center()
-                .gap(px(14.))
+                .gap(px(if narrow { 10. } else { 14. }))
                 .child(ring(left as f32 / whole.max(1) as f32, format!("{:02}:{:02}", left / 60, left % 60)))
                 .child(
                     div()
@@ -960,6 +973,7 @@ impl Browser {
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .when(narrow, |words| words.items_center().text_center())
                         .gap(px(2.))
                         .child(div().text_size(px(13.5)).font_weight(gpui::FontWeight::SEMIBOLD).child("Concentrazione"))
                         .child(
@@ -969,7 +983,7 @@ impl Browser {
                                 .child(SharedString::from(format!("Fino alle {until} · ferma {} siti", sites.len()))),
                         )
                         .child(
-                            div().mt(px(6.)).flex().child(
+                            div().mt(px(6.)).flex().when(narrow, |row| row.justify_center()).child(
                                 pill("focus-end", "Termina").on_click(cx.listener(|this, _, _, cx| {
                                     day::end_focus(cx);
                                     this.dirty = true;
@@ -990,7 +1004,7 @@ impl Browser {
                         .child(sized_icon("icons/timer.svg", style::muted(), 15.))
                         .child(div().flex_1().text_size(px(13.5)).font_weight(gpui::FontWeight::SEMIBOLD).child("Concentrazione")),
                 )
-                .child(div().flex().gap(px(6.)).children([(25u64, "25 min"), (50, "50 min"), (90, "1 h 30")].map(
+                .child(div().flex().gap(px(5.)).children([(25u64, "25 min"), (50, "50 min"), (90, "1 h 30")].map(
                     |(minutes, label)| {
                         pill(SharedString::from(format!("focus-{minutes}")), label)
                             .flex_1()
@@ -1335,8 +1349,11 @@ pub(super) fn section_title(text: &'static str) -> AnyElement {
 fn pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
         .h(px(28.))
-        .px(px(10.))
+        .px(px(8.))
         .flex()
         .items_center()
         .justify_center()
