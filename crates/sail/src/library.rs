@@ -309,6 +309,19 @@ pub fn move_favorite(id: FavoriteId, before: Option<FavoriteId>, cx: &mut App) {
     });
 }
 
+/// What was written for a favorite, as an address: `github.com` becomes
+/// `https://github.com/`; words that are no site give nothing.
+pub fn site_address(written: &str) -> Option<String> {
+    let written = written.trim();
+    if written.is_empty() || written.contains(char::is_whitespace) {
+        return None;
+    }
+    let with_scheme = if written.contains("://") { written.to_string() } else { format!("https://{written}") };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?;
+    (host.contains('.') || host == "localhost").then(|| url.to_string())
+}
+
 pub fn remove_favorite(id: FavoriteId, cx: &mut App) {
     cx.update_global::<Library, _>(|library, _| {
         library.favorites.retain(|favorite| favorite.id != id);
@@ -376,5 +389,19 @@ pub fn save_all(cx: &mut App) {
     let json = Session::new(favorites, windows).to_json();
     if let Err(error) = paths::write_atomically(&session_path(), json.as_bytes()) {
         eprintln!("sail: the session could not be saved: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::site_address;
+
+    #[test]
+    fn a_written_site_becomes_an_address() {
+        assert_eq!(site_address("github.com").as_deref(), Some("https://github.com/"));
+        assert_eq!(site_address(" https://x.com/home ").as_deref(), Some("https://x.com/home"));
+        assert_eq!(site_address("due parole"), None);
+        assert_eq!(site_address("parola"), None);
+        assert_eq!(site_address(""), None);
     }
 }

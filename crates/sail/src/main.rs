@@ -30,6 +30,7 @@ mod peek;
 mod services;
 mod settings;
 mod sky;
+mod thumbs;
 mod stats;
 mod settings_window;
 mod sites;

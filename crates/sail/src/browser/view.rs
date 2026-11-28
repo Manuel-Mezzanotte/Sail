@@ -797,6 +797,10 @@ impl Browser {
     }
 
     fn render_favorites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // The settings may keep them on the new tab only.
+        if !cx.global::<Settings>().sidebar_favorites {
+            return None;
+        }
         let favorites: Vec<&Tab> = self.favorites().collect();
         if favorites.is_empty() {
             // While a tab is dragged, a place to make it the first favorite.

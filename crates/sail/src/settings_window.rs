@@ -1,37 +1,71 @@
-//! The settings window (⌘,): a window of its own, as on every Mac app, in
-//! Sail's colors. Every change is written at once and the browser windows
-//! follow it.
+//! The settings window (⌘,): a window of its own, as on every Mac app, of
+//! glass in Sail's colors. Each page is a column of cards: a setting's
+//! name on the left, its control on the right, few words. Every change is
+//! written at once and the browser windows follow it.
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    Action, AnyElement, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Global, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    div, hsla, img, linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
-use gpui::Entity;
 use gpui_component::Root;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::native_menu::NativeMenu;
 use sail_core::SEARCH_ENGINES;
 use sail_core::sites::zoom_label;
+use serde::Deserialize;
 
+use crate::browser::ThemeWindow;
 use crate::extensions::{self, Extensions};
+use crate::library::Library;
 use crate::overlay::ns_view;
-use crate::services::HistoryStore;
+use crate::services::{Favicons, HistoryStore};
 use crate::settings::{self, AWAKE_CHOICES, SLEEP_CHOICES, Settings};
 use crate::sites::{self, SiteStore};
-use crate::widgets::icon;
+use crate::widgets::{icon, site_icon, sized_icon};
 use crate::{paths, style};
 
-/// The open settings window, to bring it forward rather than open another.
+/// A choice from one of the window's menus: `engine:google`, `sleep:15`,
+/// `awake:none`, `archive:24`.
+#[derive(Action, Clone, PartialEq, Deserialize)]
+#[action(namespace = sail, no_json)]
+struct SettingChoice(String);
+
+/// The open settings window and its view, to bring it forward on a page
+/// rather than open another.
 #[derive(Default)]
-struct SettingsWindow(Option<AnyWindowHandle>);
+struct SettingsWindow(Option<(AnyWindowHandle, WeakEntity<SettingsView>)>);
 
 impl Global for SettingsWindow {}
 
 /// Opens the settings, or brings them forward.
 pub fn open(cx: &mut App) {
-    if let Some(handle) = cx.try_global::<SettingsWindow>().and_then(|open| open.0)
-        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    open_at(None, cx);
+}
+
+/// Opens the settings on the new tab's page: from its button.
+pub fn open_new_tab(cx: &mut App) {
+    open_at(Some(Section::NewTab), cx);
+}
+
+/// For trials: the settings on a page by its name (`aspetto`, `nuova`,
+/// `generale`, `schede`, `privacy`, `estensioni`, `info`).
+pub fn open_page(name: &str, cx: &mut App) {
+    let section = Section::ALL.into_iter().find(|section| section.label().to_lowercase().starts_with(&name.to_lowercase()));
+    open_at(section.or(Some(Section::Appearance)), cx);
+}
+
+fn open_at(section: Option<Section>, cx: &mut App) {
+    if let Some((handle, view)) = cx.try_global::<SettingsWindow>().and_then(|open| open.0.clone())
+        && handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                if let (Some(section), Some(view)) = (section, view.upgrade()) {
+                    view.update(cx, |view, cx| view.show(section, cx));
+                }
+            })
+            .is_ok()
     {
         return;
     }
@@ -41,42 +75,56 @@ pub fn open(cx: &mut App) {
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(16.))),
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(760.), px(600.)),
-            cx,
-        ))),
-        window_min_size: Some(size(px(620.), px(460.))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(840.), px(660.)), cx))),
+        window_min_size: Some(size(px(700.), px(500.))),
         is_minimizable: true,
+        window_background: style::window_background(),
         ..Default::default()
     };
+    let mut made: Option<WeakEntity<SettingsView>> = None;
     let opened = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| SettingsView::new(window, cx));
+        let view = cx.new(|cx| SettingsView::new(section.unwrap_or(Section::Appearance), window, cx));
+        made = Some(view.downgrade());
         cx.new(|cx| Root::new(view, window, cx))
     });
-    match opened {
-        Ok(handle) => {
-            cx.set_global(SettingsWindow(Some(handle.into())));
+    match (opened, made) {
+        (Ok(handle), Some(view)) => {
+            cx.set_global(SettingsWindow(Some((handle.into(), view))));
             cx.activate(true);
         }
-        Err(error) => eprintln!("sail: could not open the settings: {error}"),
+        (Err(error), _) => eprintln!("sail: could not open the settings: {error}"),
+        _ => {}
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
+    Appearance,
+    NewTab,
     General,
+    Tabs,
     Privacy,
     Extensions,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [Section::General, Section::Privacy, Section::Extensions, Section::About];
+    const ALL: [Section; 7] = [
+        Section::Appearance,
+        Section::NewTab,
+        Section::General,
+        Section::Tabs,
+        Section::Privacy,
+        Section::Extensions,
+        Section::About,
+    ];
 
     fn label(self) -> &'static str {
         match self {
+            Section::Appearance => "Aspetto",
+            Section::NewTab => "Nuova scheda",
             Section::General => "Generale",
+            Section::Tabs => "Schede e memoria",
             Section::Privacy => "Privacy e siti",
             Section::Extensions => "Estensioni",
             Section::About => "Informazioni",
@@ -85,37 +133,70 @@ impl Section {
 
     fn icon(self) -> &'static str {
         match self {
+            Section::Appearance => "icons/palette.svg",
+            Section::NewTab => "icons/house.svg",
             Section::General => "icons/settings.svg",
+            Section::Tabs => "icons/layers.svg",
             Section::Privacy => "icons/shield.svg",
             Section::Extensions => "icons/puzzle.svg",
             Section::About => "icons/info.svg",
         }
     }
+
+    /// The color of the little square behind its icon, as in the Mac's
+    /// own settings.
+    fn tint(self) -> Hsla {
+        let (hue, saturation, lightness) = match self {
+            Section::Appearance => (275., 0.62, 0.58),
+            Section::NewTab => (205., 0.80, 0.52),
+            Section::General => (220., 0.10, 0.50),
+            Section::Tabs => (150., 0.55, 0.42),
+            Section::Privacy => (215., 0.75, 0.55),
+            Section::Extensions => (28., 0.85, 0.55),
+            Section::About => (220., 0.10, 0.45),
+        };
+        hsla(hue / 360., saturation, lightness, 1.)
+    }
 }
 
 struct SettingsView {
     section: Section,
+    focus: FocusHandle,
     /// macOS opens web links with Sail.
     default_browser: bool,
-    /// What the last action did, shown under it for a moment.
+    /// What the last action did, shown under the title for a moment.
     notice: Option<SharedString>,
     /// The Chrome Web Store link to install from.
     store_link: Entity<InputState>,
+    /// The palette of the themes, as on the new tab.
+    theme: Entity<ThemeWindow>,
+    /// A favorite to add: its name and its address.
+    site_name: Entity<InputState>,
+    site_url: Entity<InputState>,
+    /// The window's background as last set: glass or plain.
+    background: Option<gpui::WindowBackgroundAppearance>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsView {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store_link = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://chromewebstore.google.com/detail/…")
-        });
+    fn new(section: Section, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store_link = cx.new(|cx| InputState::new(window, cx).placeholder("https://chromewebstore.google.com/detail/…"));
+        let site_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome"));
+        let site_url = cx.new(|cx| InputState::new(window, cx).placeholder("Indirizzo, es. github.com"));
+        let theme = cx.new(ThemeWindow::embedded);
         let subscriptions = vec![
             cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_global::<SiteStore>(|_, cx| cx.notify()),
             cx.observe_global::<Extensions>(|_, cx| cx.notify()),
+            cx.observe_global::<Library>(|_, cx| cx.notify()),
             cx.subscribe_in(&store_link, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.install_extension(window, cx);
+                }
+            }),
+            cx.subscribe_in(&site_url, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.add_site(window, cx);
                 }
             }),
             // macOS may have changed the default browser while away.
@@ -127,12 +208,23 @@ impl SettingsView {
             }),
         ];
         Self {
-            section: Section::General,
+            section,
+            focus: cx.focus_handle(),
             default_browser: sail_webkit::system::is_default_browser(),
             notice: None,
             store_link,
+            theme,
+            site_name,
+            site_url,
+            background: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.notice = None;
+        cx.notify();
     }
 
     fn install_extension(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,6 +242,37 @@ impl SettingsView {
             extensions::remove(&id, cx);
             this.say("Estensione rimossa.", cx);
         });
+    }
+
+    /// A site written in the favorites' fields becomes a favorite of every
+    /// window, in the sidebar and on the new tab.
+    fn add_site(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self.site_url.read(cx).value().trim().to_string();
+        let Some(url) = crate::library::site_address(&written) else {
+            self.say("Scrivi un indirizzo, per esempio github.com.", cx);
+            return;
+        };
+        let name = self.site_name.read(cx).value().trim().to_string();
+        let title = if name.is_empty() { crate::widgets::pretty_url(&url) } else { name };
+        crate::library::add_favorite(url, title, cx);
+        self.site_name.update(cx, |input, cx| input.set_value("", window, cx));
+        self.site_url.update(cx, |input, cx| input.set_value("", window, cx));
+        self.say("Aggiunto ai preferiti.", cx);
+    }
+
+    /// A choice from a menu of the window.
+    fn on_choice(&mut self, choice: &SettingChoice, _: &mut Window, cx: &mut Context<Self>) {
+        let (key, value) = choice.0.split_once(':').unwrap_or((choice.0.as_str(), ""));
+        let number = value.parse::<u32>().ok();
+        let value = value.to_string();
+        match key {
+            "engine" => settings::update(cx, move |settings| settings.search_engine = value),
+            "sleep" => settings::update(cx, move |settings| settings.sleep_after_minutes = number),
+            "awake" => settings::update(cx, move |settings| settings.max_awake_tabs = number),
+            "archive" => settings::update(cx, move |settings| settings.archive_after_hours = number),
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn say(&mut self, notice: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -183,11 +306,7 @@ impl SettingsView {
 
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = HistoryStore::count(cx);
-        let pages = if count == 1 {
-            "la pagina visitata".to_string()
-        } else {
-            format!("le {count} pagine visitate")
-        };
+        let pages = if count == 1 { "la pagina visitata".to_string() } else { format!("le {count} pagine visitate") };
         let message = format!("Sail dimenticherà {pages}. Le schede aperte restano.");
         self.confirm("Cancellare la cronologia?", &message, "Cancella", window, cx, |this, cx| {
             HistoryStore::clear(cx);
@@ -231,210 +350,52 @@ impl SettingsView {
 
     // MARK: Sections
 
-    fn render_general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
-        let engines = SEARCH_ENGINES.iter().map(|engine| {
-            let id = engine.id;
-            chip(
-                SharedString::from(format!("engine-{id}")),
-                engine.name,
-                settings.search_engine == id,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |settings| settings.search_engine = id.to_string());
-                }),
-            )
-        });
-        let waits = SLEEP_CHOICES.iter().enumerate().map(|(index, minutes)| {
-            let minutes = *minutes;
-            let label = match minutes {
-                Some(60) => "1 ora".to_string(),
-                Some(minutes) => format!("{minutes} min"),
-                None => "Mai".to_string(),
-            };
-            chip(
-                SharedString::from(format!("sleep-{index}")),
-                label,
-                settings.sleep_after_minutes == minutes,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |settings| settings.sleep_after_minutes = minutes);
-                }),
-            )
-        });
-        let awake = AWAKE_CHOICES.iter().enumerate().map(|(index, max)| {
-            let max = *max;
-            let label = match max {
-                Some(max) => max.to_string(),
-                None => "Senza limite".to_string(),
-            };
-            chip(
-                SharedString::from(format!("awake-{index}")),
-                label,
-                settings.max_awake_tabs == max,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |settings| settings.max_awake_tabs = max);
-                }),
-            )
-        });
-        let archive = ARCHIVE_CHOICES.iter().enumerate().map(|(index, hours)| {
-            let hours = *hours;
-            let label = match hours {
-                Some(12) => "12 ore".to_string(),
-                Some(24) => "1 giorno".to_string(),
-                Some(hours) => format!("{} giorni", hours / 24),
-                None => "Mai".to_string(),
-            };
-            chip(
-                SharedString::from(format!("archive-{index}")),
-                label,
-                settings.archive_after_hours == hours,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |settings| settings.archive_after_hours = hours);
-                }),
-            )
-        });
-        let is_app = sail_webkit::system::is_app();
-        let default_control = if self.default_browser {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .text_color(style::muted())
-                .child(icon("icons/check.svg", style::accent()))
-                .child("Sail è il browser predefinito")
-                .into_any_element()
-        } else {
-            button(
-                "default-browser",
-                "Rendi predefinito",
-                is_app,
-                false,
-                cx.listener(|this, _, _, cx| this.make_default_browser(cx)),
-            )
-            .into_any_element()
-        };
-
-        let themes = [("dark", "Mezzanotte"), ("sky", "Cielo"), ("light", "Chiaro"), ("system", "Come il sistema")].map(|(id, label)| {
-            chip(
-                SharedString::from(format!("theme-{id}")),
-                label,
-                settings.theme == id,
-                cx.listener(move |_, _, _, cx| {
-                    settings::update(cx, |settings| settings.theme = id.to_string());
-                    settings::apply_theme(cx);
-                }),
-            )
-        });
-        let has_picture = settings.new_tab_image.as_ref().is_some_and(|path| path.exists());
-        let backdrops = [("sky", "Cielo in ASCII"), ("painting", "Cielo dipinto"), ("none", "Nessuno"), ("image", "La mia immagine")]
-            .into_iter()
-            .filter(|(id, _)| *id != "image" || has_picture)
-            .map(|(id, label)| {
-                chip(
-                    SharedString::from(format!("backdrop-{id}")),
-                    label,
-                    settings.new_tab_background == id,
-                    cx.listener(move |_, _, _, cx| crate::backdrop::set(id, cx)),
-                )
-            })
-            .collect::<Vec<_>>();
+        let system = settings.theme == "system";
         vec![
             group(
-                "Aspetto",
+                "Tema",
                 vec![
+                    div().p(px(18.)).flex().justify_center().child(self.theme.clone()).into_any_element(),
                     row(
-                        "Tema",
-                        Some("I colori di Sail; le pagine seguono i loro."),
-                        div().flex().flex_wrap().gap(px(6.)).children(themes).into_any_element(),
-                        false,
-                    ),
-                    row(
-                        "Vetro",
-                        Some("La scrivania traspare sfocata dalla barra laterale, e la barra dei comandi appanna la pagina sotto."),
+                        "Chiaro o scuro come il Mac",
+                        None,
                         toggle(
-                            "glass",
-                            settings.glass,
-                            cx.listener(|_, _, _, cx| {
-                                settings::update(cx, |settings| settings.glass = !settings.glass);
+                            "theme-system",
+                            system,
+                            cx.listener(move |_, _, _, cx| {
+                                settings::update(cx, |settings| {
+                                    settings.theme = if settings.theme == "system" { "dark".into() } else { "system".into() };
+                                });
                                 settings::apply_theme(cx);
                             }),
                         )
                         .into_any_element(),
                         false,
                     ),
-                    row(
-                        "Sfondo della nuova scheda",
-                        Some("Il cielo dell'ora tessuto di caratteri o dipinto, nessuno sfondo, o una tua immagine."),
-                        div().flex().flex_wrap().gap(px(6.)).children(backdrops).child(
-                            button("backdrop-choose", "Scegli un'immagine…", true, false, |_, _, cx| {
-                                crate::backdrop::choose_picture(cx)
-                            }),
-                        )
-                        .into_any_element(),
-                        true,
-                    ),
                 ],
             ),
             group(
-                "Importa",
-                vec![row(
-                    "Da un altro browser",
-                    Some("Da Chrome la cronologia e i link della barra dei preferiti; da Arc le schede salvate, nella cronologia."),
-                    div()
-                        .flex()
-                        .gap(px(6.))
-                        .child(button("import-chrome", "Da Chrome", true, false, cx.listener(|this, _, _, cx| {
-                            let said = crate::import::from_chrome(cx);
-                            this.say(said, cx);
-                        })))
-                        .child(button("import-arc", "Da Arc", true, false, cx.listener(|this, _, _, cx| {
-                            let said = crate::import::from_arc(cx);
-                            this.say(said, cx);
-                        })))
-                        .into_any_element(),
-                    false,
-                )],
-            ),
-            group(
-                "Ricerca",
-                vec![row(
-                    "Motore di ricerca",
-                    Some("Dove vanno le ricerche scritte nella barra comandi."),
-                    div().flex().flex_wrap().gap(px(6.)).children(engines).into_any_element(),
-                    true,
-                )],
-            ),
-            group(
-                "Schede",
+                "Barra laterale",
                 vec![
                     row(
-                        "Addormenta le schede ferme dopo",
-                        Some("Una scheda che dorme libera la memoria e torna dov'era quando la riapri."),
-                        div().flex().flex_wrap().gap(px(6.)).children(waits).into_any_element(),
-                        true,
-                    ),
-                    row(
-                        "Schede sveglie al massimo",
-                        Some("Oltre queste, quelle usate meno di recente dormono subito. I preferiti dormono dopo 5 minuti, le schede degli altri spazi dopo 2."),
-                        div().flex().flex_wrap().gap(px(6.)).children(awake).into_any_element(),
-                        true,
-                    ),
-                    row(
-                        "Registro della memoria",
-                        Some("Ogni 15 minuti Sail scrive quanta memoria usa, nella cartella memory dei suoi dati."),
+                        "Solo icone",
+                        None,
                         toggle(
-                            "memory-log",
-                            settings.memory_log,
+                            "sidebar-compact",
+                            settings.sidebar_compact,
                             cx.listener(|_, _, _, cx| {
-                                settings::update(cx, |settings| settings.memory_log = !settings.memory_log);
+                                settings::update(cx, |settings| settings.sidebar_compact = !settings.sidebar_compact);
+                                cx.refresh_windows();
                             }),
                         )
                         .into_any_element(),
-                        true,
+                        false,
                     ),
                     row(
                         "Video nella barra laterale",
-                        Some("Lasciando la scheda di un video, continua in basso nella barra laterale invece che nel picture in picture."),
+                        Some("Lasciando la scheda di un video, continua in basso nella barra invece che nel picture in picture."),
                         toggle(
                             "pip-in-sidebar",
                             settings.pip_in_sidebar,
@@ -444,35 +405,306 @@ impl SettingsView {
                             }),
                         )
                         .into_any_element(),
-                        true,
-                    ),
-                    row(
-                        "Archivia le schede ferme dopo",
-                        Some("Le schede non aperte da tanto escono dalla barra laterale; la barra comandi le ritrova in «Schede archiviate»."),
-                        div().flex().flex_wrap().gap(px(6.)).children(archive).into_any_element(),
-                        true,
-                    ),
-                    setting_toggle(
-                        "Chiedi dove salvare i download",
-                        "Altrimenti vanno nella cartella Download.",
-                        "ask-download",
-                        settings.ask_download_location,
-                        |settings| settings.ask_download_location = !settings.ask_download_location,
-                        cx,
+                        false,
                     ),
                 ],
+            ),
+        ]
+    }
+
+    fn render_new_tab(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let sky = crate::sky::Sky::now(crate::clock::now());
+        let kind = settings.new_tab_background.clone();
+        let picture = settings.new_tab_image.clone().filter(|path| path.exists());
+        let mut backdrops: Vec<AnyElement> = vec![
+            backdrop_card(
+                "backdrop-sky",
+                "Cielo in ASCII",
+                kind == "sky",
+                crate::thumbs::get(&format!("sky-woven-{sky:?}"), move || Some(sky.bytes(true).to_vec()), cx),
+                |_, _, cx| crate::backdrop::set("sky", cx),
+            ),
+            backdrop_card(
+                "backdrop-painting",
+                "Cielo dipinto",
+                kind == "painting",
+                crate::thumbs::get(&format!("sky-painted-{sky:?}"), move || Some(sky.bytes(false).to_vec()), cx),
+                |_, _, cx| crate::backdrop::set("painting", cx),
+            ),
+            backdrop_card("backdrop-none", "Nessuno", kind == "none", None, |_, _, cx| crate::backdrop::set("none", cx)),
+        ];
+        if let Some(path) = picture {
+            let key = path.display().to_string();
+            backdrops.push(backdrop_card(
+                "backdrop-image",
+                "La mia immagine",
+                kind == "image",
+                crate::thumbs::get(&key, move || std::fs::read(path).ok(), cx),
+                |_, _, cx| crate::backdrop::set("image", cx),
+            ));
+        }
+        backdrops.push(
+            div()
+                .id("backdrop-choose")
+                .w(px(BACKDROP_WIDTH))
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .cursor_pointer()
+                .on_click(|_, _, cx| crate::backdrop::choose_picture(cx))
+                .child(
+                    div()
+                        .h(px(BACKDROP_HEIGHT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(style::veil(0.30))
+                        .hover(|box_| box_.bg(style::veil(0.05)))
+                        .child(sized_icon("icons/plus.svg", style::muted(), 18.)),
+                )
+                .child(div().text_size(px(12.)).text_color(style::muted()).text_center().child("Scegli un'immagine…"))
+                .into_any_element(),
+        );
+
+        let favorites: Vec<AnyElement> = cx
+            .global::<Library>()
+            .favorites
+            .clone()
+            .into_iter()
+            .map(|favorite| {
+                let id = favorite.id;
+                div()
+                    .px(px(16.))
+                    .py(px(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().size(px(16.)).flex_none().child(site_icon(Favicons::for_page(cx, &favorite.url), style::faint())))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(13.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(favorite.title.clone())))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(style::faint_text())
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(SharedString::from(crate::widgets::pretty_url(&favorite.url))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(("forget-favorite", id as usize))
+                            .size(px(24.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|button| button.bg(style::veil(0.10)))
+                            .on_click(move |_, _, cx| crate::library::remove_favorite(id, cx))
+                            .child(sized_icon("icons/x.svg", style::muted(), 12.)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let mut favorite_rows = favorites;
+        favorite_rows.push(
+            div()
+                .px(px(16.))
+                .py(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(field(&self.site_name, 130.))
+                .child(div().flex_1().min_w_0().child(field_flex(&self.site_url)))
+                .child(button("add-favorite", "Aggiungi", true, false, cx.listener(|this, _, window, cx| this.add_site(window, cx))))
+                .into_any_element(),
+        );
+
+        let sites = settings.new_tab_sites.clone();
+        vec![
+            group("Sfondo", vec![div().p(px(16.)).flex().flex_wrap().gap(px(14.)).children(backdrops).into_any_element()]),
+            group(
+                "Sotto la ricerca",
+                vec![
+                    row(
+                        "Siti in evidenza",
+                        None,
+                        segmented(
+                            &[("visited", "Più visitati"), ("favorites", "Preferiti"), ("none", "Niente")],
+                            &sites,
+                            |id, cx| {
+                                let id = id.to_string();
+                                settings::update(cx, move |settings| settings.new_tab_sites = id);
+                                cx.refresh_windows();
+                            },
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                    row(
+                        "Preferiti anche nella barra laterale",
+                        None,
+                        toggle(
+                            "sidebar-favorites",
+                            settings.sidebar_favorites,
+                            cx.listener(|_, _, _, cx| {
+                                settings::update(cx, |settings| settings.sidebar_favorites = !settings.sidebar_favorites);
+                                cx.refresh_windows();
+                            }),
+                        )
+                        .into_any_element(),
+                        false,
+                    ),
+                ],
+            ),
+            group("Preferiti", favorite_rows),
+        ]
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let engine = sail_core::search_engine(&settings.search_engine).name;
+        let engines: Vec<(String, String, bool)> = SEARCH_ENGINES
+            .iter()
+            .map(|choice| (choice.name.to_string(), format!("engine:{}", choice.id), choice.id == settings.search_engine))
+            .collect();
+        let is_app = sail_webkit::system::is_app();
+        let default_control = if self.default_browser {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .text_color(style::muted())
+                .child(icon("icons/check.svg", style::accent()))
+                .child("Sail è il predefinito")
+                .into_any_element()
+        } else {
+            button("default-browser", "Rendi predefinito", is_app, false, cx.listener(|this, _, _, cx| this.make_default_browser(cx)))
+                .into_any_element()
+        };
+        vec![
+            group(
+                "Ricerca",
+                vec![row("Motore di ricerca", None, dropdown("engine", engine.to_string(), engines, cx).into_any_element(), false)],
+            ),
+            group(
+                "Download",
+                vec![setting_toggle(
+                    "Chiedi dove salvare",
+                    None,
+                    "ask-download",
+                    settings.ask_download_location,
+                    |settings| settings.ask_download_location = !settings.ask_download_location,
+                    cx,
+                )],
+            ),
+            group(
+                "Importa",
+                vec![row(
+                    "Da un altro browser",
+                    Some("Da Chrome la cronologia e la barra dei preferiti, da Arc le schede salvate."),
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(button("import-chrome", "Chrome", true, false, cx.listener(|this, _, _, cx| {
+                            let said = crate::import::from_chrome(cx);
+                            this.say(said, cx);
+                        })))
+                        .child(button("import-arc", "Arc", true, false, cx.listener(|this, _, _, cx| {
+                            let said = crate::import::from_arc(cx);
+                            this.say(said, cx);
+                        })))
+                        .into_any_element(),
+                    false,
+                )],
             ),
             group(
                 "Sistema",
                 vec![row(
                     "Browser predefinito",
-                    Some(if is_app {
-                        "I link aperti dalle altre app si aprono in Sail."
-                    } else {
-                        "Disponibile nell'app installata."
-                    }),
+                    (!is_app).then_some("Solo nell'app installata."),
                     default_control,
                     false,
+                )],
+            ),
+        ]
+    }
+
+    fn render_tabs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let sleep_label = |minutes: Option<u32>| match minutes {
+            Some(60) => "1 ora".to_string(),
+            Some(minutes) => format!("{minutes} min"),
+            None => "Mai".to_string(),
+        };
+        let awake_label = |max: Option<u32>| match max {
+            Some(max) => max.to_string(),
+            None => "Senza limite".to_string(),
+        };
+        let archive_label = |hours: Option<u32>| match hours {
+            Some(12) => "12 ore".to_string(),
+            Some(24) => "1 giorno".to_string(),
+            Some(hours) => format!("{} giorni", hours / 24),
+            None => "Mai".to_string(),
+        };
+        let menu = |key: &str, choices: &[Option<u32>], now: Option<u32>, label: &dyn Fn(Option<u32>) -> String| -> Vec<(String, String, bool)> {
+            choices
+                .iter()
+                .map(|choice| {
+                    let value = choice.map(|value| value.to_string()).unwrap_or_else(|| "never".into());
+                    (label(*choice), format!("{key}:{value}"), *choice == now)
+                })
+                .collect()
+        };
+        let sleep = menu("sleep", SLEEP_CHOICES, settings.sleep_after_minutes, &sleep_label);
+        let awake = menu("awake", AWAKE_CHOICES, settings.max_awake_tabs, &awake_label);
+        let archive = menu("archive", ARCHIVE_CHOICES, settings.archive_after_hours, &archive_label);
+        vec![
+            group(
+                "Schede ferme",
+                vec![
+                    row(
+                        "Addormenta dopo",
+                        Some("Una scheda che dorme libera la memoria e torna dov'era."),
+                        dropdown("sleep", sleep_label(settings.sleep_after_minutes), sleep, cx).into_any_element(),
+                        false,
+                    ),
+                    row(
+                        "Sveglie al massimo",
+                        Some("Le altre dormono subito; i preferiti dopo 5 minuti, gli altri spazi dopo 2."),
+                        dropdown("awake", awake_label(settings.max_awake_tabs), awake, cx).into_any_element(),
+                        false,
+                    ),
+                    row(
+                        "Archivia dopo",
+                        Some("Escono dalla barra; la barra dei comandi le ritrova."),
+                        dropdown("archive", archive_label(settings.archive_after_hours), archive, cx).into_any_element(),
+                        false,
+                    ),
+                ],
+            ),
+            group(
+                "Memoria",
+                vec![setting_toggle(
+                    "Registro della memoria",
+                    Some("Ogni 15 minuti, nella cartella memory dei dati."),
+                    "memory-log",
+                    settings.memory_log,
+                    |settings| settings.memory_log = !settings.memory_log,
+                    cx,
                 )],
             ),
         ]
@@ -560,7 +792,7 @@ impl SettingsView {
                 vec![
                     row(
                         "Blocca pubblicità e traccianti",
-                        Some("EasyList, EasyPrivacy ed EasyList Italia, aggiornate da sole ogni 4 giorni. Il blocco avviene in WebKit, senza costo per le pagine."),
+                        Some("EasyList, EasyPrivacy ed EasyList Italia, aggiornate ogni 4 giorni."),
                         toggle(
                             "adblock",
                             settings.adblock,
@@ -573,7 +805,7 @@ impl SettingsView {
                     ),
                     setting_toggle(
                         "Nascondi i banner dei cookie e i fastidi",
-                        "Le liste EasyList Cookie e Fanboy Annoyances: avvisi dei cookie, inviti alle newsletter, finestrelle delle app.",
+                        Some("Avvisi dei cookie, inviti alle newsletter, finestrelle delle app."),
                         "annoyances",
                         settings.block_annoyances,
                         |settings| settings.block_annoyances = !settings.block_annoyances,
@@ -581,7 +813,7 @@ impl SettingsView {
                     ),
                     list_row(
                         "Siti dove l'adblock è spento",
-                        "Si spegne per un sito dal clic destro sulla sua scheda o dalla barra comandi.",
+                        "Dal clic destro sulla scheda o dallo scudo nel campo dell'indirizzo.",
                         unblocked,
                         "Nessuno",
                     ),
@@ -592,7 +824,7 @@ impl SettingsView {
                 vec![
                     setting_toggle(
                         "Togli i parametri di tracciamento",
-                        "utm_source, fbclid, gclid e simili, aggiunti ai link solo per seguirti da un sito all'altro.",
+                        Some("utm_source, fbclid, gclid e simili."),
                         "strip-tracking",
                         settings.strip_tracking,
                         |settings| settings.strip_tracking = !settings.strip_tracking,
@@ -600,7 +832,7 @@ impl SettingsView {
                     ),
                     setting_toggle(
                         "Prova prima https",
-                        "Un indirizzo http si apre in https quando il sito lo regge, altrimenti torna com'era.",
+                        Some("Torna a http se il sito non lo regge."),
                         "upgrade-https",
                         settings.upgrade_https,
                         |settings| settings.upgrade_https = !settings.upgrade_https,
@@ -608,7 +840,7 @@ impl SettingsView {
                     ),
                     setting_toggle(
                         "Offri di salvare le password",
-                        "Le password scritte nei siti vanno nel portachiavi del Mac, e Sail le riempie la volta dopo.",
+                        Some("Nel portachiavi del Mac."),
                         "save-passwords",
                         settings.save_passwords,
                         |settings| settings.save_passwords = !settings.save_passwords,
@@ -620,7 +852,7 @@ impl SettingsView {
                 "Siti",
                 vec![list_row(
                     "Permessi e zoom ricordati",
-                    "Fotocamera, microfono e posizione decisi una volta per tutte, e lo zoom scelto per un sito.",
+                    "Fotocamera, microfono, posizione e zoom.",
                     remembered,
                     "Nessun sito",
                 )],
@@ -646,7 +878,7 @@ impl SettingsView {
                     ),
                     row(
                         "Dati dei siti",
-                        Some("Cookie, accessi e dati che i siti salvano su questo Mac."),
+                        Some("Cookie, accessi e dati salvati dai siti."),
                         button(
                             "clear-site-data",
                             "Cancella i dati dei siti",
@@ -807,14 +1039,14 @@ impl SettingsView {
                         "Dal Chrome Web Store",
                         Some(&*match &status {
                             Some(status) => status.clone(),
-                            None => "Incolla il link della pagina dell'estensione e premi Installa. Riceve i permessi che chiede, come in Chrome.".to_string(),
+                            None => "Incolla il link della pagina dell'estensione.".to_string(),
                         }),
                         install,
                         true,
                     ),
                     row(
                         "Cartella delle estensioni",
-                        Some("Anche un'estensione scompattata, in una cartella con il suo manifest.json, si carica al prossimo avvio."),
+                        Some("Un'estensione scompattata si carica al prossimo avvio."),
                         button(
                             "reveal-extensions",
                             "Mostra nel Finder",
@@ -833,7 +1065,7 @@ impl SettingsView {
                 "Installate",
                 vec![list_row(
                     "Estensioni",
-                    "Girano in tutte le pagine. I loro pulsanti e le finestrelle non ci sono ancora: funzionano quelle che lavorano da sole nelle pagine.",
+                    "Girano in tutte le pagine.",
                     rows,
                     "Nessuna estensione",
                 )],
@@ -891,101 +1123,108 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Glass as the browser's windows, or plain.
+        let background = style::window_background();
+        if self.background != Some(background) {
+            window.set_background_appearance(background);
+            self.background = Some(background);
+        }
+        let (mut top, mut bottom) = (style::color(style::DESK_TOP), style::color(style::DESK_BOTTOM));
+        if style::is_glass() {
+            (top.a, bottom.a) = style::glass_cover();
+        }
         let section = self.section;
         let nav = Section::ALL.map(|candidate| {
             let current = candidate == section;
             div()
                 .id(candidate.label())
-                .h(px(32.))
-                .px(px(10.))
+                .h(px(34.))
+                .px(px(8.))
                 .flex()
                 .items_center()
-                .gap(px(9.))
-                .rounded(px(8.))
+                .gap(px(10.))
+                .rounded(px(9.))
                 .text_size(px(13.))
                 .cursor_pointer()
-                .when(current, |item| item.bg(style::veil(0.10)).text_color(style::text()))
+                .when(current, |item| item.bg(style::veil(0.11)).text_color(style::text()))
                 .when(!current, |item| item.text_color(style::muted()).hover(|item| item.bg(style::veil(0.05))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.section = candidate;
-                    this.notice = None;
-                    cx.notify();
-                }))
-                .child(icon(candidate.icon(), if current { style::text() } else { style::muted() }))
+                .on_click(cx.listener(move |this, _, _, cx| this.show(candidate, cx)))
+                .child(
+                    div()
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .bg(candidate.tint())
+                        .child(sized_icon(candidate.icon(), gpui::white(), 13.)),
+                )
                 .child(candidate.label())
         });
         let content = match section {
+            Section::Appearance => self.render_appearance(cx),
+            Section::NewTab => self.render_new_tab(cx),
             Section::General => self.render_general(cx),
+            Section::Tabs => self.render_tabs(cx),
             Section::Privacy => self.render_privacy(cx),
             Section::Extensions => self.render_extensions(cx),
             Section::About => self.render_about(cx),
         };
 
         div()
+            .id("settings")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_choice))
             .size_full()
             .flex()
             .flex_row()
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(style::color(style::DESK_TOP), 0.),
-                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
-            ))
+            .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
             .text_color(style::text())
+            // The pages, on a lighter column.
             .child(
                 div()
-                    .w(px(200.))
+                    .w(px(212.))
                     .h_full()
                     .flex_none()
-                    .pt(px(style::TOP_ROW + 8.))
-                    .px(px(10.))
+                    .pt(px(style::TOP_ROW + 10.))
+                    .px(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .px(px(10.))
-                            .pb(px(10.))
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(style::faint_text())
-                            .child("Impostazioni"),
-                    )
+                    .bg(style::veil(0.035))
+                    .border_r_1()
+                    .border_color(style::veil(0.06))
                     .children(nav),
             )
             .child(
                 div()
+                    .id("settings-content")
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .py(px(style::GAP))
-                    .pr(px(style::GAP))
+                    .overflow_y_scroll()
                     .child(
                         div()
-                            .id("settings-content")
-                            .size_full()
-                            .rounded(px(10.))
-                            .bg(style::color(style::PANEL))
-                            .overflow_y_scroll()
-                            .px(px(28.))
-                            .py(px(24.))
+                            .w_full()
+                            .max_w(px(640.))
+                            .mx_auto()
+                            .pt(px(style::TOP_ROW + 6.))
+                            .px(px(30.))
+                            .pb(px(36.))
                             .flex()
                             .flex_col()
-                            .gap(px(18.))
-                            .child(
-                                div()
-                                    .text_size(px(20.))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(section.label()),
-                            )
+                            .gap(px(22.))
+                            .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::BOLD).child(section.label()))
                             .children(self.notice.clone().map(|notice| {
                                 div()
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .rounded(px(8.))
-                                    .bg(style::veil(0.06))
+                                    .px(px(14.))
+                                    .py(px(9.))
+                                    .rounded(px(10.))
+                                    .bg(style::accent().opacity(0.14))
                                     .text_size(px(12.5))
-                                    .text_color(style::muted())
+                                    .text_color(style::text())
                                     .child(notice)
                             }))
                             .children(content),
@@ -996,7 +1235,63 @@ impl Render for SettingsView {
 
 // MARK: Pieces
 
-/// A titled group of rows, on a slightly lighter card.
+/// A backdrop's picture and size, on the new tab's page.
+const BACKDROP_WIDTH: f32 = 120.;
+const BACKDROP_HEIGHT: f32 = 70.;
+
+/// A backdrop to choose: its small picture (or the theme's colors), its
+/// name, a ring of the accent when chosen.
+fn backdrop_card(
+    id: &'static str,
+    label: &'static str,
+    chosen: bool,
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let preview = match picture {
+        Some(picture) => img(gpui::ImageSource::Render(picture))
+            .size_full()
+            .object_fit(gpui::ObjectFit::Cover)
+            .rounded(px(8.))
+            .into_any_element(),
+        None => div()
+            .size_full()
+            .rounded(px(8.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(style::color(style::DESK_TOP), 0.),
+                linear_color_stop(style::color(style::DESK_BOTTOM), 1.),
+            ))
+            .into_any_element(),
+    };
+    div()
+        .id(id)
+        .w(px(BACKDROP_WIDTH))
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(
+            div()
+                .h(px(BACKDROP_HEIGHT))
+                .p(px(2.))
+                .rounded(px(10.))
+                .border_2()
+                .border_color(if chosen { style::accent() } else { style::veil(0.10) })
+                .child(preview),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_center()
+                .text_color(if chosen { style::text() } else { style::muted() })
+                .child(label),
+        )
+        .into_any_element()
+}
+
+/// A titled group of rows, on a card.
 fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     div()
         .flex()
@@ -1004,44 +1299,41 @@ fn group(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
         .gap(px(8.))
         .child(
             div()
-                .text_size(px(11.5))
+                .pl(px(4.))
+                .text_size(px(12.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(style::faint_text())
-                .child(title.to_uppercase()),
+                .text_color(style::muted())
+                .child(title),
         )
         .child(
             div()
                 .flex()
                 .flex_col()
-                .rounded(px(10.))
+                .rounded(px(12.))
+                .bg(style::card())
                 .border_1()
-                .border_color(style::veil(0.06))
-                .bg(style::veil(0.03))
+                .border_color(style::card_edge())
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
-                    div()
-                        .when(index > 0, |row| row.border_t_1().border_color(style::veil(0.06)))
-                        .child(row)
+                    div().when(index > 0, |row| row.border_t_1().border_color(style::veil(0.06))).child(row)
                 })),
         )
         .into_any_element()
 }
 
-/// A setting: its name, what it does, and its control, beside or below.
+/// A setting: its name, a short word on it if needed, and its control,
+/// beside or below.
 fn row(label: &'static str, detail: Option<&str>, control: AnyElement, below: bool) -> AnyElement {
     let text = div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(3.))
-        .child(div().text_size(px(13.)).child(label))
+        .gap(px(2.))
+        .child(div().text_size(px(13.5)).child(label))
         .children(detail.map(|detail| {
-            div()
-                .text_size(px(11.5))
-                .text_color(style::faint_text())
-                .child(SharedString::from(detail.to_string()))
+            div().text_size(px(11.5)).text_color(style::faint_text()).child(SharedString::from(detail.to_string()))
         }));
-    let base = div().px(px(14.)).py(px(12.)).flex().gap(px(12.));
+    let base = div().px(px(16.)).py(px(11.)).min_h(px(48.)).flex().gap(px(14.));
     if below {
         base.flex_col().child(text).child(control).into_any_element()
     } else {
@@ -1053,7 +1345,7 @@ fn row(label: &'static str, detail: Option<&str>, control: AnyElement, below: bo
 fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, empty: &'static str) -> AnyElement {
     let is_empty = items.is_empty();
     div()
-        .px(px(14.))
+        .px(px(16.))
         .py(px(12.))
         .flex()
         .flex_col()
@@ -1062,13 +1354,11 @@ fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, e
             div()
                 .flex()
                 .flex_col()
-                .gap(px(3.))
-                .child(div().text_size(px(13.)).child(label))
+                .gap(px(2.))
+                .child(div().text_size(px(13.5)).child(label))
                 .child(div().text_size(px(11.5)).text_color(style::faint_text()).child(detail)),
         )
-        .when(is_empty, |list| {
-            list.child(div().text_size(px(12.)).text_color(style::faint_text()).child(empty))
-        })
+        .when(is_empty, |list| list.child(div().text_size(px(12.)).text_color(style::faint_text()).child(empty)))
         .children(items)
         .into_any_element()
 }
@@ -1077,11 +1367,11 @@ fn list_row(label: &'static str, detail: &'static str, items: Vec<AnyElement>, e
 fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
     div()
         .px(px(10.))
-        .py(px(7.))
+        .py(px(8.))
         .flex()
         .items_center()
         .gap(px(10.))
-        .rounded(px(8.))
+        .rounded(px(9.))
         .bg(style::veil(0.04))
         .child(icon("icons/globe.svg", style::faint()))
         .child(
@@ -1093,10 +1383,7 @@ fn site_row(name: &str, tags: Vec<String>, control: AnyElement) -> AnyElement {
                 .gap(px(2.))
                 .child(div().text_size(px(12.5)).child(SharedString::from(name.to_string())))
                 .children((!tags.is_empty()).then(|| {
-                    div()
-                        .text_size(px(11.))
-                        .text_color(style::faint_text())
-                        .child(SharedString::from(tags.join(" · ")))
+                    div().text_size(px(11.)).text_color(style::faint_text()).child(SharedString::from(tags.join(" · ")))
                 })),
         )
         .child(control)
@@ -1109,57 +1396,111 @@ const ARCHIVE_CHOICES: &[Option<u32>] = &[None, Some(12), Some(24), Some(72), So
 /// A row with an on and off switch for one setting.
 fn setting_toggle(
     label: &'static str,
-    detail: &'static str,
+    detail: Option<&'static str>,
     id: &'static str,
     on: bool,
     flip: fn(&mut Settings),
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
-    row(
-        label,
-        Some(detail),
-        toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element(),
-        false,
-    )
+    row(label, detail, toggle(id, on, cx.listener(move |_, _, _, cx| settings::update(cx, flip))).into_any_element(), false)
 }
 
-fn chip(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+/// A few choices side by side, the chosen one raised.
+fn segmented(
+    choices: &[(&'static str, &'static str)],
+    chosen: &str,
+    choose: impl Fn(&str, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    div()
+        .h(px(30.))
+        .p(px(2.))
+        .flex()
+        .rounded_full()
+        .bg(style::veil(0.08))
+        .children(choices.iter().map(|(id, label)| {
+            let on = *id == chosen;
+            let choose = choose.clone();
+            let id = *id;
+            div()
+                .id(SharedString::from(format!("segment-{id}")))
+                .h_full()
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(12.5))
+                .when(on, |segment| segment.bg(style::color(style::POPOVER)).shadow_sm().text_color(style::text()))
+                .when(!on, |segment| segment.text_color(style::muted()).hover(|segment| segment.text_color(style::text())))
+                .on_click(move |_, _, cx| choose(id, cx))
+                .child(*label)
+        }))
+}
+
+/// The value chosen, a click away from a menu of the others.
+fn dropdown(
+    id: &'static str,
+    value: String,
+    choices: Vec<(String, String, bool)>,
+    cx: &mut Context<SettingsView>,
 ) -> impl IntoElement {
     div()
         .id(id)
         .h(px(28.))
-        .px(px(12.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(style::veil(0.08))
+        .cursor_pointer()
+        .hover(|button| button.bg(style::veil(0.12)))
+        .text_size(px(12.5))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                let mut menu = NativeMenu::new();
+                for (label, command, checked) in &choices {
+                    menu = menu.menu_with_check(label.clone(), *checked, Box::new(SettingChoice(command.clone())));
+                }
+                window.focus(&this.focus, cx);
+                menu.show(event.position, window, cx);
+            }),
+        )
+        .child(SharedString::from(value))
+        .child(sized_icon("icons/chevrons-up-down.svg", style::faint_text(), 12.))
+}
+
+/// A field of the window, so wide.
+fn field(input: &Entity<InputState>, width: f32) -> impl IntoElement {
+    div()
+        .w(px(width))
+        .h(px(30.))
+        .px(px(10.))
         .flex()
         .items_center()
         .rounded(px(8.))
+        .bg(style::veil(0.07))
         .text_size(px(12.5))
-        .cursor_pointer()
-        .when(selected, |chip| {
-            chip.bg(style::accent().opacity(0.22))
-                .border_1()
-                .border_color(style::accent().opacity(0.55))
-                .text_color(style::text())
-        })
-        .when(!selected, |chip| {
-            chip.bg(style::veil(0.05))
-                .border_1()
-                .border_color(style::veil(0.06))
-                .text_color(style::muted())
-                .hover(|chip| chip.bg(style::veil(0.08)))
-        })
-        .on_click(on_click)
-        .child(label.into())
+        .child(Input::new(input).appearance(false).cleanable(false))
 }
 
-fn toggle_owned(
-    id: SharedString,
-    on: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+/// A field that takes the room left.
+fn field_flex(input: &Entity<InputState>) -> impl IntoElement {
+    div()
+        .w_full()
+        .h(px(30.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .bg(style::veil(0.07))
+        .text_size(px(12.5))
+        .child(Input::new(input).appearance(false).cleanable(false))
+}
+
+fn toggle_owned(id: SharedString, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     div()
         .id(id)
         .w(px(32.))
@@ -1169,32 +1510,28 @@ fn toggle_owned(
         .flex()
         .items_center()
         .when(on, |track| track.justify_end().bg(style::accent()))
-        .when(!on, |track| track.justify_start().bg(style::veil(0.14)))
+        .when(!on, |track| track.justify_start().bg(style::veil(0.18)))
         .rounded_full()
         .cursor_pointer()
         .on_click(on_click)
         .child(div().size(px(14.)).rounded_full().bg(gpui::white()).shadow_sm())
 }
 
-fn toggle(
-    id: &'static str,
-    on: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+fn toggle(id: &'static str, on: bool, on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
     div()
         .id(id)
-        .w(px(38.))
-        .h(px(22.))
+        .w(px(40.))
+        .h(px(24.))
         .flex_none()
         .p(px(2.))
         .flex()
         .items_center()
         .when(on, |track| track.justify_end().bg(style::accent()))
-        .when(!on, |track| track.justify_start().bg(style::veil(0.14)))
+        .when(!on, |track| track.justify_start().bg(style::veil(0.18)))
         .rounded_full()
         .cursor_pointer()
         .on_click(on_click)
-        .child(div().size(px(18.)).rounded_full().bg(gpui::white()).shadow_sm())
+        .child(div().size(px(20.)).rounded_full().bg(gpui::white()).shadow_sm())
 }
 
 fn button(
@@ -1207,22 +1544,15 @@ fn button(
     let color = if danger { style::danger() } else { style::text() };
     div()
         .id(id)
+        .flex_none()
         .h(px(28.))
-        .px(px(12.))
+        .px(px(14.))
         .flex()
         .items_center()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(style::veil(0.08))
-        .bg(style::veil(0.06))
+        .rounded_full()
+        .bg(style::veil(0.08))
         .text_size(px(12.5))
-        .when(enabled, |button| {
-            button
-                .text_color(color)
-                .cursor_pointer()
-                .hover(|button| button.bg(style::veil(0.10)))
-                .on_click(on_click)
-        })
+        .when(enabled, |button| button.text_color(color).cursor_pointer().hover(|button| button.bg(style::veil(0.13))).on_click(on_click))
         .when(!enabled, |button| button.text_color(style::faint_text()))
         .child(label)
 }

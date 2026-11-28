@@ -9,6 +9,7 @@
 
 mod arc;
 mod compact;
+mod add_site;
 mod day_panel;
 mod bookmarks_panel;
 mod note_page;
@@ -17,7 +18,9 @@ mod folders;
 mod interface;
 mod start;
 mod start_cards;
+mod start_favorites;
 mod theme_panel;
+pub use theme_panel::ThemeWindow;
 mod vault;
 mod tools;
 mod view;
@@ -685,6 +688,15 @@ pub struct Browser {
     /// The extensions and passwords, open, and when they last closed.
     vault: Option<Overlay>,
     vault_closed: Option<Instant>,
+    /// The small window adding a favorite, open, and when it last closed.
+    add_site: Option<Overlay>,
+    add_site_closed: Option<Instant>,
+    /// The new tab's favorites: the page of six in view, the sideways
+    /// swipe so far (one page per swipe) and which way the page came in.
+    home_page: usize,
+    home_swipe: f32,
+    home_swipe_done: bool,
+    home_from: f32,
     /// Where the new tab's search field is, as last drawn.
     start_search: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Where the new tab and each of its glasses were, as last drawn, for
@@ -851,6 +863,12 @@ impl Browser {
             theme_panel_closed: None,
             vault: None,
             vault_closed: None,
+            add_site: None,
+            add_site_closed: None,
+            home_page: 0,
+            home_swipe: 0.,
+            home_swipe_done: false,
+            home_from: 0.,
             start_search: Default::default(),
             start_area: Default::default(),
             start_glass: Default::default(),
@@ -1016,6 +1034,13 @@ impl Browser {
             }
             // A block of the open note, to write in.
             "note-edit" => self.debug_edit_block(argument.parse().unwrap_or(0), window, cx),
+            // The settings on a page: `aspetto`, `nuova`, `generale`…
+            "settings" => crate::settings_window::open_page(&argument, cx),
+            // The new tab's favorites, on this page.
+            "home-page" => {
+                self.home_page = argument.parse().unwrap_or(0);
+                cx.notify();
+            }
             // The time panel's week, or today.
             "time-week" => {
                 self.day.week = argument != "off";

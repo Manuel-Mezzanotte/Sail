@@ -117,8 +117,11 @@ fn sample_colors(theme: CustomTheme) -> (Hsla, Hsla) {
 }
 
 pub struct ThemeWindow {
-    browser: WeakEntity<Browser>,
-    parent: AnyWindowHandle,
+    /// The browser it opened over, and its window; none when it lives in
+    /// the settings window.
+    browser: Option<WeakEntity<Browser>>,
+    parent: Option<AnyWindowHandle>,
+    embedded: bool,
     focus: FocusHandle,
     dragging: Option<Grip>,
     /// The color last touched, the one − takes away.
@@ -154,8 +157,9 @@ impl ThemeWindow {
             }
         })];
         Self {
-            browser,
-            parent,
+            browser: Some(browser),
+            parent: Some(parent),
+            embedded: false,
             focus,
             dragging: None,
             touched: 0,
@@ -170,17 +174,39 @@ impl ThemeWindow {
         }
     }
 
+    /// The palette inside the settings window: it stays open, on that
+    /// window's background, with no glass of its own.
+    pub fn embedded(cx: &mut Context<Self>) -> Self {
+        Self {
+            browser: None,
+            parent: None,
+            embedded: true,
+            focus: cx.focus_handle(),
+            dragging: None,
+            touched: 0,
+            field: Rc::default(),
+            light: Rc::default(),
+            depth: Rc::default(),
+            hovered: None,
+            frosted: None,
+            was_active: false,
+            closed: false,
+            _subscriptions: Vec::new(),
+        }
+    }
+
     fn close(&mut self, give_back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.closed, true) {
+        if self.embedded || std::mem::replace(&mut self.closed, true) {
             return;
         }
+        let (Some(browser), Some(parent)) = (self.browser.clone(), self.parent) else { return };
         window.remove_window();
-        let browser = self.browser.clone();
-        let _ = self.parent.update(cx, |_, window, cx| {
+        let browser = Some(browser);
+        let _ = parent.update(cx, |_, window, cx| {
             if give_back {
                 window.activate_window();
             }
-            if let Some(browser) = browser.upgrade() {
+            if let Some(browser) = browser.and_then(|browser| browser.upgrade()) {
                 browser.update(cx, |browser, cx| browser.theme_panel_closed(cx));
             }
         });
@@ -411,7 +437,7 @@ impl Render for ThemeWindow {
         let dark = !style::is_light();
         // macOS's glass under the whole window, laid again when the theme
         // turns from dark to light.
-        if self.frosted != Some(dark) {
+        if !self.embedded && self.frosted != Some(dark) {
             self.frosted = Some(dark);
             let size = window.viewport_size();
             overlay::frost(window, &[(Bounds { origin: point(px(0.), px(0.)), size }, RADIUS)]);
@@ -680,7 +706,8 @@ impl Render for ThemeWindow {
         div()
             .id("theme-window")
             .track_focus(&self.focus)
-            .size_full()
+            .when(self.embedded, |root| root.w(px(WIDTH)).h(px(HEIGHT)).flex_none())
+            .when(!self.embedded, |root| root.size_full())
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close(true, window, cx);

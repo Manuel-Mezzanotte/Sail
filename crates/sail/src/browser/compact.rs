@@ -38,7 +38,11 @@ impl Browser {
     pub(super) fn render_compact_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let space = self.current_space().id;
         let tabs: Vec<&Tab> = self.space_tabs(space).collect();
-        let favorites: Vec<&Tab> = self.favorites().collect();
+        let favorites: Vec<&Tab> = if cx.global::<crate::settings::Settings>().sidebar_favorites {
+            self.favorites().collect()
+        } else {
+            Vec::new()
+        };
         let downloading = cx.global::<Downloads>().overall().is_some();
         let sections = self.sections_bounds.clone();
         div()

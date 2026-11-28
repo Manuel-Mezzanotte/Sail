@@ -269,43 +269,17 @@ impl Browser {
                     .when(room_for_cards, |column| column.child(self.render_cards(cx))),
             )
             .child(self.render_chips(cx))
-            .child(self.render_backdrop_button(cx))
-            .child(self.render_theme_button(cx))
+            .child(self.render_settings_button(cx))
             .into_any_element();
         FROSTING.with_borrow_mut(|frosting| *frosting = None);
         start
     }
 
-    /// The button beside the backdrop's that opens the palette of themes.
-    fn render_theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.theme_panel.is_some();
-        frost(glass(div()), "theme-button", 16.)
-            .id("theme-button")
-            .absolute()
-            .top(px(14.))
-            .right(px(54.))
-            .size(px(32.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .when(open, |button| button.bg(glass_hover()))
-            .hover(|button| button.bg(glass_hover()))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_theme_panel(window, cx);
-                }),
-            )
-            .child(sized_icon("icons/palette.svg", light(0.8), 15.))
-    }
-
-    /// The button in the corner that changes the backdrop.
-    fn render_backdrop_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        frost(glass(div()), "backdrop-button", 16.)
-            .id("backdrop-button")
+    /// The one button in the corner: the settings, on the new tab's page
+    /// (backdrop, sites, favorites) with the themes a click away.
+    fn render_settings_button(&self, _: &mut Context<Self>) -> impl IntoElement {
+        frost(glass(div()), "settings-button", 16.)
+            .id("settings-button")
             .absolute()
             .top(px(14.))
             .right(px(14.))
@@ -316,40 +290,12 @@ impl Browser {
             .rounded_full()
             .cursor_pointer()
             .hover(|button| button.bg(glass_hover()))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.show_backdrop_menu(event.position, window, cx);
-                }),
-            )
-            .child(sized_icon("icons/wallpaper.svg", light(0.8), 15.))
-    }
-
-    /// The backdrops to choose from, in a menu of macOS.
-    pub fn show_backdrop_menu(
-        &mut self,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        use gpui_component::native_menu::NativeMenu;
-        let settings = cx.global::<crate::settings::Settings>();
-        let kind = settings.new_tab_background.clone();
-        let has_picture = settings.new_tab_image.as_ref().is_some_and(|path| path.exists());
-        let mut menu = NativeMenu::new()
-            .menu_with_check("Cielo dell'ora in ASCII", kind == "sky", Box::new(super::SetBackdrop("sky".into())))
-            .menu_with_check("Cielo dell'ora dipinto", kind == "painting", Box::new(super::SetBackdrop("painting".into())))
-            .menu_with_check("Nessuno sfondo", kind == "none", Box::new(super::SetBackdrop("none".into())));
-        if has_picture {
-            menu = menu.menu_with_check("La mia immagine", kind == "image", Box::new(super::SetBackdrop("image".into())));
-        }
-        menu = menu.separator().menu(
-            if has_picture { "Scegli un'altra immagine…" } else { "Scegli una mia immagine…" },
-            Box::new(super::ChooseBackdropPicture),
-        );
-        window.focus(&self.focus, cx);
-        menu.show(position, window, cx);
+            .tooltip(crate::widgets::tip("Personalizza"))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+                crate::settings_window::open_new_tab(cx);
+            })
+            .child(sized_icon("icons/settings-2.svg", light(0.85), 15.))
     }
 
     pub(super) fn on_hide_top_site(&mut self, action: &super::HideTopSite, _: &mut gpui::Window, cx: &mut Context<Self>) {
@@ -409,8 +355,18 @@ impl Browser {
             .child(div().text_size(px(12.)).text_color(light(0.5)).child("⌘T"))
     }
 
-    /// The sites visited most, a click away.
+    /// Under the search: the sites visited most, the favorites, or nothing,
+    /// as the settings say.
     fn render_top_sites(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match cx.global::<crate::settings::Settings>().new_tab_sites.as_str() {
+            "none" => None,
+            "favorites" => Some(self.render_favorite_pages(cx)),
+            _ => self.render_visited(cx),
+        }
+    }
+
+    /// The sites visited most, a click away.
+    fn render_visited(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         // The sites the author took away stay away.
         let hidden = cx.global::<crate::settings::Settings>().hidden_top_sites.clone();
         let pages: Vec<_> = HistoryStore::most_visited(cx, MOST_SITES + hidden.len())

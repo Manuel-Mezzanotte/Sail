@@ -86,6 +86,11 @@ pub struct Settings {
     pub devtools_devices: Vec<CustomDevice>,
     /// The sites taken off the new tab, by address.
     pub hidden_top_sites: Vec<String>,
+    /// What the new tab shows under its search: `visited` (the sites
+    /// visited most), `favorites` (the favorites, six to a page) or `none`.
+    pub new_tab_sites: String,
+    /// The favorites show at the top of the sidebar too.
+    pub sidebar_favorites: bool,
     /// The picture of the author's for the new tab, copied into Sail's data.
     pub new_tab_image: Option<std::path::PathBuf>,
     /// The sites the focus keeps away; `None` for Sail's list.
@@ -135,6 +140,8 @@ impl Default for Settings {
             new_tab_background: "sky".into(),
             new_tab_image: None,
             hidden_top_sites: Vec::new(),
+            new_tab_sites: "visited".into(),
+            sidebar_favorites: true,
             devtools_width: None,
             devtools_devices: Vec::new(),
         }
