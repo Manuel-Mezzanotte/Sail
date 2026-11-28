@@ -25,6 +25,8 @@ thread_local! {
 }
 
 struct Frosting {
+    /// The window's own pieces start with it.
+    tag: String,
     picture: String,
     blurred: std::sync::Arc<image::RgbaImage>,
     area: Option<gpui::Bounds<gpui::Pixels>>,
@@ -32,25 +34,32 @@ struct Frosting {
 }
 
 /// Frosted glass under an element of the new tab: the piece of the
-/// blurred picture it covers, rounded as it is, and a veil to read on.
-/// Elements made with it get their layers first, under what they hold.
-pub(super) fn frost<E: ParentElement + Styled>(element: E, key: impl Into<String>, radius: f32) -> E {
+/// blurred picture it covers, drawn at its own size and rounded as it is,
+/// a neutral veil with a little light on top to read on, a little more
+/// light under the pointer. Elements made with it get their layers first,
+/// under what they hold.
+pub(super) fn frost<E: ParentElement + Styled + InteractiveElement>(element: E, key: impl Into<String>, radius: f32) -> E {
     let key = key.into();
     FROSTING.with_borrow(|frosting| {
         let Some(frosting) = frosting else { return element };
         let places = frosting.places.clone();
         let place = places.borrow().get(&key).copied();
+        let cut_key = format!("{}:{key}", frosting.tag);
         let piece = match (place, frosting.area) {
             (Some(place), Some(area)) => {
                 let relative = gpui::Bounds { origin: place.origin - area.origin, size: place.size };
-                crate::frost::cut(&key, &frosting.picture, &frosting.blurred, relative, area.size)
+                crate::frost::cut(&cut_key, &frosting.picture, &frosting.blurred, relative, area.size, crate::frost::PIECE_SCALE)
             }
             _ => None,
         };
         let inner = (radius - 1.).max(0.);
+        let group = SharedString::from(format!("frost-{key}"));
         let recorder_key = key.clone();
+        // Under the piece nothing dark: its edges meet the sky.
+        let element = if piece.is_some() { element.bg(gpui::transparent_black()).border_color(light(0.24)) } else { element };
         element
             .relative()
+            .group(group.clone())
             .children(piece.map(|piece| {
                 img(gpui::ImageSource::Render(piece))
                     .absolute()
@@ -60,7 +69,30 @@ pub(super) fn frost<E: ParentElement + Styled>(element: E, key: impl Into<String
                     .object_fit(gpui::ObjectFit::Fill)
                     .rounded(px(inner))
             }))
-            .child(div().absolute().top_0().left_0().size_full().rounded(px(inner)).bg(hsla(220. / 360., 0.32, 0.10, 0.22)))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(inner))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(hsla(0., 0., 1., 0.10), 0.),
+                        gpui::linear_color_stop(hsla(0., 0., 0., 0.16), 1.),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(inner))
+                    .invisible()
+                    .bg(hsla(0., 0., 1., 0.08))
+                    .group_hover(group, |light| light.visible()),
+            )
             .child(
                 gpui::canvas(
                     move |bounds, window, _| {
@@ -81,6 +113,11 @@ pub(super) fn frost<E: ParentElement + Styled>(element: E, key: impl Into<String
 
 fn plain() -> bool {
     PLAIN.with(std::cell::Cell::get)
+}
+
+/// What starts the keys of a window's pieces of frost.
+pub(super) fn frost_tag(id: gpui::EntityId) -> String {
+    format!("{}:", id.as_u64())
 }
 
 /// The words' color: white over a picture, the theme's text without one.
@@ -143,6 +180,7 @@ impl Browser {
         };
         FROSTING.with_borrow_mut(|frosting| {
             *frosting = blurred.map(|(picture, blurred)| Frosting {
+                tag: frost_tag(cx.entity_id()),
                 picture,
                 blurred,
                 area: self.start_area.get(),

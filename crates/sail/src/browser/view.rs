@@ -37,7 +37,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_extensions(window);
         self.follow_page_in_view(window);
-        crate::frost::drop_stale(window);
+        // The new tab's frost: let go while a page is in view.
+        if self.active_tab().is_some_and(Tab::opened) {
+            crate::frost::release(&super::start::frost_tag(cx.entity_id()));
+        }
+        crate::frost::drop_stale(window, cx);
         // A note open in a panel no longer shown is written and closed.
         if self.day_panel != Some(super::day_panel::DayPanel::Notes) && self.day.note.is_some() {
             self.close_note(cx);
