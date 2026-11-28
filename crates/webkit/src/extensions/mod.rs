@@ -8,8 +8,10 @@
 
 #![allow(unused_unsafe)]
 
+mod native;
 mod tabs;
 
+pub use native::set_data_folder as set_native_folder;
 pub use tabs::{Asked, Reply, Request, TabInfo, WindowId, WindowInfo, sync_window, window_closed};
 
 use crate::error_text;
@@ -938,6 +940,31 @@ define_class!(
             context: &WKWebExtensionContext,
         ) {
             changed(&id_of(context));
+        }
+
+        /// `runtime.sendNativeMessage`: to the app the extension names.
+        #[unsafe(method(webExtensionController:sendMessage:toApplicationWithIdentifier:forExtensionContext:replyHandler:))]
+        fn send_native_message(
+            &self,
+            _controller: &WKWebExtensionController,
+            message: &AnyObject,
+            application: Option<&NSString>,
+            context: &WKWebExtensionContext,
+            reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>,
+        ) {
+            native::send(message, application, &id_of(context), reply);
+        }
+
+        /// `runtime.connectNative`: a connection to the app that stays.
+        #[unsafe(method(webExtensionController:connectUsingMessagePort:forExtensionContext:completionHandler:))]
+        fn connect_native(
+            &self,
+            _controller: &WKWebExtensionController,
+            port: &objc2_web_kit::WKWebExtensionMessagePort,
+            context: &WKWebExtensionContext,
+            completion: &DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            native::connect(port, &id_of(context), completion);
         }
 
         #[unsafe(method(webExtensionController:presentPopupForAction:forExtensionContext:completionHandler:))]

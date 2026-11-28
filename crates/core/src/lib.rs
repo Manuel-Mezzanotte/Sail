@@ -11,6 +11,7 @@ pub mod extensions;
 pub mod history;
 pub mod import;
 pub mod links;
+pub mod native_messaging;
 pub mod navigation;
 pub mod note_blocks;
 pub mod order;

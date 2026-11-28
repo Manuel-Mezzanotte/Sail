@@ -33,6 +33,9 @@ pub fn init(cx: &mut App) {
     if !sail_webkit::extensions::supported() {
         return;
     }
+    // The apps' programs the extensions talk to: Chrome's manifests, and
+    // Sail's own folder of them.
+    sail_webkit::extensions::set_native_folder(paths::data_dir());
     // A button that changes (its icon, its count) is drawn again. WebKit
     // tells at any moment, even while Sail is busy: the redraw waits for
     // the next turn, once for a burst of changes.
