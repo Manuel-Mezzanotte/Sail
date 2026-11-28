@@ -1,12 +1,12 @@
 # Sail per Windows — il piano
 
-*Scritto il 28 novembre 2026 notte, su richiesta dell'autore. Si aggiorna a ogni fase fatta.*
+*Scritto il 28 novembre 2026 notte, su richiesta dell'autore. Si aggiorna a ogni fase fatta: la fase 1 è fatta (28 novembre notte).*
 
 L'autore vuole Sail anche sul suo PC con Windows, con le stesse funzioni e lo stesso aspetto della versione per il Mac. Le regole restano quelle di sempre:
 - **mai un fork di Chromium**: WebView2 è Chromium, ma è un pezzo di Windows, già installato e aggiornato dal sistema, come WebKit sul Mac. Sail non lo compila;
 - poca RAM, interfaccia essenziale, un commit per ogni cosa (`HANDOFF.md`, punto 7).
 
-**Come si prova.** Le prove le fa l'autore, alla fine, sul suo PC. Prima si finisce tutto il piano. Durante il lavoro si verifica quello che si può senza Windows (test di `core`, la versione per il Mac che deve restare identica) e che la versione per Windows compili (sotto, «Compilare per Windows»).
+**Come si prova.** Le prove le fa l'autore, alla fine, sul suo PC. Prima si finisce tutto il piano. Durante il lavoro si verifica che la versione per il Mac resti identica, e la versione per Windows si compila e si apre nella macchina virtuale Windows sul Mac (sotto, «Compilare per Windows»).
 
 **Il comando.** Alla fine basta un comando in PowerShell per scaricare l'ultima versione di Sail, installarla e avviarla (fase 8).
 
@@ -91,27 +91,32 @@ Fonti: la pagina di Microsoft «Differences between Microsoft Edge and WebView2�
 
 ## 5. Compilare per Windows
 
-Sul Mac non si può compilare la versione per Windows senza scaricare gli strumenti di Microsoft (il CRT di MSVC e il Windows SDK, con la loro licenza). Le strade sono due:
-- **GitHub Actions** (consigliata): a ogni push di `develop`, un computer Windows di GitHub compila Sail, fa girare i test e clippy, e mette il programma pronto fra le release. È anche la prova che il codice per Windows compila. Con la repo privata il piano gratuito dà circa 1.000 minuti di Windows al mese, cioè decine di compilazioni.
-- **`cargo xwin` sul Mac**: scarica gli strumenti di Microsoft, circa 1–2 GB, e compila qui. Va accettata la licenza di Microsoft, e la decide l'autore.
+**Scelto il 28 novembre notte: una macchina virtuale Windows sul Mac**, al posto di GitHub Actions (che su una repo privata dà macchine con 2 processori, 30–45 minuti la prima compilazione e 10–15 le altre, con un tetto di minuti al mese).
+- **La macchina:** app VMPal, «Windows VM 1», Windows 11 Pro ARM64 in italiano, 6 CPU, 12 GB, disco da 96 GB. Ci sono Rust 1.100 (anche il target `x86_64-pc-windows-msvc` per il PC dell'autore, che è x64), Git 2.56 e Visual Studio Build Tools 2026 con il compilatore per ARM64 e per x64 e il Windows SDK 26100 (`fxc.exe` compreso, che GPUI usa in release). WebView2 158 era già installato.
+- **L'accesso:** `ssh sailvm` dal Mac, con una chiave fatta apposta (`~/.ssh/id_ed25519_sailvm`, nelle chiavi degli amministratori di Windows) e l'impronta del server fissata (`~/.ssh/known_hosts_sailvm`). La shell è PowerShell 5.1.
+- **Il codice:** `scripts/windows/vm.sh <comando>` copia l'albero del Mac in `C:\src\Sail` (con le date dei file, e togliendo lì quello che non c'è più sul Mac) e lancia il comando; `scripts/windows/vm.sh --no-sync <comando>` senza copiare.
+- **La grafica:** la scheda di VMPal non ha Direct3D, quindi Windows disegna in software (WARP). Sail si apre lo stesso, più lenta: velocità, video e Netflix si provano sul PC.
+- **Tempi misurati:** i test di `core` da zero 53 secondi, dopo una modifica 4; il programma completo si misura con la fase 2.
 
 ## 6. Le fasi
 
 Ogni fase finisce con i test, clippy, la versione per il Mac provata in una Sail di prova (deve restare identica), la compilazione per Windows, i commit e l'aggiornamento di questo documento e dell'handoff.
 
-### Fase 1 — Dividere il codice (solo Mac, nessuna funzione nuova)
-1. `crates/webkit` → `crates/macos` (`sail-macos`), con `git mv`.
-2. Nuovo `crates/web` (`sail-web`): `WebEvent` e gli altri tipi comuni, gli script, `devtools.js`, `third_party/`. I cinque `messageHandlers` diventano `__sailPost`.
-3. L'app usa `platform::…` al posto di `sail_webkit::…`.
-4. Le chiamate al Mac rimaste nell'app passano nel crate del Mac: portachiavi, immagini (`sips`), aprire file e indirizzi, `footprint`, `PlistBuddy`, `xattr`, le icone delle app, i percorsi.
-5. Le scorciatoie `cmd-…` diventano `secondary-…` (⌘ sul Mac, Ctrl su Windows); le etichette dei tasti nei suggerimenti vengono da una funzione.
-6. La barra in alto chiede al sistema dove stanno i pulsanti della finestra (a sinistra sul Mac, a destra su Windows).
+### Fase 1 — Dividere il codice (solo Mac, nessuna funzione nuova) — *fatta il 28 novembre notte*
+1. `crates/webkit` → `crates/macos` (`sail-macos`), con `git mv`; il crate è vuoto sugli altri sistemi (`#![cfg(target_os = "macos")]`). *(`e75f4fe`)*
+2. Nuovo `crates/web` (`sail-web`): `WebEvent` e gli altri tipi comuni, gli script, `devtools.js`, `third_party/`. `WebEvent` è generico sulle tre cose del sistema (download, pagine nuove, richieste delle estensioni) e ogni crate dà il suo `platform::WebEvent`. I `messageHandlers` diventano `__sailPost` e `__sailDevtoolsPost`, legati da ogni sistema con `scripts::bind`. *(`e75f4fe`)*
+3. L'app usa `platform::…` al posto di `sail_webkit::…`. *(`e75f4fe`)*
+4. Le chiamate al Mac rimaste nell'app passano nel crate del Mac: `files` (dati, aprire, mostrare, scaricare, scompattare, quarantena, app installate, dati di Chrome e Arc), `images` (`sips`, `PlistBuddy`), `passwords` (portachiavi), `system::add_site_app`. Le cartelle del native messaging escono da `core`, che accetta i percorsi relativi come Chrome su Windows. *(`e1956f2`, `400ed7b`)*
+5. Le scorciatoie `cmd-…` diventano `secondary-…` con `KeyBinding::load` (⌘ sul Mac, Ctrl su Windows); le etichette dei tasti passano da `platform::keys::shown`, e `core::keys::on_windows` le scrive alla maniera di Windows. *(`b39d546`)*
+6. *Spostato alla fase 2, dove si può vedere:* la barra in alto chiede al sistema dove stanno i pulsanti della finestra (a sinistra sul Mac, a destra su Windows).
+
+Verificato: 137 test e clippy puliti sul Mac; i test di `core` e `web` passano su Windows; una Sail di prova riceve ancora i messaggi delle pagine, scarica e converte le icone dei siti, apre le sezioni dai comandi di prova.
 
 ### Fase 2 — Sail si apre su Windows
-1. `crates/windows` con un motore che compila e apre la finestra di GPUI.
+1. `crates/windows` con un motore che compila e apre la finestra di GPUI; la barra in alto con i pulsanti di Windows a destra (dalla fase 1).
 2. La WebView2 di ogni scheda in una finestra figlia: caricare, posizione, mostrare e nascondere, titolo, indirizzo, caricamento, indietro e avanti, ricarica e ferma.
 3. Lo script di Sail in ogni documento e i messaggi verso Sail (`WebMessageReceived`), con la stessa forma di `WebEvent`.
-4. La compilazione su GitHub Actions (o `cargo xwin`) e i percorsi di Windows: dati in `%APPDATA%\Sail`, download in `Download`.
+4. I percorsi di Windows: dati in `%APPDATA%\Sail`, download in `Download`.
 
 ### Fase 3 — Le basi di un browser
 Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑clic; avvisi, conferme e richieste; file da caricare; password HTTP; permessi di fotocamera, microfono e posizione con `sites.json`; zoom per sito; stampa e PDF; ricerca nella pagina; la bolla del link; icone dei siti; audio e silenzio; la pagina d'errore di Sail; profili degli spazi e finestra privata; user agent; sessione e schede che dormono (`TrySuspend`, poi chiusura); i link `mailto:` e simili.

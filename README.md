@@ -116,8 +116,9 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 | Percorso | Contenuto |
 |---|---|
 | `crates/core` | modello senza interfaccia, con i test: barra degli indirizzi, regole del PiP e delle schede addormentate, sessione, cronologia (SQLite), conversione delle liste dell’adblock, nomi dei download, attività e note, estensioni e native messaging |
-| `crates/webkit` | le `WKWebView`: creazione, posizione nella finestra, eventi (titolo, indirizzo, video, icone, nuove schede, download), regole di blocco, script nelle pagine, estensioni, finestre native sopra la pagina |
-| `crates/sail` | l’app: finestra, barra laterale, nuova scheda, pannelli della giornata, impostazioni, strumenti per sviluppatori, menu e scorciatoie |
+| `crates/web` | ciò che è uguale su ogni sistema: gli eventi delle pagine e il JavaScript di Sail |
+| `crates/macos` | il Mac: le `WKWebView` (creazione, posizione nella finestra, eventi, regole di blocco, estensioni, finestre native sopra la pagina), file, immagini, portachiavi |
+| `crates/sail` | l’app, che non sa su quale sistema gira: finestra, barra laterale, nuova scheda, pannelli della giornata, impostazioni, strumenti per sviluppatori, menu e scorciatoie |
 
 La mappa completa, file per file, è nel punto 3.3 di [`docs/HANDOFF.md`](docs/HANDOFF.md).
 

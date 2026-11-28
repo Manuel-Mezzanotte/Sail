@@ -1,6 +1,6 @@
 # Sail — passaggio di consegne
 
-*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e corretto il 28 novembre notte. L'ultimo commit del codice è `21e0c8f` (build 84, installata); i commit dopo toccano solo i documenti. Si aggiorna a ogni giro di lavoro (punto 7).*
+*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 28 novembre notte, con la fase 1 della versione per Windows (il codice diviso fra Mac, Windows e parte comune). L'app installata è la build 84: le modifiche dopo non cambiano quello che fa sul Mac. Si aggiorna a ogni giro di lavoro (punto 7).*
 
 Questo documento serve a chi prende in mano Sail senza averne seguito la storia: una persona, un'altra sessione, un'altra IA. Dopo averlo letto si deve sapere:
 - che cos'è Sail, per chi è e perché esiste;
@@ -22,10 +22,11 @@ Altri documenti:
 1. Sail è il browser personale dell'autore, che **lo usa tutti i giorni**. La versione installata è `/Applications/Sail.app` e i suoi dati sono veri. Le prove si fanno sempre con una cartella dati a parte, `SAIL_DATA_DIR` (punto 3.6).
 2. Le pagine le disegna **WebKit di macOS** (`WKWebView`); tutto il resto è Rust, con l'interfaccia disegnata da **GPUI**. Mai un fork di Chromium.
 3. GPUI non sa disegnare sopra una pagina. Quello che deve stare sopra è una finestra a parte (punto 4.1).
-4. Il codice è in tre crate:
+4. Il codice è in quattro crate, e un quinto per Windows è in arrivo ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)):
    - `core`: le regole, con i test;
-   - `webkit`: tutto ciò che tocca WebKit e AppKit;
-   - `sail`: l'app.
+   - `web`: ciò che è uguale su ogni sistema, cioè gli eventi delle pagine e il JavaScript di Sail;
+   - `macos`: tutto ciò che tocca il Mac (WebKit, AppKit, portachiavi, `sips`…);
+   - `sail`: l'app, che non sa su quale sistema gira e chiama il Mac come `platform::…`.
 
    La mappa di ogni file è al punto 3.3.
 5. Dopo ogni modifica:
@@ -81,7 +82,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 87 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (gli ultimi tre commit sono solo documenti) |
+| Commit | 93 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (i commit dopo sono documenti e la divisione del codice per Windows, che sul Mac non cambia nulla) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
@@ -192,9 +193,9 @@ Sempre e solo **idee**: il codice di Sail è scritto da zero. Zephium ha licenza
 |---|---|---|
 | **Zephium** (zephium.app; l'autore ha mandato immagini e il video YouTube `QbSarcWspvw`) | L'aspetto: il vetro; la nuova scheda con il cielo e le schede del giorno a numero grande; i pannelli della giornata (attività con liste e priorità, note scritte formattate, tempo con l'anello della concentrazione, segnalibri); la barra dei comandi che si apre al posto del campo; le finestre di vetro per estensioni e password; le impostazioni moderne. Mancano ancora l'IA «chiedi alla pagina» e «Work» (agenti su una tela): per ora l'autore non le vuole. | [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md), `browser/start*.rs`, `browser/day_panel.rs`, `browser/note_page.rs`, `browser/vault.rs`, `settings_window.rs`, `frost.rs` |
 | **Arc e Zen** | La barra laterale verticale; gli spazi con colore, icona e accessi separati; i preferiti in alto; le schede nuove in cima; le cartelle; il Peek (il Glance di Zen); le anteprime delle schede; l'archivio delle schede ferme; la vista affiancata; i download nella barra laterale | `browser/arc.rs`, `peek.rs`, `browser/folders.rs`, `archive.rs`, `browser/compact.rs` |
-| **Safari** | La striscia della ricerca nella pagina; i livelli di zoom; lo user agent di Safari; lo zoom e le impostazioni del sito nel campo dell'indirizzo | `find.rs`, `core/src/sites.rs`, `webkit/src/mac.rs` |
-| **Chrome** | Gli strumenti per sviluppatori (otto schede); le opzioni delle estensioni in una finestrella; il Chrome Web Store; il native messaging; il primo clic sulle finestre sullo sfondo | `browser/devtools/`, `webkit/src/extensions/` |
-| **Nook** (browser open source su `WKWebView`) | I meccanismi di WebKit: il PiP con `webkitSetPresentationMode`, il video agganciato nella barra laterale, il pulsante di ritorno del PiP, gli angoli su un contenitore (per non rompere il DRM), l'installazione dal pulsante del Chrome Web Store | `webkit/src/mac.rs`, `webkit/src/scripts.rs` |
+| **Safari** | La striscia della ricerca nella pagina; i livelli di zoom; lo user agent di Safari; lo zoom e le impostazioni del sito nel campo dell'indirizzo | `find.rs`, `core/src/sites.rs`, `macos/src/mac.rs` |
+| **Chrome** | Gli strumenti per sviluppatori (otto schede); le opzioni delle estensioni in una finestrella; il Chrome Web Store; il native messaging; il primo clic sulle finestre sullo sfondo | `browser/devtools/`, `macos/src/extensions/` |
+| **Nook** (browser open source su `WKWebView`) | I meccanismi di WebKit: il PiP con `webkitSetPresentationMode`, il video agganciato nella barra laterale, il pulsante di ritorno del PiP, gli angoli su un contenitore (per non rompere il DRM), l'installazione dal pulsante del Chrome Web Store | `macos/src/mac.rs`, `web/src/scripts.rs` |
 | **Impostazioni di Sistema del Mac** | Le pagine a sinistra, con le icone su quadratini colorati | `settings_window.rs` |
 | **Keel** | GPUI, gpui-component, lo stile, il metodo di lavoro | — |
 
@@ -231,7 +232,7 @@ Serve a non riproporre strade già scartate:
 
 ### 3.1 Le tecnologie
 
-- **Rust 1.100.0** (`rust-toolchain.toml`), edition 2024, un workspace con tre crate.
+- **Rust 1.100.0** (`rust-toolchain.toml`), edition 2024, un workspace con quattro crate (punto 3.2).
 - **GPUI** (`gpui-pre` e `gpui-pre-platform` 0.3.12): il motore grafico di Zed, che disegna con Metal. Con:
   - **gpui-component** 0.9.1, per campi di testo, menu nativi, `Root` e tema;
   - **gpui-kit-assets** 0.9.1, per le icone Lucide.
@@ -241,7 +242,7 @@ Serve a non riproporre strade già scartate:
 - **adblock** 0.13.6 (il motore di Brave), con `content-blocking`.
 - **rusqlite** 0.43, con SQLite incluso, per la cronologia.
 - **image** 0.25 (jpeg, png) per sfocare lo sfondo della nuova scheda.
-- **security-framework** 3.7 per i certificati e il portachiavi.
+- **security-framework** 3.7 per i certificati e il portachiavi (nel crate del Mac).
 - **Altre:** `serde`/`serde_json`, `base64`, `url`, `futures`, `raw-window-handle`.
 - **Strumenti di macOS chiamati come processi:**
   - `curl` (liste dell'adblock, icone, pacchetti delle estensioni);
@@ -252,21 +253,34 @@ Serve a non riproporre strade già scartate:
 
 Le versioni si aggiornano solo di proposito, con i test.
 
-### 3.2 I tre crate e come si parlano
+### 3.2 I crate e come si parlano
 
-- **`crates/core` (`sail-core`):** le regole, senza interfaccia e senza WebKit, quindi tutte con i test. Per esempio: cosa apre la barra degli indirizzi, quando un video va in PiP, quali schede dormono, dove atterra una scheda trascinata, come si legge un'attività scritta a parole, come si converte una lista dell'adblock, cosa si aggiunge a un'estensione. È anche la parte che servirebbe così com'è per una versione Windows.
-- **`crates/webkit` (`sail-webkit`):** tutto quello che tocca WebKit e AppKit, solo per macOS (`#[cfg(target_os = "macos")]`).
-  - Ha **una `WKWebView` per scheda** (`WebView`) e gli eventi che tornano (`WebEvent`).
-  - Ha il JavaScript che Sail mette nelle pagine, le regole di blocco, i download, le estensioni e le finestre native (fogli, sovrapposizioni, vetro).
-  - Per Windows andrebbe scritto un crate gemello su WebView2, con la stessa interfaccia.
-- **`crates/sail`:** l'app GPUI. Una `Browser` per finestra (`browser/mod.rs`), più i globali condivisi da tutte le finestre:
+Dal 28 novembre notte il codice è diviso per sistema (fase 1 di [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)). La regola: **l'app non sa su quale sistema gira.** Tutto quello che tocca il sistema sta in un crate per sistema, con la stessa interfaccia.
+
+- **`crates/core` (`sail-core`):** le regole, senza interfaccia e senza sistema, quindi tutte con i test. Per esempio: cosa apre la barra degli indirizzi, quando un video va in PiP, quali schede dormono, dove atterra una scheda trascinata, come si legge un'attività scritta a parole, come si converte una lista dell'adblock, cosa si aggiunge a un'estensione, come Windows scrive le scorciatoie (`keys`). Compila e passa i test anche su Windows.
+- **`crates/web` (`sail-web`):** ciò che le pagine e Sail si dicono, uguale su ogni sistema:
+  - gli eventi delle pagine (`WebEvent`), con i tipi che portano e la lettura dei messaggi;
+  - il JavaScript di Sail (`scripts.rs`), lo script degli strumenti (`devtools.js`) e gli script di altri (`third_party/`).
+
+  `WebEvent` è generico sulle tre cose che appartengono al sistema (download, pagine fatte dal motore, richieste delle estensioni): ogni crate di sistema dà il suo nome, `platform::WebEvent`. Gli script mandano i messaggi con `__sailPost` e `__sailDevtoolsPost`, e ogni sistema li lega alla sua chiamata (`scripts::bind`, `bind_devtools`).
+- **`crates/macos` (`sail-macos`):** tutto quello che tocca il Mac. Su un altro sistema il crate è vuoto (`#![cfg(target_os = "macos")]`), così il workspace compila ovunque.
+  - Ha **una `WKWebView` per scheda** (`WebView`), le regole di blocco, i download, le estensioni e le finestre native (fogli, sovrapposizioni, vetro).
+  - Ha anche quello che l'app chiedeva al Mac di persona: `files` (dove le app tengono i dati, aprire, mostrare, scaricare con `curl`, scompattare, marcare i download), `images` (con `sips`), `passwords` (il portachiavi), `keys` (le scorciatoie come le scrive il Mac), `system`.
+- **`crates/windows` (`sail-windows`), in arrivo:** lo stesso per Windows, su WebView2.
+- **`crates/sail`:** l'app GPUI, che usa il crate del suo sistema con un nome solo, `platform`, scelto nel `Cargo.toml`:
+  ```toml
+  [target.'cfg(target_os = "macos")'.dependencies]
+  platform = { package = "sail-macos", path = "../macos" }
+  ```
+  Nell'app non ci sono `#[cfg(target_os)]`, programmi del Mac o percorsi del Mac. Una `Browser` per finestra (`browser/mod.rs`), più i globali condivisi da tutte le finestre:
   - `Library`: preferiti e sessione;
   - `Settings`;
   - `Extensions`;
   - cronologia e icone (`services.rs`);
   - download, adblock, la giornata (`day.rs`), statistiche, siti.
+- **Le scorciatoie** si legano con `secondary-` (`menus::key`, con `KeyBinding::load`: `KeyBinding::new` non sa risolverlo), che GPUI legge come ⌘ sul Mac e Ctrl su Windows; ⌘H, ⌥⌘H e ⌘M restano del Mac. Le etichette sono scritte alla maniera del Mac («⇧⌘K») e passano da `widgets::keys`, cioè da `platform::keys::shown`: su Windows diventano «Ctrl+Maiusc+K» (`core::keys::on_windows`).
 
-**Come arrivano le cose dalle pagine.** WebKit chiama il delegato di ogni vista (`SailWebViewDelegate` in `mac.rs`). Lo script di Sail nella pagina manda messaggi al gestore `sail`. Tutto diventa un `WebEvent` in un canale, che la finestra legge e trasforma in stato e ridisegno. Quello che parte da WebKit fuori dal filo principale (programmi delle estensioni, misure) torna sul filo principale con `dispatch2`.
+**Come arrivano le cose dalle pagine.** WebKit chiama il delegato di ogni vista (`SailWebViewDelegate` in `mac.rs`). Lo script di Sail nella pagina manda messaggi al gestore `sail` (`__sailPost`, legato da `mac.rs`). Tutto diventa un `WebEvent` in un canale, che la finestra legge e trasforma in stato e ridisegno. Quello che parte da WebKit fuori dal filo principale (programmi delle estensioni, misure) torna sul filo principale con `dispatch2`.
 
 **Come vanno le cose alle pagine.** La finestra chiama i metodi di `WebView`:
 - `load`, `run` (uno script nel mondo di Sail), `set_frame` (dove sta la pagina);
@@ -298,29 +312,40 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `note_blocks.rs` | 411 | Una nota Markdown come blocchi (titoli, paragrafi, elenchi, caselle, citazioni, codice) e le parti in linea (grassetto, corsivo, link…) |
 | `extensions.rs` | 140 | Le estensioni del Chrome Web Store prima di WebKit: id da un link, indirizzo del download, lo ZIP dentro il `.crx`, l'indirizzo fisso delle loro pagine, le opzioni in scheda o in finestrella, **quelle che si sa non funzionare** (`INCOMPATIBLE`) |
 | `extension_compat.rs` + `extension_compat.js` | 192 | Lo script con le parti dell'API di Chrome che WebKit non ha, e come si mette in pagine e service worker |
-| `native_messaging.rs` | 219 | Il native messaging come in Chrome: dove sono i manifest delle app, chi è ammesso, i messaggi con la lunghezza, i programmi che macOS rifiuta |
+| `native_messaging.rs` | 223 | Il native messaging come in Chrome: il manifest di un'app (anche con il percorso relativo, come su Windows), chi è ammesso, i messaggi con la lunghezza, i programmi che il sistema rifiuta. Le cartelle dei manifest le sa il crate del sistema |
+| `keys.rs` | 95 | Le scorciatoie come le scrive Windows: «⇧⌘K» diventa «Ctrl+Maiusc+K» |
 
-**`crates/webkit/src` — WebKit e AppKit**
+**`crates/web/src` — ciò che è uguale su ogni sistema**
 
 | File | Righe | Cosa fa |
 |---|---|---|
-| `lib.rs` | 413 | Gli eventi `WebEvent`, la lettura dei messaggi delle pagine, le esportazioni |
-| `mac.rs` | 2.546 | La `WKWebView` di ogni scheda: configurazione, delegato di navigazione e interfaccia (`SailWebViewDelegate`), vista della pagina (`PageView`) e contenitore con gli angoli (`PageFrame`), PiP, zoom, ricerca, adblock per sito, concentrazione, Web Store, ispettore, vista dispositivo |
-| `scripts.rs` | 585 | Il JavaScript di Sail nelle pagine: lo script di ogni pagina (media, icone, clic), PiP, aggancio del video, pubblicità di YouTube e Twitch, password, pulsante del Web Store |
+| `lib.rs` | 356 | Gli eventi `WebEvent` (generici sulle cose del sistema), i permessi chiesti dalle pagine, la lettura dei messaggi delle pagine, i tipi per gli strumenti (cookie, certificati, richieste) |
+| `scripts.rs` | 602 | Il JavaScript di Sail nelle pagine: lo script di ogni pagina (media, icone, clic), PiP, aggancio del video, pubblicità di YouTube e Twitch, password, pulsante del Web Store; `bind` e `bind_devtools` per il modo di ogni sistema di mandare i messaggi |
 | `devtools.js` | — | Lo script degli strumenti per sviluppatori, attivo solo mentre sono aperti |
+| `third_party/` | — | Script di altri con le loro licenze: lo script di Twitch (MIT) e Readability di Mozilla (Apache 2.0) |
+
+**`crates/macos/src` — il Mac**
+
+| File | Righe | Cosa fa |
+|---|---|---|
+| `lib.rs` | 80 | Le esportazioni, `platform::WebEvent` con le cose del Mac, la lettura degli errori di WebKit |
+| `mac.rs` | 2.556 | La `WKWebView` di ogni scheda: configurazione, delegato di navigazione e interfaccia (`SailWebViewDelegate`), vista della pagina (`PageView`) e contenitore con gli angoli (`PageFrame`), PiP, zoom, ricerca, adblock per sito, concentrazione, Web Store, ispettore, vista dispositivo |
 | `inspector.css`, `inspector-dark.css` | — | L'ispettore di WebKit con i colori di Sail |
 | `rules.rs` | 87 | Le regole di blocco compilate da WebKit e attaccate alle pagine |
 | `downloads.rs` | 204 | I `WKDownload`: dove vanno, avanzamento, pausa e ripresa, cartella scelta |
 | `dialogs.rs` | 253 | I fogli nativi: `alert`, `confirm`, `prompt`, file da caricare, nome e password, permessi, conferme di Sail |
 | `overlays.rs` | 416 | Le finestre sopra la pagina: agganciate alla finestra madre, il vetro di macOS sotto GPUI (`frost`), la bolla del link, l'anteprima delle schede |
-| `system.rs` | 233 | Quello che Sail chiede a macOS: browser predefinito, dati dei siti, pressione sulla memoria, Cestino, condivisione, finestre del PiP |
+| `system.rs` | 265 | Quello che Sail chiede a macOS: browser predefinito, dati dei siti, pressione sulla memoria, Cestino, condivisione, finestre del PiP, la piccola app per il Dock |
+| `files.rs` | 88 | File e cartelle: dove le app tengono i dati, i dati di Chrome e Arc, le app installate, aprire, mostrare nel Finder, aprire nell'editor di testo, scaricare con `curl`, scompattare con `ditto`, marcare i download (quarantena) |
+| `images.rs` | 77 | Le immagini con `sips`: PNG e JPEG ridotti, l'icona di un'app, l'icona `.icns` dell'app per il Dock |
+| `passwords.rs` | 65 | Le password nel portachiavi («Sail: <sito>») |
+| `keys.rs` | 9 | Le scorciatoie come le scrive il Mac: le etichette restano come sono |
 | `processes.rs` | 247 | La memoria e la CPU di Sail e dei processi di WebKit, come le conta Monitoraggio Attività |
 | `hotkey.rs` | 82 | ⌘⇧Spazio da qualsiasi app (i tasti rapidi di Carbon) |
 | `extensions/mod.rs` | 1.034 | Il controller delle estensioni, il caricamento, i pulsanti e le finestrelle, i permessi chiesti dopo, il delegato |
 | `extensions/tabs.rs` | 794 | Le schede e le finestre di Sail come le vedono le estensioni |
 | `extensions/options.rs` | 246 | Le opzioni di un'estensione in una finestrella sopra la finestra, come in Chrome |
-| `extensions/native.rs` | 405 | Il native messaging: avvio dei programmi delle app, messaggi, connessioni, rifiuti di macOS |
-| `third_party/` | — | Script di altri con le loro licenze: lo script di Twitch (MIT) e Readability di Mozilla (Apache 2.0) |
+| `extensions/native.rs` | 441 | Il native messaging: le cartelle dei manifest sul Mac, avvio dei programmi delle app, messaggi, connessioni, rifiuti di macOS |
 
 **`crates/sail/src` — l'app**
 
@@ -330,11 +355,11 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `library.rs` | 462 | Quello che tutte le finestre condividono: preferiti (con nome e icona propri), sessione, finestre aperte, aprire indirizzi |
 | `settings.rs` | 309 | Le preferenze in `settings.json` |
 | `settings_window.rs` | 1.995 | La finestra delle impostazioni (⌘,): sette pagine a blocchi |
-| `menus.rs` | 217 | La barra dei menu e le scorciatoie |
-| `paths.rs` | 31 | La cartella dei dati, o `SAIL_DATA_DIR` |
+| `menus.rs` | 225 | La barra dei menu e le scorciatoie (`secondary-`: ⌘ sul Mac, Ctrl su Windows) |
+| `paths.rs` | 29 | La cartella dei dati (dentro `platform::files::data_home`), o `SAIL_DATA_DIR` |
 | `style.rs` | 310 | Colori, misure, temi, vetro, schede rialzate |
 | `motion.rs` | 65 | Molle e animazioni brevi |
-| `widgets.rs` | 132 | Pezzi comuni: icone, icone dei siti, pulsanti a icona |
+| `widgets.rs` | 139 | Pezzi comuni: icone, icone dei siti, pulsanti a icona, suggerimenti, le etichette dei tasti come le scrive il sistema (`keys`) |
 | `overlay.rs` | 123 | Aprire una finestra GPUI sopra la pagina (`open_over`), la vista nativa di una finestra (`ns_view`) |
 | `palette.rs` | 932 | La barra dei comandi (⌘T, ⌘L): indirizzi, ricerca, schede, cronologia, segnalibri, attività, note, comandi, lanciatore |
 | `find.rs` | 196 | La ricerca nella pagina (⌘F) |
@@ -344,7 +369,6 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `adblock.rs` | 205 | Le regole di blocco pronte per ogni pagina, scaricate e ricompilate in sottofondo |
 | `downloads.rs` | 295 | I download condivisi, in corso e recenti |
 | `extensions.rs` | 353 | Le estensioni installate: caricamento, Web Store, aggiornamenti, accendere e spegnere, rimuovere, avvisi |
-| `passwords.rs` | 65 | Le password nel portachiavi («Sail: <sito>») |
 | `archive.rs` | 56 | Le schede archiviate |
 | `bookmarks.rs` | 171 | I segnalibri, in cartelle |
 | `day.rs` | 360 | La giornata condivisa: attività, tempo per sito, concentrazione |
@@ -386,7 +410,7 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `browser/devtools/audit.rs` | 240 | I controlli: accessibilità, SEO, buone pratiche |
 | `browser/devtools/device.rs` | 654 | Vista dispositivo e resa della pagina |
 
-In tutto circa 42.000 righe: 4.000 in `core`, 7.500 in `webkit`, 30.500 in `sail`.
+In tutto circa 42.400 righe: 4.100 in `core`, 1.000 in `web`, 6.900 in `macos`, 30.300 in `sail`.
 
 ### 3.4 Gli altri file
 
@@ -402,6 +426,7 @@ In tutto circa 42.000 righe: 4.000 in `core`, 7.500 in `webkit`, 30.500 in `sail
 | `scripts/render-icon.swift` | Ridisegna l'icona dall'SVG |
 | `scripts/weave-sky.swift` | Tesse i cieli in ASCII dai dipinti |
 | `scripts/update-twitch.sh` | Prende l'ultima versione dello script per le pubblicità di Twitch |
+| `scripts/windows/vm.sh`, `vm-sync.ps1` | La versione per Windows dal Mac: copia il codice nella macchina virtuale Windows e ci lancia un comando (punto 3.6) |
 | `docs/` | Questo documento e i tre piani (aspetto, strumenti, Windows) |
 
 ### 3.5 Dove tiene i dati
@@ -439,12 +464,15 @@ Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDat
 
 ```bash
 cargo build -p sail                                  # compila la versione di sviluppo
-cargo test --workspace                               # tutti i test (134 al 28 novembre: 92 core, 11 webkit, 31 sail)
+cargo test --workspace                               # tutti i test (137 al 28 novembre notte: 93 core, 7 web, 6 macos, 31 sail)
 cargo clippy --workspace --all-targets               # controlli, devono essere puliti
 scripts/install.sh                                   # compila in release e aggiorna /Applications/Sail.app
 SAIL_DATA_DIR=<cartella> SAIL_DEBUG=1 ./target/debug/sail   # una Sail di prova, con dati a parte
 cargo run -p sail-core --example convert --release -- lista.txt   # misura una lista dell'adblock
+scripts/windows/vm.sh cargo test -p sail-core -p sail-web          # copia il codice nella macchina virtuale Windows e ci prova core e web
 ```
+
+**Windows dal Mac.** Dal 28 novembre notte c'è una macchina virtuale Windows 11 ARM sul Mac dell'autore (app VMPal, «Windows VM 1», 6 CPU, 12 GB), con Rust 1.100 (anche il target `x86_64-pc-windows-msvc` per il PC dell'autore), Git e Visual Studio Build Tools 2026. Si entra con `ssh sailvm` (chiave `~/.ssh/id_ed25519_sailvm`, impronta fissata in `~/.ssh/known_hosts_sailvm`, indirizzo 192.168.128.4), la shell è PowerShell 5.1 e il codice sta in `C:\src\Sail`. `scripts/windows/vm.sh` copia l'albero (con le date dei file, così cargo ricompila solo quello che cambia; i file tolti sul Mac spariscono anche lì, la cartella `target` mai) e lancia il comando; `--no-sync` lo lancia senza copiare. La grafica di VMPal non ha Direct3D: Windows disegna in software (WARP), quindi le prove di velocità e di video vanno sul PC. Tempi misurati: i test di `core` da zero 53 secondi, dopo una modifica 4.
 
 **La cartella `target`** cresce con le compilazioni: il 28 novembre aveva 21 GB di versioni vecchie. Su richiesta dell'autore si svuota con `cargo clean`, poi si ricompila. È tutta roba che si rigenera. Fuori da `cargo clean`, niente cancellazioni ricorsive senza chiedere.
 
@@ -519,7 +547,7 @@ GPUI disegna tutta la finestra in un suo `NSView` (con uno strato Metal). Sail p
 #### Le sovrimpressioni
 
 Sopra la pagina viva stanno quattro cose, ognuna nel modo che ha funzionato:
-- **La barra comandi** (⌘T, ⌘L, un clic sull'indirizzo nella barra laterale): una **finestra GPUI figlia** di quella di Sail (`overlay.rs`, `webkit/src/overlays.rs`).
+- **La barra comandi** (⌘T, ⌘L, un clic sull'indirizzo nella barra laterale): una **finestra GPUI figlia** di quella di Sail (`overlay.rs`, `macos/src/overlays.rs`).
   - È una finestra `PopUp` trasparente, grande quanto il pannello della pagina. `attach_overlay` la aggancia con `addChildWindow`: le toglie titolo, pallini e ombra e le dà il livello della finestra madre. Così si muove con lei, non copre le altre app e non segue l'utente sulle altre scrivanie.
   - Il `Root` di gpui-component, attraverso il tema, dipinge lo sfondo: alla sovrimpressione va dato uno sfondo trasparente (`Root::new(…).bg(transparent_black())`), altrimenti la pagina non si vede.
   - Per ricevere i tasti la finestra figlia deve diventare quella attiva e la sua vista GPUI il primo risponditore (`makeKeyWindow`, `makeFirstResponder`): senza, le lettere non arrivano al campo.
@@ -562,7 +590,7 @@ Le cose da sapere:
 
 #### Le finestre di dialogo delle pagine
 
-Tutte usano finestre native di macOS agganciate alla finestra (`webkit/src/dialogs.rs`), che stanno sopra la pagina. Hanno l'aspetto scuro anche con il sistema chiaro. Prima di mostrarne una, la pagina manda `Attention` e la sua scheda torna in vista.
+Tutte usano finestre native di macOS agganciate alla finestra (`macos/src/dialogs.rs`), che stanno sopra la pagina. Hanno l'aspetto scuro anche con il sistema chiaro. Prima di mostrarne una, la pagina manda `Attention` e la sua scheda torna in vista.
 - **`alert`, `confirm`, `prompt`:** intitolate «Messaggio da <sito>». Senza queste risposte WebKit annullava: un `confirm` riceveva sempre «no».
 - **`<input type="file">`:** il pannello di sistema per scegliere i file (`runOpenPanel`), con selezione multipla e cartelle come chiede la pagina.
 - **Nome e password chiesti dal server** (autenticazione HTTP Basic, Digest o NTLM): una finestra con i due campi. Dopo un tentativo sbagliato dice «Nome utente o password non corretti» e ripropone il nome. Le credenziali valgono per la sessione. Senza questa risposta WebKit rifiutava e quei siti non si aprivano.
@@ -711,7 +739,7 @@ Cosa si è visto il 27 novembre:
 - `memory-log.csv`: una riga per campione, da aprire in Numbers. Contiene ora, minuti di accensione, totale, Sail, pagine, GPU, rete; la memoria di Sail per tipo (grafica, IOSurface e IOSurface recuperabile, malloc, malloc di WebKit); finestre, schede sveglie e addormentate, pressione sulla memoria e la pagina più pesante;
 - `memory-AAAA-MM-GG.jsonl`: lo stesso, con ogni processo e ogni scheda (sito senza indirizzo completo, sveglia o no, MB del suo processo). Un file al giorno.
 
-I processi vengono da `webkit/src/processes.rs` (`app_processes`, come `scripts/memory.swift`); la memoria di ogni scheda dal processo della sua pagina, che WebKit dice con il metodo privato `_webProcessIdentifier`, usato solo dove esiste. La divisione per tipo viene da `/usr/bin/footprint` (circa un secondo, in sottofondo). Si spegne nelle impostazioni («Registro della memoria»). Nel menu Sviluppo ci sono «Mostra registro della memoria» e «Registra la memoria adesso». Per le prove `SAIL_MEMORY_LOG_SECONDS` cambia l'intervallo. I comandi di prova `sleep-others` (addormenta tutte le schede tranne quella in vista) e `palette`/`close-palette` sono in `debug_command`.
+I processi vengono da `macos/src/processes.rs` (`app_processes`, come `scripts/memory.swift`); la memoria di ogni scheda dal processo della sua pagina, che WebKit dice con il metodo privato `_webProcessIdentifier`, usato solo dove esiste. La divisione per tipo viene da `/usr/bin/footprint` (circa un secondo, in sottofondo). Si spegne nelle impostazioni («Registro della memoria»). Nel menu Sviluppo ci sono «Mostra registro della memoria» e «Registra la memoria adesso». Per le prove `SAIL_MEMORY_LOG_SECONDS` cambia l'intervallo. I comandi di prova `sleep-others` (addormenta tutte le schede tranne quella in vista) e `palette`/`close-palette` sono in `debug_command`.
 
 Misurato il 27 novembre con 6 schede leggere e il tetto di 4: dopo un minuto le sveglie sono scese a 4 e il totale da 706 a 292 MB.
 
@@ -769,7 +797,7 @@ Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode(
   - nasconde gli spazi pubblicitari.
 
   Segue l'adblock del sito (`WebView::set_blocking`), dal documento successivo. YouTube cambia spesso: va riguardato quando smette di funzionare.
-- **Le pubblicità di Twitch:** sono cucite dentro il flusso video, quindi le liste non le fermano. Sail mette nelle pagine di twitch.tv, nel mondo della pagina e in ogni frame (anche il lettore incorporato in altri siti), lo script «vaft» di TwitchAdSolutions, con licenza MIT (`webkit/src/third_party/`, `scripts::TWITCH_ADS`). Mentre passa una pubblicità, prende il video da un flusso di riserva senza pubblicità, per qualche secondo a qualità più bassa. Segue l'adblock del sito come quello di YouTube. Twitch cambia spesso: `scripts/update-twitch.sh` prende l'ultima versione, poi si rilegge la differenza e si aggiorna il `README.md` di `third_party`.
+- **Le pubblicità di Twitch:** sono cucite dentro il flusso video, quindi le liste non le fermano. Sail mette nelle pagine di twitch.tv, nel mondo della pagina e in ogni frame (anche il lettore incorporato in altri siti), lo script «vaft» di TwitchAdSolutions, con licenza MIT (`web/src/third_party/`, `scripts::TWITCH_ADS`). Mentre passa una pubblicità, prende il video da un flusso di riserva senza pubblicità, per qualche secondo a qualità più bassa. Segue l'adblock del sito come quello di YouTube. Twitch cambia spesso: `scripts/update-twitch.sh` prende l'ultima versione, poi si rilegge la differenza e si aggiorna il `README.md` di `third_party`.
 
 ### 4.5 I download
 
@@ -821,7 +849,7 @@ Costo misurato: la nuova scheda porta Sail da 147 a 149 MB. Comando di prova `bl
 
 Dal 27 novembre, fase 3 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md):
 - **la barra laterale compatta** (⌘S, menu Vista o le sezioni; `Settings::sidebar_compact`, `browser/compact.rs`): larga 86 punti, solo icone. In alto il pulsante che la riallarga e la ricerca, poi le schede dello spazio come icone dei siti (accese quella in vista, sbiadite quelle che dormono, un puntino per il suono), i preferiti tondi in basso, le sezioni e i download. Niente suggerimenti a comparsa: cadrebbero sotto la pagina; sulle schede compare l'anteprima già usata nella barra intera. La larghezza va su una molla (`Browser::width_motion`); sotto i 150 punti si vede la versione compatta (`COMPACT_SWAP`). Il video agganciato non ci sta: con la barra compatta va nel PiP di sistema. ⇧⌘J riapre la barra intera con i download. **Dal 27 novembre la barra laterale non si nasconde più**, su richiesta dell'autore: ⌘S e il pulsante accanto ai semafori la compattano o la riallargano; chi l'aveva nascosta la ritrova compatta (`settings::init`), e la vecchia riga «Barra laterale dal bordo» è uscita dalle impostazioni;
-- **i temi** Mezzanotte (`dark`), Cielo (`sky`: lo scuro con i blu del cielo, `style::is_sky`), Chiaro e «come il sistema», nelle impostazioni e nelle sezioni; dal 28 novembre anche **il tema dell'autore** (`custom`, quarto pallino «Tuo» nelle sezioni). Si fa con **la tavolozza** (`browser/theme_panel.rs`), oggi nelle impostazioni, pagina Aspetto (prima era un pulsante della nuova scheda; il comando di prova `theme-panel` la apre ancora sopra la nuova scheda). Dal 28 novembre sera è una finestra sovrapposta (`ThemeWindow`, come i pannelli delle sezioni) **di vetro vero**: sotto la vista GPUI Sail mette il vetro di macOS (`sail_webkit::overlays::frost`: `NSGlassEffectView`, il Liquid Glass di macOS 26, che fa passare i colori di quello che c'è dietro e si arrotonda da solo; prima di macOS 26 `NSVisualEffectView` arrotondato con una maschera). Niente titolo né icona: in alto **il campo di colore** (tinte da sinistra a destra, dal vivo al grigio scendendo) con **da uno a tre punti**, i colori della sfumatura della finestra dall'alto in basso (`CustomTheme::more`; con tre colori la finestra ha due sfumature una sotto l'altra, `style::desk_middle`), **+** per aggiungerne uno, **−** per togliere l'ultimo toccato, **Scuro/Chiaro**; sotto **Luminosità** e **Profondità della sfumatura**, barre tonde dei loro colori. La luminosità va dalla notte al giorno **senza salti** (`style::Custom::day`, una curva morbida fra 0,15 e 0,9: a metà cambiano solo le scritte, da chiare a scure). Poi i tre **Temi** di Sail e **I tuoi**: i temi tenuti con il + tratteggiato (`Settings::saved_themes`, fino a 13, una x passandoci sopra li toglie; il nome compare in alto passandoci sopra), e l'interruttore del vetro. Il trascinamento è di Sail (`canvas` per sapere dove sono campo e barre). Mentre si trascina la finestra cambia subito (`settings::preview` e `refresh_windows`, senza scrivere); lasciando, il tema si salva (`Settings::custom_theme`). Gli angoli: GPUI ritaglia solo rettangoli, quindi le parti colorate arrotondano i propri angoli.
+- **i temi** Mezzanotte (`dark`), Cielo (`sky`: lo scuro con i blu del cielo, `style::is_sky`), Chiaro e «come il sistema», nelle impostazioni e nelle sezioni; dal 28 novembre anche **il tema dell'autore** (`custom`, quarto pallino «Tuo» nelle sezioni). Si fa con **la tavolozza** (`browser/theme_panel.rs`), oggi nelle impostazioni, pagina Aspetto (prima era un pulsante della nuova scheda; il comando di prova `theme-panel` la apre ancora sopra la nuova scheda). Dal 28 novembre sera è una finestra sovrapposta (`ThemeWindow`, come i pannelli delle sezioni) **di vetro vero**: sotto la vista GPUI Sail mette il vetro di macOS (`platform::overlays::frost`: `NSGlassEffectView`, il Liquid Glass di macOS 26, che fa passare i colori di quello che c'è dietro e si arrotonda da solo; prima di macOS 26 `NSVisualEffectView` arrotondato con una maschera). Niente titolo né icona: in alto **il campo di colore** (tinte da sinistra a destra, dal vivo al grigio scendendo) con **da uno a tre punti**, i colori della sfumatura della finestra dall'alto in basso (`CustomTheme::more`; con tre colori la finestra ha due sfumature una sotto l'altra, `style::desk_middle`), **+** per aggiungerne uno, **−** per togliere l'ultimo toccato, **Scuro/Chiaro**; sotto **Luminosità** e **Profondità della sfumatura**, barre tonde dei loro colori. La luminosità va dalla notte al giorno **senza salti** (`style::Custom::day`, una curva morbida fra 0,15 e 0,9: a metà cambiano solo le scritte, da chiare a scure). Poi i tre **Temi** di Sail e **I tuoi**: i temi tenuti con il + tratteggiato (`Settings::saved_themes`, fino a 13, una x passandoci sopra li toglie; il nome compare in alto passandoci sopra), e l'interruttore del vetro. Il trascinamento è di Sail (`canvas` per sapere dove sono campo e barre). Mentre si trascina la finestra cambia subito (`settings::preview` e `refresh_windows`, senza scrivere); lasciando, il tema si salva (`Settings::custom_theme`). Gli angoli: GPUI ritaglia solo rettangoli, quindi le parti colorate arrotondano i propri angoli.
 
 **Estensioni e Password** (28 novembre, sul modello di Zephium; `browser/vault.rs`, dalle sezioni o col comando di prova `vault extensions|passwords`): una finestra di vetro con due schede. **Estensioni**: quelle installate, con l'icona e il nome presi dal loro `manifest.json` (anche tradotto da `_locales`) e un interruttore; spenta, un'estensione resta installata ma non entra nelle pagine (`extensions::set_enabled`, `Settings::disabled_extensions`, non caricata all'avvio). **Password**: quelle che Sail ha tenuto nel portachiavi (`passwords::all`, servizio «Sail: <sito>»), da mostrare, copiare o dimenticare (un secondo clic su «Elimina»). Nelle prove la scheda Password non va aperta: legge il portachiavi vero. Corretto anche un errore vecchio: gli errori di WebKit (`WKNSError`) facevano cadere la versione di sviluppo leggendoli con objc2; ora si leggono con `CFErrorCopyDescription`.
 
@@ -846,7 +874,7 @@ Dal 27 novembre, fase 4 di [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md). Tre pannelli 
 - **Segnalibri (⇧⌘B; ⇧⌘D aggiunge o toglie la pagina):** pagine tenute da riprendere, a parte i preferiti (`bookmarks.rs`, `bookmarks.json`; `browser/bookmarks_panel.rs`). In cima la pagina in vista da tenere con un clic; poi le cartelle che si aprono e chiudono, con il numero, e i segnalibri sciolti. Clic: apre (nella scheda nuova se è quella in vista, altrimenti in una scheda nuova). Clic destro: apri in una nuova scheda o qui, copia l'indirizzo, sposta in una cartella (anche nuova), togli. Le cartelle si rinominano o tolgono col clic destro (i segnalibri restano). Una stella nel campo dell'indirizzo dice che la pagina è tra i segnalibri e la toglie. La barra dei comandi li trova (con il nome della cartella accanto) e ha il filtro «Segnalibri».
 - **Concentrazione:** 25 min, 50 min o 1 h 30. Finché dura, i siti della lista (YouTube, Instagram, Facebook, X, TikTok, Reddit, Twitch, modificabile nel pannello) mostrano la pagina «FOCUS» di Sail. WebKit la carica nel controllo della navigazione (`mac.rs`, `set_focus`, `kept_away`) sotto l'indirizzo del sito, così la scheda lo conserva e dopo basta ricaricare. All'avvio della concentrazione le schede già aperte su quei siti si ricaricano in tutte le finestre. Finisce da sola all'ora (`Settings::focus_until`).
 
-**Il lanciatore (⌘⇧Spazio da qualsiasi app):** `webkit/src/hotkey.rs` registra la scorciatoia globale con i tasti rapidi di Carbon (nessun permesso di accessibilità). Sail viene davanti con la barra dei comandi in modalità `Launcher`: schede aperte, attività, note, download, cronologia e comandi. Se un'altra app ha già la scorciatoia, Sail lo scrive nel log e va avanti senza.
+**Il lanciatore (⌘⇧Spazio da qualsiasi app):** `macos/src/hotkey.rs` registra la scorciatoia globale con i tasti rapidi di Carbon (nessun permesso di accessibilità). Sail viene davanti con la barra dei comandi in modalità `Launcher`: schede aperte, attività, note, download, cronologia e comandi. Se un'altra app ha già la scorciatoia, Sail lo scrive nel log e va avanti senza.
 
 **Finestre sovrapposte sugli altri schermi:** dal 27 novembre `overlay::open_over` passa a GPUI lo schermo della finestra (`display_id`). Prima barra dei comandi, Peek, pannelli ed editor si aprivano spostati quando Sail era su uno schermo che non è il principale: GPUI misura una finestra rispetto al suo schermo ma ne apre una nuova sul principale se non gli si dice quale.
 
@@ -866,7 +894,7 @@ Memoria (build release, una pagina): la nuova scheda col cielo nuovo 154 MB cont
 **Rifatta due volte il 28 novembre sera** (l'autore: prima «orribile, mal fatta», poi «la roba del tema è orribile, una card dentro una card tutta verticale»; la vuole moderna, come Zephium). Finestra di vetro come quelle del browser; a sinistra **le pagine su una colonna di vetro che galleggia**, con le icone su quadratini colorati come nelle Impostazioni del Mac; a destra ogni pagina ha un titolo grande e una riga sotto, ed è fatta di **blocchi da guardare più che da leggere** (`section`, `panel`, `list_card`): le scelte con un'immagine (`choice_card`, con l'anello del colore e la spunta), le griglie, poche righe con il comando a destra (`row`), i menu a tendina per le scelte lunghe (`dropdown`, azione `SettingChoice("chiave:valore")`), i segmenti per le corte.
 - **Aspetto:** **i temi come piccole finestre nei loro colori** (`mini_window`: la barra e la pagina; `theme_sample` dalla tavolozza): Mezzanotte, Cielo, Chiaro, **Automatico** (metà scura e metà chiara: segue il Mac; prima era un interruttore poco chiaro), Il tuo, e i temi tenuti (una x passandoci sopra li toglie). Con «Il tuo» sotto compare **la tavolozza larga** (`ThemeWindow::embedded`: il campo di colore a sinistra, luminosità e profondità a destra, «Tieni tra i tuoi temi» se non è già tenuto). **La barra laterale** come due finestrelle da scegliere, «Con i nomi» e «Solo icone»; poi Vetro e Video nella barra laterale.
 - **Nuova scheda:** lo sfondo con le miniature (`thumbs.rs`), i siti sotto la ricerca (più visitati, preferiti, niente), i preferiti anche nella barra laterale, l'elenco dei preferiti con la x e i campi per aggiungerne uno.
-- **Generale:** **i motori di ricerca come griglia con i loro loghi** (l'icona di ogni sito, scaricata una volta con `Favicons::fetch`); **i download**: la cartella dove vanno (`Settings::download_folder`, `sail_webkit::set_download_folder`; «Cambia…» apre il pannello di macOS, «Download» torna a quella solita) e «Chiedi ogni volta dove salvare»; **importare** con le schede dei browser installati e la loro icona vera (`app_icon`: l'icona del pacchetto fatta PNG con `sips` in `app-icons/`); **il browser predefinito** come scheda con l'icona di Sail, la spunta verde quando lo è o il pulsante per diventarlo.
+- **Generale:** **i motori di ricerca come griglia con i loro loghi** (l'icona di ogni sito, scaricata una volta con `Favicons::fetch`); **i download**: la cartella dove vanno (`Settings::download_folder`, `platform::set_download_folder`; «Cambia…» apre il pannello di macOS, «Download» torna a quella solita) e «Chiedi ogni volta dove salvare»; **importare** con le schede dei browser installati e la loro icona vera (`app_icon`: l'icona del pacchetto fatta PNG con `sips` in `app-icons/`); **il browser predefinito** come scheda con l'icona di Sail, la spunta verde quando lo è o il pulsante per diventarlo.
 - **Schede e memoria:** addormentare dopo, sveglie al massimo, archiviare dopo (menu a tendina), il registro della memoria.
 - **Privacy e siti:** come prima, con i pezzi nuovi.
 - **Estensioni:** in cima **«Dal Chrome Web Store»** con «Apri il Web Store»; sotto **le installate** con l'icona, la versione, l'interruttore per accenderle o spegnerle (`extensions::set_enabled`) e il menu «…» (Opzioni, Pulsante nella barra, Su tutti i siti, Rimuovi…); quelle che non si caricano, con il motivo. Un'estensione che non può funzionare in Sail, o la cui app macOS rifiuta, ha il motivo in rosso sotto il nome; una dell'elenco delle incompatibili ha «Rimuovi» al posto dell'interruttore (punto 4.9).
@@ -880,7 +908,7 @@ Nel menu Sail c'è anche «Informazioni su Sail», il pannello standard di macOS
 
 ### 4.9 Le estensioni
 
-Sail usa il supporto di WebKit alle estensioni web (`WKWebExtension`, macOS 15.4 e successivi), lo stesso di Safari e di Nook. Le estensioni del Chrome Web Store funzionano quasi tutte; quello che WebKit non ha, Sail lo aggiunge dove può. Il codice è in `webkit/src/extensions/` e in `sail/src/extensions.rs`.
+Sail usa il supporto di WebKit alle estensioni web (`WKWebExtension`, macOS 15.4 e successivi), lo stesso di Safari e di Nook. Le estensioni del Chrome Web Store funzionano quasi tutte; quello che WebKit non ha, Sail lo aggiunge dove può. Il codice è in `macos/src/extensions/` e in `sail/src/extensions.rs`.
 
 #### Il caricamento
 
@@ -941,7 +969,7 @@ Dal 28 novembre sera (`core/src/extension_compat.rs` e `extension_compat.js`).
 
 #### Le opzioni
 
-«Opzioni» (dal menu «…» dell'estensione nelle impostazioni, e `runtime.openOptionsPage`) apre la pagina delle impostazioni dell'estensione **in una finestrella sopra la finestra, come Chrome** (`webkit/src/extensions/options.rs`):
+«Opzioni» (dal menu «…» dell'estensione nelle impostazioni, e `runtime.openOptionsPage`) apre la pagina delle impostazioni dell'estensione **in una finestrella sopra la finestra, come Chrome** (`macos/src/extensions/options.rs`):
 - **il foglio:** è un `NSAlert` con l'icona e il nome dell'estensione, la pagina alta quanto il suo contenuto (fino a 540 punti, poi scorre), un margine del colore della pagina sopra e sotto, e «Fine»;
 - **il caricamento:** la pagina si carica già dentro il foglio, che compare quando la misura si ferma;
 - **i link** che aprono una pagina nuova vanno in una scheda della finestra davanti;
@@ -953,7 +981,7 @@ Comando di prova: `ext-options <id>`.
 
 #### Le estensioni che parlano con un'app del Mac (native messaging)
 
-Dal 28 novembre sera (`webkit/src/extensions/native.rs`, `core/src/native_messaging.rs`). WebKit passa a Sail `runtime.sendNativeMessage` e `runtime.connectNative`, i due metodi del delegato del controller, e Sail fa come Chrome:
+Dal 28 novembre sera (`macos/src/extensions/native.rs`, `core/src/native_messaging.rs`). WebKit passa a Sail `runtime.sendNativeMessage` e `runtime.connectNative`, i due metodi del delegato del controller, e Sail fa come Chrome:
 - **Il manifest dell'app.** Sail cerca `<nome>.json` nelle cartelle `NativeMessagingHosts`:
   - di Chrome, Chrome Beta e Canary, Chromium, Brave, Edge, Vivaldi, Arc;
   - poi in quella di Sail (`~/Library/Application Support/Sail/NativeMessagingHosts`);
@@ -1011,11 +1039,11 @@ Dal 27 novembre, su richiesta dell'autore («il design dell'inspect fa schifo, r
 - **Elementi** (la prima scheda, aperta di serie; `browser/devtools/elements.rs`): l'albero della pagina, caricato un livello alla volta (`__sailDomChildren(path)`, un nodo è il suo percorso di indici dei figli da `<html>`, spazi vuoti esclusi), con tag, attributi e testi colorati, e `<body>` aperto all'inizio; passando su una riga l'elemento si illumina nella pagina con un riquadro e un'etichetta (tag, classi, dimensioni); un clic lo sceglie e sotto compaiono i dettagli in tre schede: **Box** (il box model disegnato: margin, border, padding e contenuto con i valori sui lati), **Stili** (gli stili calcolati che contano, senza quelli di serie) e **Attributi**, con «Selettore» e «HTML» da copiare e «Mostra» che scorre la pagina fino a lui. **Scegli nella pagina** accende il selettore: l'elemento sotto il puntatore si illumina, un clic lo sceglie (Esc rinuncia) e l'albero si apre fino a lui. L'albero si ricarica quando la pagina ha finito di costruirsi (`ready`) o con «Aggiorna».
 - **Archivio:** i cookie del sito dal `WKHTTPCookieStore` (anche HttpOnly, con dominio, scadenza e Secure) e il local storage.
 
-**Come raccoglie i dati.** WebKit non dà la rete né la console a chi lo usa: lo fa `webkit/src/devtools.js` nel mondo della pagina, attivo solo mentre gli strumenti sono aperti e solo sulla scheda in vista (`WebView::set_devtools`). Sostituisce i metodi di `console`, ascolta gli errori, legge il resource timing del browser (`PerformanceObserver` con `buffered`, così vede anche le richieste di prima) e avvolge `fetch` e `XMLHttpRequest` per metodo e stato; manda tutto a gruppi ogni 200 ms al gestore `sailDevtools`, che esiste solo in quel momento. Dal secondo giro (sotto) le intestazioni vere e i corpi delle risposte ci sono; i tempi a fasi restano solo per il proprio sito o per chi manda `Timing-Allow-Origin`. Tiene al massimo 2.000 messaggi e 3.000 richieste, in liste virtuali (`uniform_list`).
+**Come raccoglie i dati.** WebKit non dà la rete né la console a chi lo usa: lo fa `web/src/devtools.js` nel mondo della pagina, attivo solo mentre gli strumenti sono aperti e solo sulla scheda in vista (`WebView::set_devtools`). Sostituisce i metodi di `console`, ascolta gli errori, legge il resource timing del browser (`PerformanceObserver` con `buffered`, così vede anche le richieste di prima) e avvolge `fetch` e `XMLHttpRequest` per metodo e stato; manda tutto a gruppi ogni 200 ms al gestore `sailDevtools`, che esiste solo in quel momento. Dal secondo giro (sotto) le intestazioni vere e i corpi delle risposte ci sono; i tempi a fasi restano solo per il proprio sito o per chi manda `Timing-Allow-Origin`. Tiene al massimo 2.000 messaggi e 3.000 richieste, in liste virtuali (`uniform_list`).
 
 **Dal 27 novembre sera le schede sono otto, sul modello di quelle di Chrome** (richiesta dell'autore: «tutte le funzionalità possibili, fatto bene, bello e organizzato»). La testata ha le schede come icone (quella in vista dice il nome), poi la **vista dispositivo** (telefono) e la **resa della pagina** (tavolozza), e la x. Il bordo sinistro si trascina per allargare il pannello (400 punti al minimo, la larghezza resta in `Settings::devtools_width`). Ogni scheda è un modulo in `browser/devtools/`:
 - **Elementi** (`elements.rs`), **Console**, **Rete** come sopra; Console e Rete hanno un campo per filtrare e il cestino accanto, la Rete le intestazioni delle colonne, e la Console raggruppa i messaggi uguali consecutivi con un contatore;
-- **Sorgenti** (`sources.rs`): i file della pagina (l'HTML di adesso, gli script e gli stili, anche quelli scritti nella pagina) da filtrare, e il visore con numeri di riga, colori per JS, CSS e HTML, **Impagina** per il codice minimizzato (`lay_out`), ricerca nel file, Copia e Apri. Il testo lo legge la pagina (`__sailSource`, con la cache); se un altro sito non lo permette lo legge Sail fuori dalla pagina (`sail_webkit::fetch_text`, `NSURLSession`);
+- **Sorgenti** (`sources.rs`): i file della pagina (l'HTML di adesso, gli script e gli stili, anche quelli scritti nella pagina) da filtrare, e il visore con numeri di riga, colori per JS, CSS e HTML, **Impagina** per il codice minimizzato (`lay_out`), ricerca nel file, Copia e Apri. Il testo lo legge la pagina (`__sailSource`, con la cache); se un altro sito non lo permette lo legge Sail fuori dalla pagina (`platform::fetch_text`, `NSURLSession`);
 - **Prestazioni** (`performance.rs`): il caricamento in una barra a fasi (redirect, DNS, connessione, TLS, attesa del server, download, costruzione), i **Web Vitals** (FCP, LCP, CLS, TTFB, INP, DOM pronto) con il giudizio buono / da migliorare / scarso alle soglie di Google, il peso per tipo (per numero di file quando gli altri siti nascondono i byte), la struttura (elementi, profondità, immagini, script), la memoria del processo della scheda e i fotogrammi al secondo misurati per 1,5 s («Misura la fluidità»);
 - **Applicazione** (`application.rs`): local e session storage, cookie (anche HttpOnly, da `WKHTTPCookieStore`), IndexedDB, Cache, service worker, manifest; a sinistra le sezioni con i conteggi, ogni voce si cancella passandoci sopra, «Svuota» la sezione, «Cancella tutti i dati del sito» usa la cancellazione per sito di WebKit;
 - **Sicurezza** (`security.rs`): il verdetto in alto (sicura, con contenuti in chiaro, non sicura, certificato non valido), la catena dei certificati con le scadenze (da `serverTrust` della WKWebView con le funzioni di Security.framework), i contenuti misti, i moduli in chiaro, i siti di terze parti contattati con le richieste bloccate, i permessi del sito in Sail e cosa dichiara la pagina (CSP, referrer, iframe, script esterni);
@@ -1048,7 +1076,7 @@ Comandi di prova in più (`devtools …`): `line <n>` (sceglie il messaggio n), 
 Dal 27 novembre l'ispettore di WebKit (menu Sviluppo, ⌥⌘I, o clic destro «Ispeziona elemento») ha i colori di Sail. Non è un ispettore nuovo: è quello di WebKit, che è una pagina HTML (`inspector-resource:///Main.html`, in `WebInspectorUI.framework`), con sopra un foglio di stile di Sail:
 - `WebView::style_inspector` (`mac.rs`) prende la vista dell'ispettore col metodo privato `inspectorWebView` di `_WKInspector` e ci aggiunge uno `<style id="sail-theme">` (ogni volta lo rimpiazza, quindi si può ripetere);
 - quando l'ispettore si apre WebKit chiama il metodo privato del delegato `_webView:didAttachLocalInspector:` (`WebEvent::InspectorOpened`), anche dal clic destro; Sail allora applica lo stile più volte nei primi 3 secondi, perché la pagina dell'ispettore si carica un attimo dopo (`Browser::style_inspector`);
-- `webkit/src/inspector-dark.css` mette le variabili di colore dell'ispettore (`--background-color`, `--text-color`, `--selected-background-color`, `--tab-bar-background`…) ai blu di Sail, arrotonda le schede, assottiglia le barre di scorrimento e ammorbidisce i colori del codice; si usa solo quando Sail non è sul tema chiaro. `inspector.css` mette il codice in SF Mono sempre. **Dentro l'ispettore `prefers-color-scheme: dark` non scatta**: per questo il tema scuro lo sceglie Sail.
+- `macos/src/inspector-dark.css` mette le variabili di colore dell'ispettore (`--background-color`, `--text-color`, `--selected-background-color`, `--tab-bar-background`…) ai blu di Sail, arrotonda le schede, assottiglia le barre di scorrimento e ammorbidisce i colori del codice; si usa solo quando Sail non è sul tema chiaro. `inspector.css` mette il codice in SF Mono sempre. **Dentro l'ispettore `prefers-color-scheme: dark` non scatta**: per questo il tema scuro lo sceglie Sail.
 
 Per verificare: le foto della finestra di prova vengono scurissime, meglio misurare i pixel (prima `#424242`, dopo `#0E1A31`).
 
@@ -1179,11 +1207,12 @@ Primo push su richiesta: `develop` e `main` su GitHub.
   - `e3e8317` estensioni incompatibili.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
 - **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice.
+- **28 novembre notte, Windows, fase 1** ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)): la macchina virtuale Windows sul Mac con gli strumenti; `e75f4fe` `crates/webkit` diventa `crates/macos` e nasce `crates/web`, l'app usa `platform`; `e1956f2` il native messaging senza le cartelle del Mac in `core`; `400ed7b` file, immagini, password e app per il Dock passano dal crate del Mac; `b39d546` le scorciatoie con `secondary-` e le etichette dei tasti dal sistema; `93294d3` gli script per la macchina virtuale. Provato in una Sail di prova: i messaggi delle pagine, le icone dei siti scaricate e convertite, le sezioni dai comandi di prova.
 - **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
 ### Come è stato verificato
 
-- **134 test** (92 in `core`, 11 in `webkit`, 31 nell'app), clippy senza segnalazioni.
+- **137 test** (93 in `core`, 7 in `web`, 6 in `macos`, 31 nell'app), clippy senza segnalazioni. Su Windows passano quelli di `core` e `web`.
 - **Prove in una Sail di prova** con `SAIL_DATA_DIR`, i comandi di `debug-commands` e le foto della sola finestra. Le pagine non si possono disegnare fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **L'ultima parola sull'aspetto è dell'autore.** Prova la build installata e manda foto di quello che non va.
 
@@ -1327,10 +1356,10 @@ Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza 
 
 Nessuno parte senza il suo via.
 - **L'assistente IA**, l'ultima cosa che manca rispetto a Zephium: «chiedi alla pagina» (riassunti, domande sulla pagina in vista) e «Work» (agenti su una tela). L'autore ha detto più volte che **per ora non va messa**: ripartire solo quando lo chiede lui.
-- **Windows: scelto il 28 novembre notte, il piano è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md).** L'autore ha un PC con Windows e farà lui le prove, alla fine, installando con un solo comando di PowerShell. Il codice va diviso bene: un crate per il Mac, uno per Windows, uno comune, e l'app senza `#[cfg(target_os)]`. La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
+- **Windows: scelto il 28 novembre notte, il piano è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md). La fase 1 è fatta; la prossima è la 2, il crate `windows`.** L'autore ha un PC con Windows e farà lui le prove, alla fine, installando con un solo comando di PowerShell. Il codice va diviso bene: un crate per il Mac, uno per Windows, uno comune, e l'app senza `#[cfg(target_os)]`. La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
   - `core` (4.000 righe) va bene così com'è;
   - l'interfaccia (30.500 righe) è GPUI, che gira anche su Windows, e si riusa quasi tutta, salvo vetro, menu nativi, fogli e portachiavi;
-  - **il motore delle pagine (7.500 righe di `webkit`) va riscritto** con WebView2, il motore di Edge, con la stessa interfaccia verso l'app;
+  - **il motore delle pagine (7.500 righe di `webkit`, oggi `macos`) va riscritto** con WebView2, il motore di Edge, con la stessa interfaccia verso l'app;
   - estensioni (WebView2 le supporta solo in parte), adblock (niente content blocker: si filtrano le richieste) e PiP vanno rifatti a modo loro.
 
   La stima data all'autore: circa una settimana per una prima versione usabile, un'altra per adblock, PiP, password ed effetti, una o due per estensioni, strumenti e rifiniture. In tutto 3–5 settimane. Le prove le fa l'autore sul suo PC. Il rischio più grosso è l'accesso con Google: Microsoft scrive che Google lo blocca nelle webview incorporate (punto 4 del piano).
