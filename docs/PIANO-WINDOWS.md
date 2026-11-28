@@ -1,0 +1,189 @@
+# Sail per Windows — il piano
+
+*Scritto il 28 novembre 2026 notte, su richiesta dell'autore. Si aggiorna a ogni fase fatta.*
+
+L'autore vuole Sail anche sul suo PC con Windows, con le stesse funzioni e lo stesso aspetto della versione per il Mac. Le regole restano quelle di sempre:
+- **mai un fork di Chromium**: WebView2 è Chromium, ma è un pezzo di Windows, già installato e aggiornato dal sistema, come WebKit sul Mac. Sail non lo compila;
+- poca RAM, interfaccia essenziale, un commit per ogni cosa (`HANDOFF.md`, punto 7).
+
+**Come si prova.** Le prove le fa l'autore, alla fine, sul suo PC. Prima si finisce tutto il piano. Durante il lavoro si verifica quello che si può senza Windows (test di `core`, la versione per il Mac che deve restare identica) e che la versione per Windows compili (sotto, «Compilare per Windows»).
+
+**Il comando.** Alla fine basta un comando in PowerShell per scaricare l'ultima versione di Sail, installarla e avviarla (fase 8).
+
+---
+
+## 1. Cosa c'è oggi e cosa cambia
+
+| Parte | Righe | Su Windows |
+|---|---|---|
+| `crates/core` | 4.000 | resta così, salvo i percorsi del Mac (cartella dei dati, native messaging, importazione) |
+| `crates/webkit` | 7.500 | **si riscrive** con WebView2, in un crate gemello |
+| `crates/sail` | 30.500 | resta quasi tutto: GPUI gira su Windows. Cambiano le scorciatoie (⌘ → Ctrl), la barra in alto (i pulsanti di Windows a destra al posto dei pallini), i menu e le poche chiamate al Mac che oggi stanno qui |
+
+Le chiamate al Mac che oggi stanno fuori da `crates/webkit`, e che vanno spostate:
+- `passwords.rs`: il portachiavi (`security-framework`);
+- i programmi del Mac lanciati come processi: `sips` (immagini e icone), `open`, `curl`, `ditto`, `xattr`, `footprint`, `PlistBuddy`, `chmod` (in `downloads.rs`, `backdrop.rs`, `adblock.rs`, `services.rs`, `settings_window.rs`, `memory_log.rs`, `extensions.rs`, `browser/interface.rs`, `browser/add_site.rs`);
+- i percorsi `~/Library/…` (`paths.rs`, `import.rs`, `core/src/native_messaging.rs`);
+- `overlay.rs` e `browser/mod.rs`, che prendono la vista nativa della finestra.
+
+L'app usa il motore in 23 file, con circa 60 funzioni e i tipi `WebView`, `WebEvent`, `Download`, `RuleList`, `Security`, `TabInfo`…
+
+## 2. Come si divide il codice
+
+La richiesta dell'autore: la parte del Mac e quella di Windows **ben divise**, senza mescolarsi. La regola: **l'app non sa su quale sistema gira.** Tutto quello che tocca il sistema sta in un crate per sistema, e i due crate hanno la stessa interfaccia.
+
+```
+crates/
+  core/      sail-core     le regole, con i test (nessun sistema)
+  web/       sail-web      ciò che è uguale sui due sistemi: WebEvent e gli altri tipi,
+                           il JavaScript di Sail (scripts, devtools.js, third_party/)
+  macos/     sail-macos    il Mac: WKWebView, AppKit, portachiavi, sips…   (oggi crates/webkit)
+  windows/   sail-windows  Windows: WebView2, Win32, Gestione credenziali…
+  sail/      sail          l'app GPUI: nessun #[cfg(target_os)], nessuna chiamata al sistema
+```
+
+- **L'app sceglie il crate** nel suo `Cargo.toml`, con lo stesso nome per tutti e due:
+  ```toml
+  [target.'cfg(target_os = "macos")'.dependencies]
+  platform = { package = "sail-macos", path = "../macos" }
+  [target.'cfg(windows)'.dependencies]
+  platform = { package = "sail-windows", path = "../windows" }
+  ```
+  Nel codice dell'app si scrive sempre `platform::…`. Oggi è `sail_webkit::…`.
+- **I due crate espongono gli stessi nomi** (`platform::WebView`, `platform::system`, `platform::dialogs`, `platform::passwords`, `platform::images`…) e ripassano i tipi comuni di `sail-web` (`pub use sail_web::*`). Se uno dei due resta indietro, l'app non compila su quel sistema: è il controllo.
+- **Il JavaScript è uno solo.** Gli script di Sail mandano i messaggi con una funzione (`__sailPost`) che ogni crate definisce a modo suo: `window.webkit.messageHandlers.sail.postMessage` sul Mac, il canale di WebView2 su Windows. Oggi le chiamate dirette sono cinque. Dove WebKit e Chromium differiscono (il PiP: `webkitSetPresentationMode` contro `requestPictureInPicture`) lo script prova l'uno e poi l'altro.
+- **`crates/webkit` diventa `crates/macos`** con `git mv`, così la storia dei file resta. Quello che oggi è comune (gli eventi in `lib.rs`, `scripts.rs`, `devtools.js`, `third_party/`) passa in `crates/web`.
+- **Dentro `crates/windows`** i file ricalcano quelli del Mac, con lo stesso nome dove fanno la stessa cosa: `page.rs` (la WebView2 di ogni scheda, il gemello di `mac.rs`), `downloads.rs`, `dialogs.rs`, `overlays.rs`, `system.rs`, `processes.rs`, `hotkey.rs`, `rules.rs`, `extensions/`, `passwords.rs`, `images.rs`.
+
+## 3. Le tecnologie per Windows
+
+- **GPUI su Windows** (`gpui-pre-windows` 0.3.12, già nelle dipendenze di `gpui-pre-platform`):
+  - disegna con DirectX 11 e DirectComposition. La composizione non sta sopra le finestre figlie (`CreateTargetForHwnd(hwnd, false)`), quindi **la pagina, una finestra figlia, sta sopra quello che disegna GPUI**, come la `WKWebView` sul Mac. Il modello di Sail non cambia: quello che deve stare sopra la pagina è una finestra a parte;
+  - il vetro c'è: `WindowBackgroundAppearance::Blurred` è l'Acrylic di Windows, e ci sono anche `MicaBackdrop` e `MicaAltBackdrop`;
+  - i menu nativi di gpui-component fuori dal Mac sono disegnati dentro la finestra (`native_menu/fallback.rs`), quindi finirebbero sotto la pagina: Sail usa i menu di Win32 (`TrackPopupMenu`).
+- **WebView2** con il crate **`webview2-com`** 0.39 (licenza MIT), che usa `windows` 0.62 come GPUI: una sola versione delle API di Windows. Ogni scheda ha il suo `ICoreWebView2Controller`, in una finestra figlia della finestra di GPUI (l'`HWND` viene da `raw-window-handle`, `RawWindowHandle::Win32`).
+- **Il motore di Brave** (`adblock`, già in `core`), per l'adblock (fase 4).
+- **Nessun Swift, nessun C#**: tutto in Rust, come sul Mac.
+
+## 4. WebView2 rispetto a WebKit
+
+Fonti: la pagina di Microsoft «Differences between Microsoft Edge and WebView2», aggiornata a ottobre 2026; le discussioni di WebView2Feedback; la specifica delle estensioni.
+
+**Meglio:**
+- **Il protocollo di DevTools** (`CallDevToolsProtocolMethod`, `GetDevToolsProtocolEventReceiver`): rete, console e DOM veri per gli strumenti di Sail, senza avvolgere `fetch` nella pagina. Permette anche di far valere uno script come gesto dell'utente (`Runtime.evaluate` con `userGesture`), che serve al PiP automatico.
+- **La sospensione delle schede ferme** (`TrySuspend`) e la memoria che si chiede più bassa (`MemoryUsageTargetLevel`).
+- **Profili e finestre private** già pronti (`ProfileName`, `IsInPrivateModeEnabled`).
+- **Le API** per download (con pausa e ripresa), permessi, password HTTP, nuove finestre con `window.opener` (`NewWindowRequested` con la vista già pronta), menu del clic destro, testo della barra di stato, icona del sito, audio e silenzio, stampa in PDF, processi della pagina.
+- **Widevine** è di serie.
+
+**Peggio, e cosa fa Sail:**
+- **L'accesso con Google.** Microsoft scrive che non funziona: Google blocca le webview incorporate. Nelle discussioni c'è chi entra con lo user agent di Chrome, con un'uscita ogni tanto. Sail si presenterà come Chrome su `accounts.google.com`, come già fa sul Chrome Web Store. La prova dell'autore dirà se basta.
+- **L'adblock.** Non ci sono i content blocker di WebKit (fase 4).
+- **Le estensioni.**
+  - Si accendono solo all'avvio (`AreBrowserExtensionsEnabled`) e si installano solo da una cartella (`AddBrowserExtension`). Sail scarica e scompatta già da sé i pacchetti del Chrome Web Store.
+  - WebView2 non ha pulsanti né finestrelle delle estensioni: li fa Sail, aprendo `chrome-extension://<id>/popup.html` in una sua WebView2.
+  - `chrome.tabs` vede le WebView2 e non le schede di Sail. `tabs.create` di un'estensione non passa da `NewWindowRequested`.
+  - Il native messaging è da provare.
+- **Il PiP.** Non c'è un'API per l'app: tutto passa dagli script nella pagina, con l'evento `enterpictureinpicture` per sapere dov'è il video.
+- **Lo stato delle schede.** Non c'è l'equivalente di `interactionState` (la cronologia avanti e indietro, salvata in `session.json`). Sail salva indirizzo e scorrimento; una scheda riaperta dopo il riavvio riparte senza la sua cronologia. Durante l'uso le schede che dormono si sospendono e la tengono.
+- **Gli angoli arrotondati della pagina.** Una finestra figlia è rettangolare. Per gli angoli morbidi serve l'ospitata «visual» (`ICoreWebView2CompositionController`, dentro DirectComposition), che passa a Sail anche mouse e tastiera: si fa dopo il resto (fase 7). Prima ci sono gli angoli dritti.
+- **Le notifiche dei siti** non ci sono, come sul Mac.
+
+## 5. Compilare per Windows
+
+Sul Mac non si può compilare la versione per Windows senza scaricare gli strumenti di Microsoft (il CRT di MSVC e il Windows SDK, con la loro licenza). Le strade sono due:
+- **GitHub Actions** (consigliata): a ogni push di `develop`, un computer Windows di GitHub compila Sail, fa girare i test e clippy, e mette il programma pronto fra le release. È anche la prova che il codice per Windows compila. Con la repo privata il piano gratuito dà circa 1.000 minuti di Windows al mese, cioè decine di compilazioni.
+- **`cargo xwin` sul Mac**: scarica gli strumenti di Microsoft, circa 1–2 GB, e compila qui. Va accettata la licenza di Microsoft, e la decide l'autore.
+
+## 6. Le fasi
+
+Ogni fase finisce con i test, clippy, la versione per il Mac provata in una Sail di prova (deve restare identica), la compilazione per Windows, i commit e l'aggiornamento di questo documento e dell'handoff.
+
+### Fase 1 — Dividere il codice (solo Mac, nessuna funzione nuova)
+1. `crates/webkit` → `crates/macos` (`sail-macos`), con `git mv`.
+2. Nuovo `crates/web` (`sail-web`): `WebEvent` e gli altri tipi comuni, gli script, `devtools.js`, `third_party/`. I cinque `messageHandlers` diventano `__sailPost`.
+3. L'app usa `platform::…` al posto di `sail_webkit::…`.
+4. Le chiamate al Mac rimaste nell'app passano nel crate del Mac: portachiavi, immagini (`sips`), aprire file e indirizzi, `footprint`, `PlistBuddy`, `xattr`, le icone delle app, i percorsi.
+5. Le scorciatoie `cmd-…` diventano `secondary-…` (⌘ sul Mac, Ctrl su Windows); le etichette dei tasti nei suggerimenti vengono da una funzione.
+6. La barra in alto chiede al sistema dove stanno i pulsanti della finestra (a sinistra sul Mac, a destra su Windows).
+
+### Fase 2 — Sail si apre su Windows
+1. `crates/windows` con un motore che compila e apre la finestra di GPUI.
+2. La WebView2 di ogni scheda in una finestra figlia: caricare, posizione, mostrare e nascondere, titolo, indirizzo, caricamento, indietro e avanti, ricarica e ferma.
+3. Lo script di Sail in ogni documento e i messaggi verso Sail (`WebMessageReceived`), con la stessa forma di `WebEvent`.
+4. La compilazione su GitHub Actions (o `cargo xwin`) e i percorsi di Windows: dati in `%APPDATA%\Sail`, download in `Download`.
+
+### Fase 3 — Le basi di un browser
+Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑clic; avvisi, conferme e richieste; file da caricare; password HTTP; permessi di fotocamera, microfono e posizione con `sites.json`; zoom per sito; stampa e PDF; ricerca nella pagina; la bolla del link; icone dei siti; audio e silenzio; la pagina d'errore di Sail; profili degli spazi e finestra privata; user agent; sessione e schede che dormono (`TrySuspend`, poi chiusura); i link `mailto:` e simili.
+
+### Fase 4 — Adblock e privacy
+- **Il blocco delle richieste:** il motore di Brave guarda le richieste che WebView2 annuncia (`WebResourceRequested`) e risponde «bloccata». Il costo va misurato.
+- **Se costa troppo,** uBlock Origin Lite come estensione di serie, che blocca dentro il motore (`declarativeNetRequest`).
+- **Gli elementi nascosti:** un foglio di stile per sito, dalle regole `css-display-none`.
+- **Il resto:** gli script di YouTube e Twitch (gli stessi del Mac), i parametri di tracciamento, https, il conteggio dei blocchi per la nuova scheda e il pannello dell'adblock.
+
+### Fase 5 — Video, download, finestre sopra la pagina
+- **Il PiP automatico** con le regole di `core::pip` e il video agganciato nella barra laterale: la WebView2 spostata in basso a sinistra, con lo zoom.
+- **I download** con il pannello di Sail: nome libero, pausa e ripresa, cartella scelta, «Chiedi dove salvare», Mark of the Web.
+- **Le finestre sopra la pagina:** barra dei comandi, Peek, sezioni, pannello dell'adblock, tavolozza, Estensioni e Password, anteprime delle schede, aggiungi un preferito. Sono finestre GPUI di proprietà della finestra di Sail, con Acrylic.
+- **I menu del clic destro** di Win32; **il lanciatore** da Ctrl+Maiusc+Spazio (`RegisterHotKey`).
+
+### Fase 6 — Estensioni e strumenti per sviluppatori
+- **Le estensioni:** caricate da `extensions/`; installate dal pulsante del Chrome Web Store come sul Mac; pulsanti e finestrelle fatti da Sail; accendere, spegnere e togliere; aggiornamento quotidiano; le opzioni in una finestrella; native messaging, se WebView2 lo permette, con le chiavi di registro di Chrome (`HKCU\Software\Google\Chrome\NativeMessagingHosts`). Quello che WebView2 non dà, va scritto qui e nelle impostazioni.
+- **Gli strumenti per sviluppatori di Sail:** le stesse otto schede, con i dati dal protocollo di DevTools dove servono. La vista dispositivo e la resa della pagina con l'emulazione di DevTools. L'ispettore di Edge (`OpenDevToolsWindow`) resta nel menu, come l'ispettore di WebKit sul Mac.
+
+### Fase 7 — Aspetto, sistema, rifiniture
+- **L'aspetto:** il vetro (Acrylic o Mica, con l'impostazione «Vetro»); gli angoli della pagina con l'ospitata «visual», se regge; il tema chiaro e scuro che segue Windows.
+- **Il sistema:**
+  - Sail fra i browser di Windows (registro: `RegisteredApplications`, `Capabilities`, `http`, `https`, `.html`), e «Rendi predefinito» che apre Impostazioni → App predefinite;
+  - i link `sail://`;
+  - gli indirizzi aperti da altre app;
+  - la Jump List al posto del menu del Dock;
+  - la condivisione di Windows, se serve;
+  - il Cestino;
+  - la pressione sulla memoria;
+  - il registro della memoria con la memoria dei processi di WebView2.
+- **Le password:** nella Gestione credenziali di Windows, con lo stesso nome «Sail: <sito>».
+- **L'importazione** da Chrome ed Edge, con i loro percorsi su Windows.
+- **Il resto:** «Aggiungi alla barra delle applicazioni come app» al posto di «Aggiungi al Dock»; le cose che non hanno senso su Windows (Handoff, Liquid Glass) spariscono dal menu.
+
+### Fase 8 — Il comando per installare e aggiornare
+- **`scripts/windows/install.ps1`:**
+  - scarica l'ultima versione;
+  - chiude Sail se è aperta, solo il suo processo;
+  - la mette in `%LOCALAPPDATA%\Programs\Sail`, senza toccare i dati in `%APPDATA%\Sail`;
+  - crea il collegamento nel menu Start;
+  - registra Sail fra i browser e i link `sail://`;
+  - la avvia.
+- **Rilanciare lo stesso comando aggiorna** all'ultima versione.
+- **Da dove scarica:** con la repo pubblica basta `irm <indirizzo dello script> | iex`. Con la repo privata servono `gh` di GitHub sul PC, con l'accesso fatto una volta dall'autore, o un posto pubblico solo per il programma: la scelta è dell'autore.
+- **La firma:** il programma non è firmato, come sul Mac. Un file scaricato da PowerShell non ha il «Mark of the Web», quindi SmartScreen non dovrebbe fermarlo; lo dirà la prova.
+
+## 7. Cosa non ci sarà, o sarà diverso
+
+- Le passkey: da provare. Chromium su Windows usa Windows Hello, ma nelle webview potrebbe non esserci.
+- Password di iCloud: c'è l'estensione per Windows di Apple, da provare con il native messaging.
+- Il riassunto con Apple Intelligence e Handoff: solo Mac.
+- La cronologia avanti e indietro delle schede dopo un riavvio (punto 4).
+- VoiceOver o l'Assistente vocale sui controlli di GPUI: GPUI non ha ancora l'accessibilità, come sul Mac.
+
+## 8. Le prove dell'autore, alla fine
+
+Sul PC, dopo il comando della fase 8:
+- **l'accesso con Google** su `accounts.google.com` e «Accedi con Google» su un sito terzo;
+- Netflix e YouTube con l'audio;
+- PiP automatico e video agganciato;
+- un'estensione vera dal Chrome Web Store (uBlock Origin Lite, Bitwarden, Dark Reader);
+- la memoria in Gestione attività;
+- il vetro e l'aspetto, con le foto di quello che non va.
+
+Tutto quello che non si è potuto provare durante il lavoro va nella lista delle prove a mano dell'handoff.
+
+## 9. Tempi
+
+Circa **3–5 settimane** di lavoro, come stimato il 28 novembre:
+- fasi 1–3: una prima versione usabile;
+- fasi 4–5: adblock, video, finestre;
+- fasi 6–8: estensioni, strumenti, rifiniture e il comando.
+
+La parte lunga è il motore. L'interfaccia c'è già.

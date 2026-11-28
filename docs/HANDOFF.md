@@ -14,6 +14,7 @@ Questo documento serve a chi prende in mano Sail senza averne seguito la storia:
 Altri documenti:
 - [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md): le quattro fasi dell'aspetto sul modello di Zephium;
 - [`PIANO-STRUMENTI.md`](PIANO-STRUMENTI.md): gli strumenti per sviluppatori confrontati voce per voce con quelli di Chrome e di Safari;
+- [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md): la versione per Windows su WebView2, con la divisione del codice fra Mac e Windows, le otto fasi e il comando di PowerShell per installarla (dal 28 novembre notte, il lavoro in corso);
 - [`README.md`](../README.md): la presentazione breve, in italiano.
 
 ### Le dieci cose da sapere prima di toccare qualcosa
@@ -80,7 +81,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 86 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (gli ultimi due commit sono solo documenti) |
+| Commit | 87 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 84 (gli ultimi tre commit sono solo documenti) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
@@ -401,7 +402,7 @@ In tutto circa 42.000 righe: 4.000 in `core`, 7.500 in `webkit`, 30.500 in `sail
 | `scripts/render-icon.swift` | Ridisegna l'icona dall'SVG |
 | `scripts/weave-sky.swift` | Tesse i cieli in ASCII dai dipinti |
 | `scripts/update-twitch.sh` | Prende l'ultima versione dello script per le pubblicità di Twitch |
-| `docs/` | Questo documento e i due piani |
+| `docs/` | Questo documento e i tre piani (aspetto, strumenti, Windows) |
 
 ### 3.5 Dove tiene i dati
 
@@ -1178,7 +1179,7 @@ Primo push su richiesta: `develop` e `main` su GitHub.
   - `e3e8317` estensioni incompatibili.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
 - **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice.
-- **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie).
+- **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
 ### Come è stato verificato
 
@@ -1326,13 +1327,13 @@ Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza 
 
 Nessuno parte senza il suo via.
 - **L'assistente IA**, l'ultima cosa che manca rispetto a Zephium: «chiedi alla pagina» (riassunti, domande sulla pagina in vista) e «Work» (agenti su una tela). L'autore ha detto più volte che **per ora non va messa**: ripartire solo quando lo chiede lui.
-- **Windows.** La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
+- **Windows: scelto il 28 novembre notte, il piano è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md).** L'autore ha un PC con Windows e farà lui le prove, alla fine, installando con un solo comando di PowerShell. Il codice va diviso bene: un crate per il Mac, uno per Windows, uno comune, e l'app senza `#[cfg(target_os)]`. La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
   - `core` (4.000 righe) va bene così com'è;
   - l'interfaccia (30.500 righe) è GPUI, che gira anche su Windows, e si riusa quasi tutta, salvo vetro, menu nativi, fogli e portachiavi;
   - **il motore delle pagine (7.500 righe di `webkit`) va riscritto** con WebView2, il motore di Edge, con la stessa interfaccia verso l'app;
   - estensioni (WebView2 le supporta solo in parte), adblock (niente content blocker: si filtrano le richieste) e PiP vanno rifatti a modo loro.
 
-  La stima data all'autore: circa una settimana per una prima versione usabile, un'altra per adblock, PiP, password ed effetti, una o due per estensioni, strumenti e rifiniture. In tutto 3–5 settimane. **La condizione:** serve un PC con Windows o una macchina virtuale (per esempio Parallels con Windows 11 ARM), perché da questo Mac si può compilare ma non provare.
+  La stima data all'autore: circa una settimana per una prima versione usabile, un'altra per adblock, PiP, password ed effetti, una o due per estensioni, strumenti e rifiniture. In tutto 3–5 settimane. Le prove le fa l'autore sul suo PC. Il rischio più grosso è l'accesso con Google: Microsoft scrive che Google lo blocca nelle webview incorporate (punto 4 del piano).
 - **Gli strumenti per sviluppatori:** le voci ⏳ di [`PIANO-STRUMENTI.md`](PIANO-STRUMENTI.md):
   - espressioni dal vivo e completamento nella console;
   - source map e snippet;

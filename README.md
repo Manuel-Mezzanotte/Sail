@@ -7,6 +7,8 @@ Browser personale e leggero per macOS, scritto in Rust.
 
 Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, scelte, com'è fatto, cosa è stato fatto e cosa resta.
 
+**Windows** è in arrivo, con WebView2 (il motore di Edge) al posto di WebKit: il piano è in [`docs/PIANO-WINDOWS.md`](docs/PIANO-WINDOWS.md).
+
 ## Cosa fa
 
 - **Barra laterale:** in alto i **preferiti** (riquadri con l’icona del sito, uguali in tutti gli spazi), poi lo **spazio** corrente con le sue schede. Il nome dello spazio è un menu (gli altri spazi, nuovo spazio, nome, colore, icona, cookie separati, elimina); accanto i pallini degli altri spazi e il `+` per una nuova scheda. In basso le sezioni, Attività, Note, Tempo, Segnalibri e Download.
