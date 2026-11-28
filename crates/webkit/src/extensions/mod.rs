@@ -281,7 +281,7 @@ pub fn load(dir: &Path, id: &str, done: impl FnOnce(Result<Extension, String>) +
         // SAFETY: WebKit passes the extension, or an error, alive.
         let Some(extension) = (unsafe { extension.as_ref() }) else {
             let reason = unsafe { error.as_ref() }
-                .map(|error| error_text(error))
+                .map(error_text)
                 .unwrap_or_else(|| "Estensione non valida.".into());
             return done(Err(reason));
         };
