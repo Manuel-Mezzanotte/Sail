@@ -30,7 +30,7 @@ use webview2_com::{
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     PrintToPdfCompletedHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
-    WindowCloseRequestedEventHandler, take_pwstr,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -269,6 +269,17 @@ struct Inner {
     opener: RefCell<Option<NewPageRequest>>,
     /// WebView2's own user agent, to go back to.
     default_agent: RefCell<Option<String>>,
+    /// The adblock's engines for this page's site (none: the adblock is
+    /// off there).
+    rules: RefCell<Vec<crate::RuleList>>,
+    /// WebView2 already hands this page's requests to Sail.
+    filtering: Cell<bool>,
+    /// The page's own address, for the requests it makes.
+    page_url: RefCell<String>,
+    /// YouTube's and Twitch's scripts are wanted (the adblock is on for the
+    /// site), and the ids WebView2 gave them.
+    scriptlets: Cell<bool>,
+    scriptlet_ids: RefCell<Vec<String>>,
 }
 
 impl Drop for Inner {
@@ -341,6 +352,11 @@ impl WebView {
             own_page: Cell::new(false),
             opener: RefCell::new(opener),
             default_agent: RefCell::new(None),
+            rules: RefCell::new(Vec::new()),
+            filtering: Cell::new(false),
+            page_url: RefCell::new(String::new()),
+            scriptlets: Cell::new(true),
+            scriptlet_ids: RefCell::new(Vec::new()),
         });
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
@@ -689,10 +705,21 @@ impl WebView {
 
     pub fn restore_interaction_state(&self, _bytes: &[u8]) {}
 
-    /// The adblock's rules (phase 4).
-    pub fn set_rule_lists(&self, _lists: &[crate::RuleList]) {}
+    /// The adblock's engines for the page.
+    pub fn set_rule_lists(&self, lists: &[crate::RuleList]) {
+        *self.inner.rules.borrow_mut() = lists.to_vec();
+        start_filtering(&self.inner);
+    }
 
-    pub fn set_blocking(&self, _lists: &[crate::RuleList], _scriptlets: bool) {}
+    /// The adblock for the page's site: its engines (none when it is off
+    /// there) and whether YouTube's and Twitch's scripts run, from the next
+    /// document.
+    pub fn set_blocking(&self, lists: &[crate::RuleList], scriptlets: bool) {
+        self.set_rule_lists(lists);
+        if self.inner.scriptlets.replace(scriptlets) != scriptlets {
+            set_scriptlets(&self.inner);
+        }
+    }
 
     /// Gives the page the keyboard.
     pub fn focus(&self) {
@@ -750,6 +777,95 @@ impl WebView {
             Ok(())
         }));
         // SAFETY: a live view, and the script lives through the call.
+        let _ = unsafe { view.ExecuteScript(&HSTRING::from(script), &handler) };
+    }
+}
+
+/// Asks WebView2 for every request the page makes, once the page has the
+/// adblock's engines: the requests of its frames and workers too where
+/// WebView2 can tell them.
+fn start_filtering(inner: &Inner) {
+    if inner.filtering.get() || inner.rules.borrow().is_empty() {
+        return;
+    }
+    let Some(view) = inner.view.borrow().clone() else { return };
+    // SAFETY: a live view.
+    let added = unsafe {
+        match view.cast::<ICoreWebView2_22>() {
+            Ok(view) => view.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                windows::core::w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            ),
+            Err(_) => view.AddWebResourceRequestedFilter(windows::core::w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
+        }
+    };
+    inner.filtering.set(added.is_ok());
+}
+
+/// YouTube's and Twitch's scripts in the page's documents, or not, as the
+/// adblock for the site says.
+fn set_scriptlets(inner: &Rc<Inner>) {
+    let Some(view) = inner.view.borrow().clone() else { return };
+    if inner.scriptlets.get() {
+        if !inner.scriptlet_ids.borrow().is_empty() {
+            return;
+        }
+        for script in [scripts::YOUTUBE_ADS, scripts::TWITCH_ADS] {
+            let tab = Rc::downgrade(inner);
+            let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, id| {
+                if let (Ok(()), Some(inner)) = (result, tab.upgrade()) {
+                    inner.scriptlet_ids.borrow_mut().push(id);
+                }
+                Ok(())
+            }));
+            // SAFETY: a live view; the script lives through the call.
+            let _ = unsafe { view.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &added) };
+        }
+    } else {
+        for id in inner.scriptlet_ids.borrow_mut().drain(..) {
+            // SAFETY: a live view, and an id WebView2 gave.
+            let _ = unsafe { view.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id)) };
+        }
+    }
+}
+
+/// The kind of a request, as Brave's engine names it.
+fn request_kind(context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+    match context {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "sub_frame",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xhr",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT => "csp_report",
+        _ => "other",
+    }
+}
+
+/// Hides the elements the adblock's rules name for the page's site, with a
+/// style sheet: one rule per selector, so a selector WebView2 does not
+/// know leaves the others alone.
+fn hide_elements(inner: &Inner) {
+    let page = inner.page_url.borrow().clone();
+    let mut selectors: Vec<String> = inner.rules.borrow().iter().flat_map(|list| list.0.hidden(&page)).collect();
+    selectors.sort();
+    selectors.dedup();
+    if selectors.is_empty() {
+        return;
+    }
+    let css: String = selectors.iter().map(|selector| format!("{selector}{{display:none!important}}\n")).collect();
+    let script = format!(
+        "(() => {{ if (document.getElementById('sail-hide')) return; const style = document.createElement('style');          style.id = 'sail-hide'; style.textContent = {}; (document.head || document.documentElement).appendChild(style); }})();",
+        serde_json::to_string(&css).unwrap_or_default()
+    );
+    if let Some(view) = inner.view.borrow().clone() {
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+        // SAFETY: a live view; the script lives through the call.
         let _ = unsafe { view.ExecuteScript(&HSTRING::from(script), &handler) };
     }
 }
@@ -851,8 +967,6 @@ fn attach(inner: &Rc<Inner>, controller: ICoreWebView2Controller) -> windows::co
             scripts::bind(scripts::PAGE, POST),
             at_document_end(&scripts::bind(&scripts::store_button(), POST)),
             at_document_end(&scripts::bind(scripts::LOGINS, POST)),
-            scripts::YOUTUBE_ADS.to_string(),
-            scripts::TWITCH_ADS.to_string(),
         ];
         for script in scripts {
             let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -869,6 +983,8 @@ fn attach(inner: &Rc<Inner>, controller: ICoreWebView2Controller) -> windows::co
         *inner.view.borrow_mut() = Some(view.clone());
         apply_zoom(inner);
         apply_muted(inner);
+        set_scriptlets(inner);
+        start_filtering(inner);
         VIEWS.with_borrow_mut(|views| {
             views.retain(|(_, view)| view.strong_count() > 0);
             views.push((inner.profile.0.clone(), Rc::downgrade(inner)));
@@ -1029,6 +1145,7 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                         return Ok(());
                     }
                     inner.standing_in.borrow_mut().take();
+                    *inner.page_url.borrow_mut() = address;
                 }
                 inner.loading.set(true);
                 inner.progress.set(0.1);
@@ -1056,6 +1173,7 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                 &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
                     if let Some(inner) = tab.upgrade() {
                         inner.progress.set(0.8);
+                        hide_elements(&inner);
                         inner.changed();
                     }
                     Ok(())
@@ -1104,9 +1222,53 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
         )?;
         let tab = weak.clone();
         view.add_SourceChanged(
-            &SourceChangedEventHandler::create(Box::new(move |_, _| {
+            &SourceChangedEventHandler::create(Box::new(move |view, _| {
                 if let Some(inner) = tab.upgrade() {
+                    if let Some(view) = view {
+                        let mut source = PWSTR::null();
+                        if view.Source(&mut source).is_ok() {
+                            *inner.page_url.borrow_mut() = take_pwstr(source);
+                        }
+                    }
                     inner.changed();
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // The adblock: each request the page makes, asked of the engines of
+        // its site; a blocked one gets an empty answer and is counted.
+        let tab = weak.clone();
+        view.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let (Some(inner), Some(args)) = (tab.upgrade(), args) else { return Ok(()) };
+                if inner.rules.borrow().is_empty() {
+                    return Ok(());
+                }
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                args.ResourceContext(&mut context)?;
+                let mut uri = PWSTR::null();
+                args.Request()?.Uri(&mut uri)?;
+                let url = take_pwstr(uri);
+                let page = inner.page_url.borrow().clone();
+                // The page itself is never blocked; a frame in it may be.
+                if url == page || !url.starts_with("http") {
+                    return Ok(());
+                }
+                let kind = request_kind(context);
+                let blocked = inner.rules.borrow().iter().any(|list| list.0.blocks(&url, &page, kind));
+                if !blocked {
+                    return Ok(());
+                }
+                let environment = ENVIRONMENT.with_borrow(|state| match state {
+                    Some(Environment::Ready(environment)) => Some(environment.clone()),
+                    _ => None,
+                });
+                if let Some(environment) = environment {
+                    let response = environment.CreateWebResourceResponse(None, 403, windows::core::w!("Blocked"), windows::core::w!(""))?;
+                    args.SetResponse(&response)?;
+                    let host = url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
+                    inner.send(WebEvent::Blocked { tab: inner.tab, host, url });
                 }
                 Ok(())
             })),
