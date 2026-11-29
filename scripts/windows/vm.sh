@@ -7,12 +7,29 @@
 #   scripts/windows/vm.sh cargo build -p sail  copy, then run the command in C:\src\Sail
 #   scripts/windows/vm.sh --no-sync <command>  run without copying
 #
+# A trial run on the virtual machine's desktop (SSH has no desktop of its
+# own, so scheduled tasks start what must show there; data in
+# C:\src\prova\dati, never the real ones):
+#
+#   scripts/windows/vm.sh try-setup            the tasks and the trial scripts, once
+#   scripts/windows/vm.sh try [address]        stop the trial Sail, start it again
+#   scripts/windows/vm.sh do <command>...      a debug command (debug-commands)
+#   scripts/windows/vm.sh input "click 900 600" "key ctrl+t" "type ciao" "wait 500"
+#   scripts/windows/vm.sh shot <file.png>      a picture of the desktop, to the Mac
+#   scripts/windows/vm.sh windows              Sail's windows, where they are
+#   scripts/windows/vm.sh log [lines]          the end of the trial's log
+#   scripts/windows/vm.sh stop                 stop the trial Sail
+#
 # The copy keeps each file's time, so cargo rebuilds only what changed, and
 # files gone from the Mac are taken away in the copy too (target stays).
+# The trial scripts never take the foreground (conhost --headless), which
+# would close Sail's overlays; the clicks run with high privileges, or
+# Windows drops them when an administrator's window is in front.
 set -euo pipefail
 
 HOST="${SAIL_VM:-sailvm}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+remote() { ssh -o BatchMode=yes "$HOST" "$@" | tr -d '\r'; }
 
 sync() {
     local archive
@@ -26,20 +43,74 @@ sync() {
     )
     scp -q -o BatchMode=yes "$archive" "$HOST:C:/src/sail-src.tgz"
     rm -f "$archive"
-    ssh -o BatchMode=yes "$HOST" \
-        'New-Item -ItemType Directory -Force -Path C:\src\Sail | Out-Null; tar -xzf C:\src\sail-src.tgz -C C:\src\Sail; if ($LASTEXITCODE -ne 0) { exit 1 }; powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\Sail\scripts\windows\vm-sync.ps1'
+    remote 'New-Item -ItemType Directory -Force -Path C:\src\Sail | Out-Null; tar -xzf C:\src\sail-src.tgz -C C:\src\Sail; if ($LASTEXITCODE -ne 0) { exit 1 }; powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\Sail\scripts\windows\vm-sync.ps1'
 }
 
-if [[ "${1:-}" == "sync" ]]; then
+# Stops only the trial's own Sail (the one built in C:\src\Sail).
+stop_trial='Get-Process sail -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "C:\src\Sail\target\debug\sail.exe" } | Stop-Process; Start-Sleep -Milliseconds 500'
+
+case "${1:-}" in
+sync)
     sync
     exit 0
-fi
-
-if [[ "${1:-}" == "--no-sync" ]]; then
-    shift
-else
+    ;;
+try-setup)
     sync
-fi
+    remote 'New-Item -ItemType Directory -Force C:\src\prova\dati | Out-Null
+Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Force
+$quiet = "conhost.exe --headless powershell -NoProfile -ExecutionPolicy Bypass"
+schtasks /Create /TN SailProva /TR "C:\src\prova\avvia.cmd" /SC ONCE /ST 23:59 /IT /F | Out-Null
+schtasks /Create /TN SailFoto /TR "$quiet -File C:\src\prova\foto.ps1" /SC ONCE /ST 23:59 /IT /F | Out-Null
+schtasks /Create /TN SailFinestre /TR "$quiet -Command & C:\src\prova\finestre.ps1 > C:\src\prova\finestre.txt" /SC ONCE /ST 23:59 /IT /F | Out-Null
+schtasks /Create /TN SailInput /TR "$quiet -File C:\src\prova\input.ps1" /SC ONCE /ST 23:59 /IT /RL HIGHEST /F | Out-Null
+"pronto"'
+    exit 0
+    ;;
+try)
+    address="${2:-https://example.com}"
+    remote "$stop_trial
+\$dll = Get-ChildItem C:\src\Sail\target\debug\build -Recurse -Filter WebView2Loader.dll | Where-Object { \$_.FullName -like '*\arm64\*' } | Select-Object -First 1
+if (\$dll) { Copy-Item \$dll.FullName C:\src\Sail\target\debug\ -Force }
+[IO.File]::WriteAllText('C:\src\prova\indirizzo.txt', '$address')
+schtasks /Run /TN SailProva | Out-Null; Start-Sleep 12; Get-Content C:\src\prova\sail.log -Tail 5"
+    exit 0
+    ;;
+do)
+    shift
+    remote "[IO.File]::WriteAllText('C:\src\prova\dati\debug-commands', '$*' + [char]10); Start-Sleep 3; Get-Content C:\src\prova\sail.log -Tail 6"
+    exit 0
+    ;;
+input)
+    shift
+    lines="$(printf '%s`n' "$@")"
+    remote "[IO.File]::WriteAllText('C:\src\prova\input.txt', \"$lines\"); schtasks /Run /TN SailInput | Out-Null; Start-Sleep 4"
+    exit 0
+    ;;
+shot)
+    out="${2:?file}"
+    remote 'Remove-Item C:\src\prova\schermo.png -ErrorAction SilentlyContinue; schtasks /Run /TN SailFoto | Out-Null; Start-Sleep 5'
+    scp -q -o BatchMode=yes "$HOST:C:/src/prova/schermo.png" "$out"
+    exit 0
+    ;;
+windows)
+    remote 'schtasks /Run /TN SailFinestre | Out-Null; Start-Sleep 4; Get-Content C:\src\prova\finestre.txt'
+    exit 0
+    ;;
+log)
+    remote "Get-Content C:\src\prova\sail.log -Tail ${2:-20}"
+    exit 0
+    ;;
+stop)
+    remote "$stop_trial; 'fermata'"
+    exit 0
+    ;;
+--no-sync)
+    shift
+    ;;
+*)
+    sync
+    ;;
+esac
 
-[[ $# -gt 0 ]] || { echo "usage: $0 sync | [--no-sync] <command>" >&2; exit 2; }
+[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | do | input | shot | windows | log | stop | [--no-sync] <command>" >&2; exit 2; }
 ssh -o BatchMode=yes "$HOST" "Set-Location C:\\src\\Sail; $*; exit \$LASTEXITCODE"
