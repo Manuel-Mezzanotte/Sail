@@ -11,6 +11,15 @@ pub const WINDOW_CONTROLS_ON_LEFT: bool = true;
 /// the sidebar have the clicks).
 pub const VIDEO_IN_SIDEBAR: bool = true;
 
+/// macOS keeps one Sail and tells it what other apps open (`on_open_urls`):
+/// nothing to hand over.
+pub fn hand_to_running(_key: &str, _arguments: &[String]) -> bool {
+    false
+}
+
+/// Nothing to hear on the Mac: macOS starts Sail once.
+pub fn hear_later_starts(_key: &str, _heard: impl Fn(Vec<String>) + 'static) {}
+
 /// The engine of the pages, as the interface names it.
 pub const ENGINE: &str = "WebKit";
 

@@ -112,6 +112,25 @@ pub fn open_session(addresses: Vec<String>, cx: &mut App) {
 /// Addresses macOS hands to a running Sail, such as a sign-in link another
 /// app opens: they become tabs of the window in front, which comes forward
 /// with the app. With no window open, a new one holds them.
+/// What a Sail started later asked for (Windows starts the program again
+/// for each): an entry of the taskbar's menu (`--dock-action <n>`), its
+/// addresses, or else a window, in front.
+pub fn open_started(arguments: Vec<String>, cx: &mut App) {
+    if let Some(index) = arguments.iter().position(|argument| argument == "--dock-action") {
+        if let Some(action) = arguments.get(index + 1).and_then(|action| action.parse::<usize>().ok()) {
+            cx.perform_dock_menu_action(action);
+        }
+        return;
+    }
+    let addresses: Vec<String> = arguments.into_iter().filter(|argument| !argument.starts_with('-')).collect();
+    if addresses.is_empty() {
+        open_new_window(cx);
+    } else {
+        open_addresses(addresses, cx);
+    }
+    cx.activate(true);
+}
+
 pub fn open_addresses(addresses: Vec<String>, cx: &mut App) {
     // Sail's own links ask for something else than a page.
     let (commands, addresses): (Vec<String>, Vec<String>) =

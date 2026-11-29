@@ -21,6 +21,7 @@ pub mod extensions;
 pub mod files;
 pub mod hotkey;
 pub mod images;
+mod instance;
 pub mod keys;
 mod later;
 pub mod overlays;

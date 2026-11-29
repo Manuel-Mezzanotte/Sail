@@ -14,6 +14,8 @@ pub const WINDOW_CONTROLS_ON_LEFT: bool = false;
 /// goes to Windows' own picture-in-picture window.
 pub const VIDEO_IN_SIDEBAR: bool = false;
 
+pub use crate::instance::{hand_to_running, hear_later_starts};
+
 /// The engine of the pages, as the interface names it.
 pub const ENGINE: &str = "WebView2";
 

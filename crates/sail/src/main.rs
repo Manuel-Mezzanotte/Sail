@@ -56,10 +56,14 @@ fn main() {
     // `sail example.com "una ricerca"` opens each in its own tab.
     // Arguments macOS may add when the Finder opens the app (`-psn_…`) are
     // not addresses.
-    let addresses: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|argument| !argument.starts_with('-'))
-        .collect();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let addresses: Vec<String> = arguments.iter().filter(|argument| !argument.starts_with('-')).cloned().collect();
+    // On Windows a Sail already open on the same data gets the arguments,
+    // and this one ends (macOS keeps one Sail by itself).
+    let instance = paths::data_dir().to_string_lossy().into_owned();
+    if platform::system::hand_to_running(&instance, &arguments) {
+        return;
+    }
     let app = gpui_platform::application()
         .with_assets(gpui_kit_assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed);
@@ -99,6 +103,17 @@ fn main() {
         cx.spawn(async move |cx| {
             while let Some(urls) = incoming_links.next().await {
                 cx.update(|cx| library::open_addresses(urls, cx));
+            }
+        })
+        .detach();
+        // The Sails started after this one on the same data (Windows).
+        let (starts, mut later_starts) = mpsc::unbounded::<Vec<String>>();
+        platform::system::hear_later_starts(&instance, move |arguments| {
+            let _ = starts.unbounded_send(arguments);
+        });
+        cx.spawn(async move |cx| {
+            while let Some(arguments) = later_starts.next().await {
+                cx.update(|cx| library::open_started(arguments, cx));
             }
         })
         .detach();
