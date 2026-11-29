@@ -14,7 +14,7 @@ public class SailInput {
 '@
 [SailInput]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
 $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; enter = 0x0D; esc = 0x1B; tab = 0x09; space = 0x20
-            pageup = 0x21; pagedown = 0x22; end = 0x23; home = 0x24; f5 = 0x74; f11 = 0x7A; f12 = 0x7B }
+            pageup = 0x21; pagedown = 0x22; end = 0x23; home = 0x24; f4 = 0x73; f5 = 0x74; f11 = 0x7A; f12 = 0x7B }
 foreach ($line in Get-Content C:\src\prova\input.txt) {
   $parts = $line.Trim() -split '\s+'
   switch ($parts[0]) {
