@@ -170,9 +170,17 @@ Verificato nella macchina virtuale: download da link `data:`, da `blob:` fatto a
 - **Una pagina nascosta mentre la si fotografa** può non rispondere mai: nascondere aspetta la fine della foto, al massimo 300 ms.
 - **Per le prove:** `SetCursorPos` sposta il puntatore senza contare come input, e Windows, quando compare una finestra, ricalcola cosa c'è sotto dall'ultimo input vero; nei `onclick` scritti nell'HTML `URL` è `document.URL` (serve `window.URL`); i video con `loop` non contano come guardati.
 
-### Fase 6 — Estensioni e strumenti per sviluppatori
-- **Le estensioni:** caricate da `extensions/`; installate dal pulsante del Chrome Web Store come sul Mac; pulsanti e finestrelle fatti da Sail; accendere, spegnere e togliere; aggiornamento quotidiano; le opzioni in una finestrella; native messaging, se WebView2 lo permette, con le chiavi di registro di Chrome (`HKCU\Software\Google\Chrome\NativeMessagingHosts`). Quello che WebView2 non dà, va scritto qui e nelle impostazioni.
-- **Gli strumenti per sviluppatori di Sail:** le stesse otto schede, con i dati dal protocollo di DevTools dove servono. La vista dispositivo e la resa della pagina con l'emulazione di DevTools. L'ispettore di Edge (`OpenDevToolsWindow`) resta nel menu, come l'ispettore di WebKit sul Mac.
+### Fase 6 — Estensioni e strumenti per sviluppatori — *fatta il 29 novembre*
+1. **Le estensioni** *(`25caed5`)*:
+   - WebView2 le esegue: ogni profilo con una pagina aperta riceve le cartelle di `extensions/` (`AddBrowserExtension`) e le tiene da un avvio all'altro, con i loro dati; quelle che un avvio prima ha lasciato e che Sail non ha più se ne vanno. La finestra privata non ne esegue, come Chrome. Lo script di compatibilità di WebKit non serve: WebView2 è Chromium.
+   - Quello che WebView2 non ha lo fa Sail dal manifest: i pulsanti con nome e icona (WebView2 non dice il numero sull'icona né l'icona cambiata dopo); la finestrella del pulsante, una piccola finestra con una WebView2 sulla pagina dell'estensione, grande quanto il contenuto, accanto al pulsante, che si chiude quando perde il primo piano o apre una pagina (la pagina va nella finestra di Sail); le opzioni in una finestra loro, o in una scheda se il manifest la chiede.
+   - Le pagine `chrome-extension:` sono di WebView2, non più passate a Windows come link di un'altra app.
+   - **Non ci sono:** il native messaging (WebView2 non lo apre alle app), il clic su un pulsante senza finestrella (WebView2 non permette di avvisare l'estensione: le impostazioni lo dicono), i permessi uno per uno (WebView2 dà quello che il manifest chiede).
+2. **Gli strumenti per sviluppatori di Sail** *(`4de35bc`)*: lo script condiviso nella pagina come sul Mac; il resto dal protocollo di DevTools: la console con `Runtime.evaluate` in `replMode` (con `await`), la rete con le intestazioni vere dagli eventi `Network`, la connessione e il certificato dagli eventi `Security`, la vista dispositivo e la resa con `Emulation`, i cookie dal gestore dei cookie di WebView2. «Ispeziona» nel menu della pagina apre gli strumenti di Sail sull'elemento cliccato.
+3. L'interfaccia nomina il motore del suo sistema (`system::ENGINE`, `system::ABOUT`). *(`1746293`)*
+4. Per le prove: un'estensione di prova (`scripts/windows/prova/estensione`) e `extension <id> options` fra i comandi di prova. *(`bffd706`)*
+
+Verificato nella macchina virtuale: l'estensione di prova carica, il suo script segna le pagine, la finestrella si apre della misura giusta e il suo link apre una scheda di Sail, le opzioni si aprono, spegnerla e riaccenderla funziona, e resta dopo un riavvio; negli strumenti gli elementi, la console (espressioni, istruzioni, `await`), la rete con le intestazioni, la sicurezza con il certificato di example.com, la vista dispositivo, «Ispeziona» sull'elemento giusto. Le estensioni vere dal Chrome Web Store le prova l'autore.
 
 ### Fase 7 — Aspetto, sistema, rifiniture
 - **L'aspetto:** il vetro (Acrylic o Mica, con l'impostazione «Vetro»); gli angoli della pagina con l'ospitata «visual», se regge; il tema chiaro e scuro che segue Windows.
