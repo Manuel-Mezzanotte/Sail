@@ -168,10 +168,44 @@ pub fn show_about_panel() {
     });
 }
 
-/// The small app that opens a site in Sail (phase 7: a shortcut on the
-/// Start menu).
-pub fn add_site_app(_name: &str, _site: &str, _url: &str, _icon: Option<&Path>) -> Option<PathBuf> {
-    None
+/// «Aggiungi al menu Start come app»: a shortcut named `name` in the Start
+/// menu's «Sail» folder, with the site's icon if there is one, that opens
+/// `url` in Sail (the Sail already open takes it). Gives the shortcut, for
+/// Esplora file to show it and the user to pin it to the taskbar.
+pub fn add_site_app(name: &str, site: &str, url: &str, icon: Option<&Path>) -> Option<PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+    let start = std::env::var_os("APPDATA").map(PathBuf::from)?.join("Microsoft\\Windows\\Start Menu\\Programs\\Sail");
+    std::fs::create_dir_all(&start).ok()?;
+    let file: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let shortcut = start.join(format!("{}.lnk", file.trim()));
+    // The site's icon as Windows wants it, beside Sail's data.
+    let icons = crate::files::data_home().join("Sail").join("site-apps");
+    let _ = std::fs::create_dir_all(&icons);
+    let site_file: String = site.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect();
+    let icon = icon.and_then(|png| {
+        let picture = image::open(png).ok()?;
+        let picture = if picture.width().max(picture.height()) > 256 { picture.resize(256, 256, image::imageops::FilterType::Lanczos3) } else { picture };
+        let out = icons.join(format!("{site_file}.ico"));
+        picture.save_with_format(&out, image::ImageFormat::Ico).ok()?;
+        Some(out)
+    });
+    let program = std::env::current_exe().ok()?;
+    // SAFETY: Windows' own shortcut object; the strings live through the
+    // calls; COM is up on GPUI's thread.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.SetPath(&HSTRING::from(program.as_os_str())).ok()?;
+        link.SetArguments(&HSTRING::from(url)).ok()?;
+        link.SetDescription(&HSTRING::from(format!("{name}, in Sail"))).ok()?;
+        match &icon {
+            Some(icon) => link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0).ok()?,
+            None => link.SetIconLocation(&HSTRING::from(program.as_os_str()), 0).ok()?,
+        }
+        link.cast::<IPersistFile>().ok()?.Save(&HSTRING::from(shortcut.as_os_str()), true).ok()?;
+    }
+    Some(shortcut)
 }
 
 /// A moment given in seconds since 1970, in Windows' time zone.
