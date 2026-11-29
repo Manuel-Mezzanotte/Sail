@@ -182,21 +182,26 @@ Verificato nella macchina virtuale: download da link `data:`, da `blob:` fatto a
 
 Verificato nella macchina virtuale: l'estensione di prova carica, il suo script segna le pagine, la finestrella si apre della misura giusta e il suo link apre una scheda di Sail, le opzioni si aprono, spegnerla e riaccenderla funziona, e resta dopo un riavvio; negli strumenti gli elementi, la console (espressioni, istruzioni, `await`), la rete con le intestazioni, la sicurezza con il certificato di example.com, la vista dispositivo, «Ispeziona» sull'elemento giusto. Le estensioni vere dal Chrome Web Store le prova l'autore.
 
-### Fase 7 — Aspetto, sistema, rifiniture
-- **L'aspetto:** il vetro (Acrylic o Mica, con l'impostazione «Vetro»); gli angoli della pagina con l'ospitata «visual», se regge; il tema chiaro e scuro che segue Windows.
-- **Il sistema:**
-  - Sail fra i browser di Windows (registro: `RegisteredApplications`, `Capabilities`, `http`, `https`, `.html`), e «Rendi predefinito» che apre Impostazioni → App predefinite;
-  - i link `sail://`;
-  - gli indirizzi aperti da altre app;
-  - la Jump List al posto del menu del Dock;
-  - la condivisione di Windows, se serve;
-  - il Cestino;
-  - la pressione sulla memoria;
-  - il registro della memoria con la memoria dei processi di WebView2.
-- **Le password:** nella Gestione credenziali di Windows, con lo stesso nome «Sail: <sito>».
-- **L'importazione** da Chrome ed Edge, con i loro percorsi su Windows.
-- **Le domande di Sail** con le sue parole sui pulsanti (`TaskDialogIndirect`, che vuole il manifesto dei Common Controls 6), al posto dei pulsanti Sì, No e Annulla di Windows.
-- **Il resto:** «Aggiungi alla barra delle applicazioni come app» al posto di «Aggiungi al Dock»; le cose che non hanno senso su Windows (Handoff, Liquid Glass) spariscono dal menu.
+### Fase 7 — Aspetto, sistema, rifiniture — *fatta il 29 novembre*
+1. **Una Sail per cartella di dati.** Windows avvia il programma di nuovo per ogni indirizzo aperto da un'altra app e per ogni voce del menu della barra delle applicazioni: la Sail appena avviata passa gli argomenti a quella già aperta (`WM_COPYDATA` a una finestra solo-messaggi col nome della cartella dei dati) e si chiude. La Jump List la fa GPUI dal menu del Dock («Nuova finestra», `--dock-action`). *(`6a1b82c`)*
+2. **`sail.exe` con l'icona e la versione** di Sail (`embed-resource`, già usato da GPUI): la barra delle applicazioni, Alt+Tab ed Esplora file mostrano la vela. Il manifest resta quello di GPUI (Common Controls 6, PerMonitorV2). *(`ee8b710`)*
+3. **Le password** nella Gestione credenziali di Windows, credenziali generiche «Sail: <sito> <nome>». *(`792ceac`)*
+4. **Le parole del sistema:** Esplora file, la Gestione credenziali, il menu Start al posto del Finder, del portachiavi e del Dock; «il sistema» e «questo computer» dove vale per entrambi. *(`31f47ad`)*
+5. **Le domande di Sail** nei task dialog di Windows, con le parole di Sail sui pulsanti e «Ricorda la scelta per questo sito». *(`d89f005`)*
+6. **Le finestre sopra la pagina** senza il bordo sottile e gli angoli arrotondati che Windows 11 aggiunge. *(`a3eb614`)*
+7. **L'importazione da Edge** accanto a Chrome e Arc, sui due sistemi; **il browser predefinito**: Sail lo sa leggendo la scelta per `https` (`SailHTML`), e «Rendi predefinito» apre le App predefinite sulla pagina di Sail. *(`cb3b355`)*
+8. **Un sito come app nel menu Start:** un collegamento nella cartella «Sail» con l'icona del sito, che apre il sito in Sail. *(`e38066e`)*
+9. **Il registro della memoria** con i processi di WebView2 (motore, pagine, grafica, servizi); ogni processo dice il suo tipo, sui due sistemi. *(`349101c`, `d289d40`)*
+10. **I tasti dei browser di Windows:** F5, Ctrl+F5, Alt con le frecce. *(`4406247`)*
+11. Per le prove: `vm.sh again` (un secondo avvio), una pagina di accesso, F4. *(`e708cc2`, `c4056d0`)*
+
+Verificato nella macchina virtuale: il secondo avvio passa l'indirizzo e si chiude, la voce della Jump List apre una finestra; l'icona nella barra; una password tenuta e poi elencata; la domanda con «Salva», «Non ora», «Mai per questo sito»; il collegamento nel menu Start; il registro con 189 MB, di cui 49 delle pagine e 38 della grafica.
+
+**Non fatto, e perché:**
+- **Il vetro sotto le schede delle finestre sopra la pagina.** Il vetro della finestra principale c'è (Acrylic, con «Vetro»). Per le finestre sopra la pagina servirebbe ritagliare la finestra sulle schede (`SetWindowRgn`) e darle Acrylic: per ora le schede restano piene.
+- **Gli angoli arrotondati della pagina:** servirebbe l'ospitata «visual» di WebView2, che passa a Sail anche mouse e tastiera. Restano dritti.
+- **La condivisione di Windows:** non è nell'interfaccia di Windows (il menu della barra del Mac non c'è).
+- **La registrazione fra i browser e i link `sail://`:** la fa lo script d'installazione (fase 8).
 
 ### Fase 8 — Il comando per installare e aggiornare
 - **`scripts/windows/install.ps1`:**
