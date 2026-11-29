@@ -104,6 +104,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", AddressEscape, Some("Input")),
     ];
     cx.bind_keys(keys);
+    if platform::keys::BROWSER_KEYS {
+        cx.bind_keys([
+            KeyBinding::new("f5", Reload, None),
+            KeyBinding::new("ctrl-f5", ReloadFromOrigin, None),
+            KeyBinding::new("alt-left", GoBack, None),
+            KeyBinding::new("alt-right", GoForward, None),
+        ]);
+    }
 
     set_menus(cx);
 }
