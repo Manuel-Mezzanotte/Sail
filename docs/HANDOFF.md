@@ -14,7 +14,7 @@ Questo documento serve a chi prende in mano Sail senza averne seguito la storia:
 Altri documenti:
 - [`PIANO-ASPETTO.md`](PIANO-ASPETTO.md): le quattro fasi dell'aspetto sul modello di Zephium;
 - [`PIANO-STRUMENTI.md`](PIANO-STRUMENTI.md): gli strumenti per sviluppatori confrontati voce per voce con quelli di Chrome e di Safari;
-- [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md): la versione per Windows su WebView2, con la divisione del codice fra Mac e Windows, le otto fasi e il comando di PowerShell per installarla (dal 28 novembre notte, il lavoro in corso);
+- [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md): la versione per Windows su WebView2, con la divisione del codice fra Mac e Windows, le otto fasi (fatte il 29 novembre, con quello che si è imparato) e il comando di PowerShell per installarla;
 - [`README.md`](../README.md): la presentazione breve, in italiano.
 
 ### Le dieci cose da sapere prima di toccare qualcosa
@@ -22,7 +22,7 @@ Altri documenti:
 1. Sail è il browser personale dell'autore, che **lo usa tutti i giorni**. La versione installata è `/Applications/Sail.app` e i suoi dati sono veri. Le prove si fanno sempre con una cartella dati a parte, `SAIL_DATA_DIR` (punto 3.6).
 2. Le pagine le disegna **WebKit di macOS** (`WKWebView`); tutto il resto è Rust, con l'interfaccia disegnata da **GPUI**. Mai un fork di Chromium.
 3. GPUI non sa disegnare sopra una pagina. Quello che deve stare sopra è una finestra a parte (punto 4.1).
-4. Il codice è in cinque crate (la versione per Windows è in corso, [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)):
+4. Il codice è in cinque crate (la versione per Windows è fatta e aspetta le prove sul PC dell'autore, [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)):
    - `core`: le regole, con i test;
    - `web`: ciò che è uguale su ogni sistema, cioè gli eventi delle pagine e il JavaScript di Sail;
    - `macos`: tutto ciò che tocca il Mac (WebKit, AppKit, portachiavi, `sips`…);
@@ -267,7 +267,7 @@ Dal 28 novembre notte il codice è diviso per sistema (fase 1 di [`PIANO-WINDOWS
 - **`crates/macos` (`sail-macos`):** tutto quello che tocca il Mac. Su un altro sistema il crate è vuoto (`#![cfg(target_os = "macos")]`), così il workspace compila ovunque.
   - Ha **una `WKWebView` per scheda** (`WebView`), le regole di blocco, i download, le estensioni e le finestre native (fogli, sovrapposizioni, vetro).
   - Ha anche quello che l'app chiedeva al Mac di persona: `files` (dove le app tengono i dati, aprire, mostrare, scaricare con `curl`, scompattare, marcare i download), `images` (con `sips`), `passwords` (il portachiavi), `keys` (le scorciatoie come le scrive il Mac), `system`.
-- **`crates/windows` (`sail-windows`):** lo stesso per Windows, su WebView2 (`webview2-com` 0.39) e le API di Windows (`windows` 0.62, la stessa di GPUI). Vuoto sugli altri sistemi. Dalla fase 2 Sail si apre su Windows con le pagine; quello che arriva nelle fasi dopo risponde «niente ancora». I dettagli e quello che si è imparato sono in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md).
+- **`crates/windows` (`sail-windows`):** lo stesso per Windows, su WebView2 (`webview2-com` 0.39) e le API di Windows (`windows` 0.62, la stessa di GPUI). Vuoto sugli altri sistemi. Le otto fasi sono fatte (29 novembre); quello che WebView2 non permette, e quello che si è imparato, è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md). Sul PC si installa con `scripts/windows/install.ps1` (punto 3.6).
 - **`crates/sail`:** l'app GPUI, che usa il crate del suo sistema con un nome solo, `platform`, scelto nel `Cargo.toml`:
   ```rust
   #[cfg(target_os = "macos")]
@@ -350,21 +350,27 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `extensions/options.rs` | 246 | Le opzioni di un'estensione in una finestrella sopra la finestra, come in Chrome |
 | `extensions/native.rs` | 441 | Il native messaging: le cartelle dei manifest sul Mac, avvio dei programmi delle app, messaggi, connessioni, rifiuti di macOS |
 
-**`crates/windows/src` — Windows** (fase 2; quello che arriva nelle fasi dopo risponde «niente ancora»)
+**`crates/windows/src` — Windows** (le otto fasi di [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md), fatte il 29 novembre)
 
 | File | Righe | Cosa fa |
 |---|---|---|
-| `lib.rs` | 81 | Le esportazioni, `platform::WebEvent` con le cose di Windows, `host_of` (l'`HWND` della finestra), i programmi di Windows senza console |
-| `page.rs` | 1.023 | La WebView2 di ogni scheda: l'ambiente (uno per Sail) e i controller fatti in modo asincrono, la posizione in pixel con il DPI della finestra, gli eventi, gli script di Sail, le scorciatoie dalla pagina (`WebEvent::Keystroke`) |
-| `dialogs.rs` | 112 | Le domande di Sail nei riquadri di messaggio di Windows, partiti un attimo dopo |
-| `later.rs` | 33 | Fare una cosa un attimo dopo, dal giro di messaggi di Windows (un timer) |
-| `files.rs` | 117 | File e cartelle: `%APPDATA%`, i dati di Chrome e Arc, aprire e mostrare con Esplora file, Blocco note, curl e tar di Windows, il «Mark of the Web» |
-| `images.rs` | 40 | PNG e JPEG con il crate `image` |
-| `system.rs` | 155 | Memoria, tema scuro, Cestino, finestra «Informazioni», ora locale, i pulsanti della finestra a destra |
-| `processes.rs` | 54 | Memoria privata e tempo del processore di un processo |
-| `overlays.rs` | 66 | Le finestre sopra la pagina con la finestra del browser come proprietario; niente vetro di sistema per ora |
-| `keys.rs` | 13 | Le scorciatoie come le scrive Windows |
-| `downloads.rs`, `rules.rs`, `extensions.rs`, `passwords.rs`, `hotkey.rs` | 228 | Gli stessi nomi del Mac, ancora vuoti (fasi 4–7) |
+| `lib.rs` | 83 | Le esportazioni, `platform::WebEvent` con le cose di Windows, `host_of` (l'`HWND` della finestra), i programmi di Windows senza console |
+| `page.rs` | 1.922 | La WebView2 di ogni scheda: l'ambiente (uno per Sail) e i controller asincroni, la posizione con il DPI, gli eventi, gli script di Sail, le scorciatoie dalla pagina (`WebEvent::Keystroke`), le pagine aperte da altre con `window.opener`, i permessi, l'adblock sulle richieste, il menu della pagina con le voci di Sail, il PiP dal protocollo di DevTools, la foto per le anteprime, l'elenco dei processi di WebView2 |
+| `devtools.rs` | 437 | Gli strumenti di Sail: lo script condiviso, la console con `Runtime.evaluate`, la rete dagli eventi `Network`, la sicurezza, i cookie, l'emulazione della vista dispositivo |
+| `extensions.rs` | 677 | Le estensioni: caricate in ogni profilo (`AddBrowserExtension`), i pulsanti dal manifest, la finestrella del pulsante e le opzioni in finestre di Sail con una WebView2 |
+| `downloads.rs` | 192 | I download nel pannello di Sail, con pausa e ripresa dell'operazione di WebView2 e «Salva con nome» |
+| `rules.rs` | 66 | Le liste dell'adblock come motori di Brave, tenuti su disco |
+| `dialogs.rs` | 201 | Le domande di Sail nei task dialog di Windows, con le sue parole; «Salva con nome» |
+| `overlays.rs` | 288 | Le finestre sopra la pagina (proprietario, niente bordo di Windows 11) e l'anteprima delle schede, una finestra «layered» disegnata da Sail |
+| `instance.rs` | 105 | Una Sail per cartella di dati: un secondo avvio passa gli argomenti a quella aperta (`WM_COPYDATA`) |
+| `passwords.rs` | 106 | Le password nella Gestione credenziali di Windows |
+| `system.rs` | 233 | Memoria, tema scuro, Cestino, «Informazioni», ora locale, browser predefinito, il sito come app nel menu Start, le parole del sistema |
+| `files.rs` | 126 | `%APPDATA%`, i dati di Chrome, Edge e Arc, Esplora file, Blocco note, curl e tar di Windows, il «Mark of the Web» |
+| `hotkey.rs` | 66 | Ctrl+Maiusc+Spazio da ogni programma (`RegisterHotKey`) |
+| `processes.rs` | 67 | La memoria di Sail e dei processi di WebView2, con il loro tipo |
+| `images.rs` | 50 | Le immagini con il crate `image`, anche le foto delle anteprime |
+| `later.rs` | 38 | Fare una cosa un attimo dopo (un timer di Windows): le finestre di dialogo, le risposte che l'app aspetta fuori dal suo aggiornamento |
+| `keys.rs` | 17 | Le scorciatoie come le scrive Windows, e i tasti dei browser di Windows (F5, Alt+frecce) |
 
 **`crates/sail/src` — l'app**
 
@@ -429,7 +435,7 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `browser/devtools/audit.rs` | 240 | I controlli: accessibilità, SEO, buone pratiche |
 | `browser/devtools/device.rs` | 654 | Vista dispositivo e resa della pagina |
 
-In tutto circa 44.500 righe: 4.200 in `core`, 1.100 in `web`, 6.900 in `macos`, 1.900 in `windows`, 30.400 in `sail`.
+In tutto circa 47.400 righe: 4.300 in `core`, 1.200 in `web`, 6.900 in `macos`, 4.700 in `windows`, 30.400 in `sail`.
 
 ### 3.4 Gli altri file
 
@@ -483,15 +489,20 @@ Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDat
 
 ```bash
 cargo build -p sail                                  # compila la versione di sviluppo
-cargo test --workspace                               # tutti i test (137 al 29 novembre notte: 94 core, 7 web, 6 macos, 30 sail)
+cargo test --workspace                               # tutti i test (139 al 29 novembre: 95 core, 8 web, 6 macos, 30 sail)
 cargo clippy --workspace --all-targets               # controlli, devono essere puliti
 scripts/install.sh                                   # compila in release e aggiorna /Applications/Sail.app
 SAIL_DATA_DIR=<cartella> SAIL_DEBUG=1 ./target/debug/sail   # una Sail di prova, con dati a parte
 cargo run -p sail-core --example convert --release -- lista.txt   # misura una lista dell'adblock
 scripts/windows/vm.sh cargo build -p sail                         # copia il codice nella macchina virtuale Windows e ci compila Sail
 scripts/windows/vm.sh try https://example.com                      # la Sail di prova sulla scrivania della macchina virtuale
-scripts/windows/vm.sh input "click 1650 1200" "key ctrl+t"         # clic e tasti sulla scrivania; shot foto.png, windows, log, do, stop
+scripts/windows/vm.sh input "click 1650 1200" "key ctrl+t"         # clic, tasti, spostamenti sulla scrivania; shot foto.png, windows, log, do, stop
+scripts/windows/vm.sh again https://example.com                    # un secondo avvio della Sail di prova: quella aperta prende l'indirizzo
+scripts/windows/vm.sh serve                                        # le pagine di prova su http://localhost:8123/ (download lento, accesso, video)
+scripts/windows/vm.sh release                                      # la versione per i PC (x64), impacchettata in dist/Sail-windows-x64.zip
 ```
+
+**Sail sul PC Windows.** `scripts/windows/release.ps1` (lanciato da `vm.sh release`) compila in release per x64 con il runtime C dentro `sail.exe` (`.cargo/config.toml`; il caricatore di WebView2 è già dentro) e fa `dist/Sail-windows-x64.zip`. `scripts/windows/install.ps1` lo scarica, chiude solo la Sail installata, la mette in `%LOCALAPPDATA%\Programs\Sail`, crea il collegamento nel menu Start, registra Sail fra i browser e per `sail://` (solo per l'utente) e la avvia; rilanciarlo aggiorna. Il comando da incollare in PowerShell è `irm <indirizzo di install.ps1> | iex`: dove stanno lo zip e lo script lo sceglie l'autore (la repo è privata, punto 6).
 
 **Windows dal Mac.** Dal 28 novembre notte c'è una macchina virtuale Windows 11 ARM sul Mac dell'autore (app VMPal, «Windows VM 1», 6 CPU, 12 GB), con Rust 1.100 (anche il target `x86_64-pc-windows-msvc` per il PC dell'autore), Git e Visual Studio Build Tools 2026. Si entra con `ssh sailvm` (chiave `~/.ssh/id_ed25519_sailvm`, impronta fissata in `~/.ssh/known_hosts_sailvm`, indirizzo 192.168.128.4), la shell è PowerShell 5.1 e il codice sta in `C:\src\Sail`. `scripts/windows/vm.sh` copia l'albero (con le date dei file, così cargo ricompila solo quello che cambia; i file tolti sul Mac spariscono anche lì, la cartella `target` mai) e lancia il comando; `--no-sync` lo lancia senza copiare. La grafica di VMPal non ha Direct3D: Windows disegna in software (WARP), quindi le prove di velocità e di video vanno sul PC. Tempi misurati: i test di `core` da zero 53 secondi, dopo una modifica 4.
 
@@ -1229,6 +1240,10 @@ Primo push su richiesta: `develop` e `main` su GitHub.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
 - **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice prima di Windows. Dopo la fase 1 per Windows, installata la build 93 (non pushata).
 - **29 novembre notte, Windows, fase 2:** `9a9fec2` i tipi comuni delle estensioni, dei processi e delle risposte in `web`; `be7ddf5` la vista della finestra (`host_of`) e l'ora locale dal sistema, il crate del sistema scelto in `main.rs`; `c5e83c2` il crate `windows` e l'app che si apre su Windows (barra in alto con i pulsanti di Windows, scorciatoie dalla pagina, schede piene dove manca il vetro); `ae0d5b5` la finestra torna dov'era, anche ingrandita; `370ef80` le prove sulla scrivania della macchina virtuale. Provato nella macchina virtuale: pagine, navigazione, clic, Ctrl+T con la barra dei comandi sopra la pagina, posizione stabile.
+- **29 novembre, Windows, fasi 3 e 4:** `e0152d0` le pagine di Sail (concentrazione, sorgente, lettura) condivise in `web`; `e293bcc` le basi di un browser su WebView2 (link di altre app, concentrazione, tracciamento e https, pagina d'errore, `window.opener`, Ctrl‑clic, permessi, ricerca, PDF, lettura, user agent, dati dimenticati); `c60cdd8`, `badaf6e`, `5e81169`, `0fc23e3` l'adblock col motore di Brave sulle richieste di WebView2. Provato nella macchina virtuale su pagine locali e su corriere.it.
+- **29 novembre, Windows, fase 5:** `c7d300c` i download nel pannello di Sail (pausa, ripresa, «Salva con nome»); `b3a1ef0` il PiP nella finestrella di Windows, dal protocollo di DevTools con il gesto dell'utente (il video nella barra resta del Mac); `5ef8845` il menu della pagina con le parole di Sail; `e814c3d` il lanciatore da Ctrl+Maiusc+Spazio; `f14b28d`, `66c97ed` le anteprime delle schede con la foto della pagina; `95c90b9`, `c5f9ca7` le prove (pagine, server locale, mouse vero). `c981257` il piano.
+- **29 novembre, Windows, fase 6:** `25caed5` le estensioni (WebView2 le esegue, Sail fa pulsanti, finestrelle e opzioni); `4de35bc` gli strumenti per sviluppatori di Sail col protocollo di DevTools; `1746293` il nome del motore nell'interfaccia; `bffd706` un'estensione di prova. `95d4d92` il piano.
+- **29 novembre, Windows, fase 7:** `6a1b82c` una Sail per cartella di dati e la Jump List; `ee8b710` icona e versione in `sail.exe`; `792ceac` le password nella Gestione credenziali; `31f47ad` le parole del sistema (Finder, portachiavi, Dock); `d89f005` i task dialog con le parole di Sail; `a3eb614` le finestre sopra la pagina senza il bordo di Windows 11; `cb3b355` l'importazione da Edge e il browser predefinito; `e38066e` un sito come app nel menu Start; `349101c`, `d289d40` il registro della memoria con i processi di WebView2; `4406247` F5, Ctrl+F5, Alt+frecce. `434eaad` il piano.
 - **28 novembre notte, Windows, fase 1** ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)): la macchina virtuale Windows sul Mac con gli strumenti; `e75f4fe` `crates/webkit` diventa `crates/macos` e nasce `crates/web`, l'app usa `platform`; `e1956f2` il native messaging senza le cartelle del Mac in `core`; `400ed7b` file, immagini, password e app per il Dock passano dal crate del Mac; `b39d546` le scorciatoie con `secondary-` e le etichette dei tasti dal sistema; `93294d3` gli script per la macchina virtuale. Provato in una Sail di prova: i messaggi delle pagine, le icone dei siti scaricate e convertite, le sezioni dai comandi di prova.
 - **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
@@ -1297,6 +1312,15 @@ Le prove dei primi giorni, nel dettaglio:
 ### Subito: le prove a mano
 
 Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza toccare i dati veri. Vanno chieste all'autore, o provate con lui. Le più recenti prima:
+- **Windows, sul PC dell'autore, dopo il comando d'installazione** (la macchina virtuale disegna in software e non ha l'audio):
+  - prima di tutto **dove stanno lo zip e `install.ps1`**: la repo è privata, quindi `irm … | iex` dalla repo non funziona. Le strade: rendere pubblica la repo (o una repo solo per le versioni), un posto pubblico dell'autore (per esempio il mini PC), o `gh` sul PC con l'accesso fatto una volta;
+  - il comando d'installazione e il secondo lancio, che aggiorna; Sail fra le App predefinite e un link da un'altra app;
+  - l'accesso con Google su `accounts.google.com` e «Accedi con Google» su un sito;
+  - Netflix e YouTube con l'audio, il PiP automatico;
+  - un'estensione vera dal Chrome Web Store (uBlock Origin Lite, Bitwarden, Dark Reader), la sua finestrella e le sue opzioni;
+  - la memoria in Gestione attività e nel registro della memoria;
+  - il vetro e l'aspetto a 100% e 125% di scala, con le foto di quello che non va;
+  - le scorciatoie con una tastiera vera, e il lanciatore con un'altra app davanti;
 - **del 28 novembre sera, ultima parte:**
   - «Opzioni» di un'estensione dal menu «…» delle impostazioni (provato solo con il comando di prova sulla finestra del browser);
   - la pagina di Password di iCloud sul Web Store in una finestra larga: il pulsante «Non funziona in Sail» e il motivo sotto;

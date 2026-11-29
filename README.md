@@ -1,13 +1,13 @@
 # Sail
 
-Browser personale e leggero per macOS, scritto in Rust.
+Browser personale e leggero per macOS e Windows, scritto in Rust.
 
 - **Interfaccia:** GPUI, il motore grafico di Zed, con gpui-component, come Keel.
-- **Pagine:** la `WKWebView` di sistema (WebKit), una per scheda, pilotata con `objc2`. Niente Chromium da compilare.
+- **Pagine:** il motore del sistema, una vista per scheda: la `WKWebView` (WebKit) sul Mac, pilotata con `objc2`; WebView2 (il motore di Edge, parte di Windows) su Windows, con `webview2-com`. Niente Chromium da compilare.
 
 Chi riprende il lavoro legge prima [`docs/HANDOFF.md`](docs/HANDOFF.md): idea, scelte, com'è fatto, cosa è stato fatto e cosa resta.
 
-**Windows** è in arrivo, con WebView2 (il motore di Edge) al posto di WebKit: il piano è in [`docs/PIANO-WINDOWS.md`](docs/PIANO-WINDOWS.md).
+**Windows:** le otto fasi del piano sono fatte e aspettano le prove sul PC; cosa c'è, cosa è diverso e cosa WebView2 non permette è in [`docs/PIANO-WINDOWS.md`](docs/PIANO-WINDOWS.md).
 
 ## Cosa fa
 
@@ -56,6 +56,8 @@ scripts/install.sh
 Compila Sail ottimizzato e lo mette in `/Applications/Sail.app`, con l’icona (`assets/brand`). Dopo ogni modifica basta rilanciarlo: aggiorna l’app senza cancellare nulla. L’icona si ridisegna da `assets/brand/sail-icon.svg` con `scripts/render-icon.swift` e `iconutil`.
 
 Sail si dichiara browser per `http`, `https` e le pagine HTML. Per usarlo come browser predefinito: Impostazioni di Sistema → Scrivania e Dock → Browser web predefinito → Sail.
+
+**Su Windows** si installa e si aggiorna con un comando da incollare in PowerShell, `irm <indirizzo di scripts/windows/install.ps1> | iex`: scarica `Sail-windows-x64.zip` (fatto da `scripts/windows/release.ps1`), la mette in `%LOCALAPPDATA%\Programs\Sail`, crea il collegamento nel menu Start, la registra fra i browser e la avvia. Il browser predefinito si sceglie in Impostazioni → App → App predefinite → Sail.
 
 ## Avvio per lo sviluppo
 
@@ -118,6 +120,7 @@ I dati stanno in `~/Library/Application Support/Sail`: `session.json`, `history.
 | `crates/core` | modello senza interfaccia, con i test: barra degli indirizzi, regole del PiP e delle schede addormentate, sessione, cronologia (SQLite), conversione delle liste dell’adblock, nomi dei download, attività e note, estensioni e native messaging |
 | `crates/web` | ciò che è uguale su ogni sistema: gli eventi delle pagine e il JavaScript di Sail |
 | `crates/macos` | il Mac: le `WKWebView` (creazione, posizione nella finestra, eventi, regole di blocco, estensioni, finestre native sopra la pagina), file, immagini, portachiavi |
+| `crates/windows` | Windows, con gli stessi nomi: le WebView2 (pagine, download, estensioni, strumenti col protocollo di DevTools, adblock col motore di Brave), le finestre e le domande di Windows, la Gestione credenziali, una Sail per cartella di dati |
 | `crates/sail` | l’app, che non sa su quale sistema gira: finestra, barra laterale, nuova scheda, pannelli della giornata, impostazioni, strumenti per sviluppatori, menu e scorciatoie |
 
 La mappa completa, file per file, è nel punto 3.3 di [`docs/HANDOFF.md`](docs/HANDOFF.md).

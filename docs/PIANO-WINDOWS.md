@@ -203,17 +203,21 @@ Verificato nella macchina virtuale: il secondo avvio passa l'indirizzo e si chiu
 - **La condivisione di Windows:** non è nell'interfaccia di Windows (il menu della barra del Mac non c'è).
 - **La registrazione fra i browser e i link `sail://`:** la fa lo script d'installazione (fase 8).
 
-### Fase 8 — Il comando per installare e aggiornare
-- **`scripts/windows/install.ps1`:**
-  - scarica l'ultima versione;
-  - chiude Sail se è aperta, solo il suo processo;
-  - la mette in `%LOCALAPPDATA%\Programs\Sail`, senza toccare i dati in `%APPDATA%\Sail`;
-  - crea il collegamento nel menu Start;
-  - registra Sail fra i browser e i link `sail://`;
-  - la avvia.
-- **Rilanciare lo stesso comando aggiorna** all'ultima versione.
-- **Da dove scarica:** con la repo pubblica basta `irm <indirizzo dello script> | iex`. Con la repo privata servono `gh` di GitHub sul PC, con l'accesso fatto una volta dall'autore, o un posto pubblico solo per il programma: la scelta è dell'autore.
-- **La firma:** il programma non è firmato, come sul Mac. Un file scaricato da PowerShell non ha il «Mark of the Web», quindi SmartScreen non dovrebbe fermarlo; lo dirà la prova.
+### Fase 8 — Il comando per installare e aggiornare — *fatta il 29 novembre, manca la scelta di dove scaricare*
+1. **La versione per i PC:** `scripts/windows/release.ps1` compila in release per x64 con il runtime C dentro `sail.exe` (`.cargo/config.toml`); il caricatore di WebView2 è già dentro, statico. Ne esce `dist/Sail-windows-x64.zip` (31 MB), con la versione in `dist/version.txt`. `vm.sh release` lo fa nella macchina virtuale in circa 4 minuti e lo copia sul Mac. `sail.exe` chiede solo DLL di Windows. *(`1a617ee`)*
+2. **`scripts/windows/install.ps1`**, da lanciare con `irm <indirizzo dello script> | iex`:
+   - scarica lo zip (con `SAIL_ZIP` usa uno zip già sul disco, per le prove);
+   - chiude la Sail installata se è aperta, solo quella, chiedendole prima di chiudersi (così salva le schede);
+   - la mette in `%LOCALAPPDATA%\Programs\Sail`, senza toccare i dati in `%APPDATA%\Sail`;
+   - crea il collegamento «Sail» nel menu Start;
+   - registra Sail fra i browser di Windows (`SailHTML`, `RegisteredApplications`) e per i link `sail://`, solo per l'utente, senza amministratore;
+   - la avvia. Rilanciarlo aggiorna. *(`1a617ee`)*
+3. **Verificato** nella macchina virtuale con lo zip appena fatto: installata, collegamento e registro a posto, avviata (la versione x64 gira emulata su Windows ARM), poi aggiornata dal secondo lancio, che ha chiuso la Sail aperta e l'ha riavviata.
+
+**Da decidere con l'autore: da dove si scarica.** Lo script scarica da `https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/Sail-windows-x64.zip`, ma la repo è privata e GitHub non dà quei file senza accesso. Le strade:
+- **rendere pubblica la repo:** lo zip va in una «release» di GitHub e il comando diventa `irm https://raw.githubusercontent.com/Manuel-Mezzanotte/Sail/main/scripts/windows/install.ps1 | iex` (serve il push su `main`);
+- **una repo pubblica solo per le versioni** (lo script e gli zip), lasciando privato il codice;
+- **un posto pubblico dell'autore**, per esempio il mini PC dietro Cloudflare: si cambia l'indirizzo in `$release` e il comando punta lì.
 
 ## 7. Cosa non ci sarà, o sarà diverso
 
