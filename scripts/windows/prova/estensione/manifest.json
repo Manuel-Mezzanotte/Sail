@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Prova di Sail",
+  "version": "1.0",
+  "description": "Un'estensione per provare Sail su Windows: un pulsante con la finestrella, le opzioni e un bordo arancione sulle pagine di prova.",
+  "action": { "default_title": "Prova di Sail", "default_popup": "popup.html", "default_icon": "icon.png" },
+  "options_ui": { "page": "options.html", "open_in_tab": false },
+  "icons": { "32": "icon.png" },
+  "content_scripts": [{ "matches": ["http://127.0.0.1/*", "http://localhost/*"], "js": ["content.js"] }]
+}

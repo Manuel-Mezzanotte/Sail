@@ -11,7 +11,8 @@
 # own, so scheduled tasks start what must show there; data in
 # C:\src\prova\dati, never the real ones):
 #
-#   scripts/windows/vm.sh try-setup            the tasks and the trial scripts, once
+#   scripts/windows/vm.sh try-setup            the tasks, the trial scripts and the trial
+#                                              extension (prova/estensione), once
 #   scripts/windows/vm.sh try [address]        stop the trial Sail, start it again
 #   scripts/windows/vm.sh do <command>...      a debug command (debug-commands)
 #   scripts/windows/vm.sh input "click 900 600" "rightclick 900 600" "key ctrl+t" "type ciao" "wait 500"
@@ -58,8 +59,9 @@ sync)
     ;;
 try-setup)
     sync
-    remote 'New-Item -ItemType Directory -Force C:\src\prova\dati, C:\src\prova\pagine | Out-Null
+    remote 'New-Item -ItemType Directory -Force C:\src\prova\dati, C:\src\prova\pagine, C:\src\prova\dati\extensions\prova-sail | Out-Null
 Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Recurse -Force
+Copy-Item C:\src\Sail\scripts\windows\prova\estensione\* C:\src\prova\dati\extensions\prova-sail\ -Force
 $quiet = "conhost.exe --headless powershell -NoProfile -ExecutionPolicy Bypass"
 schtasks /Create /TN SailProva /TR "C:\src\prova\avvia.cmd" /SC ONCE /ST 23:59 /IT /F | Out-Null
 schtasks /Create /TN SailFoto /TR "$quiet -File C:\src\prova\foto.ps1" /SC ONCE /ST 23:59 /IT /F | Out-Null

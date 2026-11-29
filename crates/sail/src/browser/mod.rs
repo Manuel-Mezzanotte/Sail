@@ -982,11 +982,13 @@ impl Browser {
             // (`theme-knob <number> <value>`).
             "theme-panel" => self.toggle_theme_panel(window, cx),
             "vault" => self.show_vault(vault::Shelf::named(argument.trim()), window, cx),
-            // An extension on or off: `extension <id> on|off`.
+            // An extension on or off, or its settings: `extension <id> on|off|options`.
             "extension" => {
                 let mut words = argument.split_whitespace();
-                if let (Some(id), Some(state)) = (words.next(), words.next()) {
-                    crate::extensions::set_enabled(id, state == "on", cx);
+                match (words.next(), words.next()) {
+                    (Some(id), Some("options")) => crate::extensions::open_options(id, Some(self.host)),
+                    (Some(id), Some(state)) => crate::extensions::set_enabled(id, state == "on", cx),
+                    _ => {}
                 }
             }
             "theme-ready" => {
