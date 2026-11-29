@@ -1018,6 +1018,8 @@ impl Browser {
             }
             // The launcher, as ⌘⇧Space opens it.
             "launcher" => self.open_palette(PaletteMode::Launcher, window, cx),
+            // A sample of the memory log now, as its menu item writes it.
+            "memory-now" => cx.defer(crate::memory_log::sample_now),
             // A new note in its editor.
             "note" => {
                 let path = if argument.is_empty() { crate::notes::create() } else { crate::notes::folder().join(&argument) };
