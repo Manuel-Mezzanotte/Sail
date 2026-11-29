@@ -341,6 +341,9 @@ struct Inner {
     /// hide meanwhile.
     capturing: Cell<bool>,
     hide_pending: Cell<bool>,
+    /// The window the pages this one opens go in, when not its own (an
+    /// extension's popup opens them in Sail's window).
+    pages_host: Cell<Option<HWND>>,
 }
 
 impl Drop for Inner {
@@ -420,6 +423,7 @@ impl WebView {
             cut_off: RefCell::new(None),
             capturing: Cell::new(false),
             hide_pending: Cell::new(false),
+            pages_host: Cell::new(None),
         });
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
@@ -890,6 +894,16 @@ impl WebView {
         self.eval(script, |_| {});
     }
 
+    /// The pages this one opens go in `host`'s window, not its own.
+    pub(crate) fn set_pages_host(&self, host: HWND) {
+        self.inner.pages_host.set(Some(host));
+    }
+
+    /// Runs a script in the page; `done` gets its result as JSON.
+    pub(crate) fn eval_script(&self, script: &str, done: impl FnOnce(Option<String>) + 'static) {
+        self.eval(script, done);
+    }
+
     /// Runs a script in the page; `done` gets its result as JSON.
     fn eval(&self, script: &str, done: impl FnOnce(Option<String>) + 'static) {
         let Some(view) = self.view() else {
@@ -1180,6 +1194,11 @@ fn attach(inner: &Rc<Inner>, controller: ICoreWebView2Controller) -> windows::co
             views.retain(|(_, view)| view.strong_count() > 0);
             views.push((inner.profile.0.clone(), Rc::downgrade(inner)));
         });
+        // The profile's first page: it gets Sail's extensions (a private
+        // window runs none, as in Chrome).
+        if !inner.profile.1 {
+            crate::extensions::profile_ready(&view, &inner.profile.0);
+        }
         // A page another one opened: WebView2 loads it into this view.
         let opener = inner.opener.borrow_mut().take();
         if let Some(request) = opener {
@@ -1311,8 +1330,9 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                     args.Uri(&mut uri)?;
                     let address = take_pwstr(uri);
                     let scheme = address.split(':').next().unwrap_or_default().to_ascii_lowercase();
-                    // mailto:, tel:, zoommtg:… belong to other apps.
-                    if !sail_core::navigation::is_web_scheme(&scheme) {
+                    // mailto:, tel:, zoommtg:… belong to other apps; the
+                    // extensions' pages are WebView2's own.
+                    if !sail_core::navigation::is_web_scheme(&scheme) && scheme != "chrome-extension" {
                         args.SetCancel(true)?;
                         open_elsewhere(&address);
                         return Ok(());
@@ -1531,7 +1551,7 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                 let deferral = args.GetDeferral()?;
                 let page = WebView::opened(
                     sail_core::new_tab_id(),
-                    inner.host,
+                    inner.pages_host.get().unwrap_or(inner.host),
                     inner.sink.clone(),
                     inner.profile.clone(),
                     NewPageRequest { args: args.clone(), deferral },
