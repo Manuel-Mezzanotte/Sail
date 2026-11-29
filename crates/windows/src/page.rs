@@ -7,10 +7,9 @@
 //! asked (the address, where it stands, whether it shows, the zoom) until
 //! its controller arrives, then hands it over.
 //!
-//! What WebKit gives the Mac's crate for free and WebView2 does not (the
-//! search in the page, the adblock's rules, the developer tools' data, the
-//! saved history of a tab) answers as if there were nothing yet: the phases
-//! of `docs/PIANO-WINDOWS.md` fill it in.
+//! What WebKit gives the Mac's crate and WebView2 does not (the saved
+//! history of a tab, the camera in use) answers as if there were nothing;
+//! the developer tools' data comes with phase 6 of `docs/PIANO-WINDOWS.md`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -354,8 +353,7 @@ impl Drop for Inner {
 }
 
 /// A page another page opened, with the view the engine already made for
-/// it (phase 3 of `docs/PIANO-WINDOWS.md`: for now such pages open in a new
-/// tab of their own).
+/// it: it opens in a tab of its own, tied to its opener.
 #[derive(Clone)]
 pub struct NewPage(pub Rc<WebView>);
 
@@ -490,7 +488,8 @@ impl WebView {
         }
     }
 
-    /// Lets the clicks through to GPUI (the docked video, phase 5).
+    /// Lets the clicks through to the window: WebView2 keeps them, which is
+    /// why the video stays out of the sidebar (`system::VIDEO_IN_SIDEBAR`).
     pub fn set_passthrough(&self, _passthrough: bool) {}
 
     pub fn set_site_zoom(&self, zoom: f64) {
@@ -638,7 +637,6 @@ impl WebView {
         }
     }
 
-    /// Goes on with a paused download (phase 5).
     /// Starts a paused download again; `sink` hears it as `id`.
     pub fn resume_download(&self, _data: &[u8], id: u64, sink: Sink) {
         crate::downloads::resume(id, &sink);
@@ -782,7 +780,8 @@ impl WebView {
         self.inner.progress.get()
     }
 
-    /// Whether the page uses the camera and the microphone (phase 3).
+    /// Whether the page uses the camera and the microphone: WebView2 does
+    /// not tell, so none.
     pub fn capturing(&self) -> (bool, bool) {
         (false, false)
     }

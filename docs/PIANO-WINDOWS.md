@@ -131,20 +131,44 @@ Verificato nella macchina virtuale, sulla scrivania vera: Sail si apre, la pagin
 - **Per il PC dell'autore** (fase 8): `sail.exe` chiede `VCRUNTIME140.dll`, che nella macchina virtuale c'è per via dei Build Tools: il programma per il PC va compilato con il runtime dentro (`+crt-static`). `WebView2Loader.dll` non risulta fra le DLL importate; Sail l'ha accanto nelle prove (`vm.sh try` la copia).
 - **La grafica della macchina virtuale** passa da «Neptune», il driver di VMPal, che ha un suo Direct3D: GPUI disegna senza problemi.
 
-### Fase 3 — Le basi di un browser
-Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑clic; avvisi, conferme e richieste; file da caricare; password HTTP; permessi di fotocamera, microfono e posizione con `sites.json`; zoom per sito; stampa e PDF; ricerca nella pagina; la bolla del link; icone dei siti; audio e silenzio; la pagina d'errore di Sail; profili degli spazi e finestra privata; user agent; sessione e schede che dormono (`TrySuspend`, poi chiusura); i link `mailto:` e simili.
+### Fase 3 — Le basi di un browser — *fatta il 29 novembre*
+1. Le pagine di Sail uguali sui due sistemi (`sail_web::pages`: la pagina della concentrazione, il sorgente, la lettura semplificata). *(`e0152d0`)*
+2. Quello che il crate del Mac fa alle pagine, alla maniera di WebView2 *(`e293bcc`)*:
+   - i link delle altre app (`mailto:`, `tel:`…) con `ShellExecute`;
+   - la concentrazione che tiene lontani i suoi siti, con la pagina di Sail;
+   - i parametri di tracciamento tolti dai link cliccati, https provato e http per i siti che lo rifiutano;
+   - la pagina d'errore di Sail (quella dei certificati resta di WebView2, con il suo modo di andare avanti);
+   - le pagine aperte da un'altra (`window.open`, `target="_blank"`) in una scheda loro, con `window.opener` (le finestre di accesso); Ctrl‑clic dietro, con Maiusc davanti;
+   - fotocamera, microfono e posizione chiesti a Sail, che li ricorda per sito;
+   - la ricerca nella pagina (`window.find`), la pagina in PDF, la lettura semplificata, lo user agent, l'indirizzo del link in basso (la barra di WebView2);
+   - i dati di un profilo dimenticati, tutti o di un sito (con il protocollo di DevTools).
+3. **Restano di WebView2:** avvisi, conferme e richieste delle pagine, la scelta dei file da caricare, la password HTTP. Le schede che dormono fanno come sul Mac: la vista si chiude e resta la foto.
 
-### Fase 4 — Adblock e privacy
-- **Il blocco delle richieste:** il motore di Brave guarda le richieste che WebView2 annuncia (`WebResourceRequested`) e risponde «bloccata». Il costo va misurato.
-- **Se costa troppo,** uBlock Origin Lite come estensione di serie, che blocca dentro il motore (`declarativeNetRequest`).
-- **Gli elementi nascosti:** un foglio di stile per sito, dalle regole `css-display-none`.
-- **Il resto:** gli script di YouTube e Twitch (gli stessi del Mac), i parametri di tracciamento, https, il conteggio dei blocchi per la nuova scheda e il pannello dell'adblock.
+Verificato nella macchina virtuale: `window.open` con l'opener che risponde, Ctrl‑clic dietro, `utm_source` tolto, la pagina d'errore di un sito che non esiste, Ctrl+F con 3 risultati.
 
-### Fase 5 — Video, download, finestre sopra la pagina
-- **Il PiP automatico** con le regole di `core::pip` e il video agganciato nella barra laterale: la WebView2 spostata in basso a sinistra, con lo zoom.
-- **I download** con il pannello di Sail: nome libero, pausa e ripresa, cartella scelta, «Chiedi dove salvare», Mark of the Web.
-- **Le finestre sopra la pagina:** barra dei comandi, Peek, sezioni, pannello dell'adblock, tavolozza, Estensioni e Password, anteprime delle schede, aggiungi un preferito. Sono finestre GPUI di proprietà della finestra di Sail, con Acrylic.
-- **I menu del clic destro** di Win32; **il lanciatore** da Ctrl+Maiusc+Spazio (`RegisterHotKey`).
+### Fase 4 — Adblock e privacy — *fatta il 29 novembre*
+1. Il motore di Brave diventa `core::adblock::Blocker`; il crate di ogni sistema prepara le liste a modo suo (`platform::prepare_rules`): JSON di WebKit sul Mac, il motore serializzato su Windows, tenuto su disco per bloccare dalla prima pagina dell'avvio dopo. *(`c60cdd8`, `badaf6e`)*
+2. Le richieste delle pagine con l'adblock acceso passano da `WebResourceRequested` (anche quelle dei frame e dei worker); quelle bloccate ricevono un 403 vuoto e contano per lo scudo e la nuova scheda. Gli elementi nascosti con un foglio di stile al `DOMContentLoaded`; gli script di YouTube e Twitch seguono l'adblock del sito. *(`5e81169`)*
+3. Il filtro chiede solo gli indirizzi `http` e `https`: i file `blob:` e `data:` della pagina non si bloccano mai. *(`0fc23e3`)*
+
+Verificato su corriere.it: 32 richieste bloccate al primo avvio, mentre i motori si costruivano, 60 in 30 secondi dalla prima pagina al secondo. Il costo per richiesta si misura sul PC.
+
+### Fase 5 — Video, download, finestre sopra la pagina — *fatta il 29 novembre*
+1. **I download** nel pannello di Sail: il nome scelto da Sail nella cartella dei download, «Chiedi dove salvare» con «Salva con nome» di Windows, pausa e ripresa con l'operazione di WebView2, il Mark of the Web; la piccola lista di WebView2 non compare. Anche «Salva come PDF» e gli altri file chiedono dove. *(`c7d300c`)*
+2. **Il PiP** nella finestrella di Windows, dal menu, dalla scorciatoia e lasciando la scheda di un video guardato. *(`b3a1ef0`)* Il video nella barra laterale resta del Mac (`VIDEO_IN_SIDEBAR`): WebView2 tiene i clic sulla sua pagina, quindi la barra non potrebbe spostare né riportare il video. Su Windows l'opzione non si vede.
+3. **I menu del clic destro:** quelli di Sail sono già di Win32 (gpui-component); quello della pagina è di Edge, con «Apri link in una nuova scheda» di Sail al posto della nuova finestra e senza codice QR, condivisione e Web Capture. *(`5ef8845`)*
+4. **Il lanciatore** da Ctrl+Maiusc+Spazio, con `RegisterHotKey`. *(`e814c3d`)*
+5. **Le anteprime delle schede:** una finestra «layered» di Windows che Sail disegna da sé, con le misure del Mac, e la foto della pagina da `CapturePreview`. *(`66c97ed`, `f14b28d`)*
+6. **Le prove:** le pagine di prova nella repo (`scripts/windows/prova/pagine`), un piccolo server in PowerShell su `http://localhost:8123/` con un download lento per pausa e ripresa, clic destro, rotella e spostamenti del mouse veri. *(`95c90b9`, `c5f9ca7`)*
+
+Verificato nella macchina virtuale: download da link `data:`, da `blob:` fatto al clic e da un server (20 MB, pausa al 78% e ripresa, file completo); «Salva con nome» con Salva e con Annulla; il PiP dal comando e lasciando la scheda, e il ritorno; il menu della pagina che apre la scheda; il lanciatore anche con Esplora file davanti; l'anteprima con la foto della pagina.
+
+**Quello che si è imparato:**
+- **Una navigazione che diventa download** finisce per WebView2 come «connection aborted» *prima* che arrivi `DownloadStarting`: la pagina d'errore aspetta 400 ms e si fa da parte se parte un download.
+- **Il PiP vuole il gesto dell'utente:** lo script passa da `Runtime.evaluate` con `userGesture`.
+- **GPUI porta avanti una finestra su Windows un attimo dopo**, con un compito suo: una finestrella aperta prima si chiude quando la finestra torna davanti. Il lanciatore si apre in un compito successivo.
+- **Una pagina nascosta mentre la si fotografa** può non rispondere mai: nascondere aspetta la fine della foto, al massimo 300 ms.
+- **Per le prove:** `SetCursorPos` sposta il puntatore senza contare come input, e Windows, quando compare una finestra, ricalcola cosa c'è sotto dall'ultimo input vero; nei `onclick` scritti nell'HTML `URL` è `document.URL` (serve `window.URL`); i video con `loop` non contano come guardati.
 
 ### Fase 6 — Estensioni e strumenti per sviluppatori
 - **Le estensioni:** caricate da `extensions/`; installate dal pulsante del Chrome Web Store come sul Mac; pulsanti e finestrelle fatti da Sail; accendere, spegnere e togliere; aggiornamento quotidiano; le opzioni in una finestrella; native messaging, se WebView2 lo permette, con le chiavi di registro di Chrome (`HKCU\Software\Google\Chrome\NativeMessagingHosts`). Quello che WebView2 non dà, va scritto qui e nelle impostazioni.
@@ -163,6 +187,7 @@ Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑cl
   - il registro della memoria con la memoria dei processi di WebView2.
 - **Le password:** nella Gestione credenziali di Windows, con lo stesso nome «Sail: <sito>».
 - **L'importazione** da Chrome ed Edge, con i loro percorsi su Windows.
+- **Le domande di Sail** con le sue parole sui pulsanti (`TaskDialogIndirect`, che vuole il manifesto dei Common Controls 6), al posto dei pulsanti Sì, No e Annulla di Windows.
 - **Il resto:** «Aggiungi alla barra delle applicazioni come app» al posto di «Aggiungi al Dock»; le cose che non hanno senso su Windows (Handoff, Liquid Glass) spariscono dal menu.
 
 ### Fase 8 — Il comando per installare e aggiornare
@@ -190,7 +215,7 @@ Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑cl
 Sul PC, dopo il comando della fase 8:
 - **l'accesso con Google** su `accounts.google.com` e «Accedi con Google» su un sito terzo;
 - Netflix e YouTube con l'audio;
-- PiP automatico e video agganciato;
+- il PiP automatico;
 - un'estensione vera dal Chrome Web Store (uBlock Origin Lite, Bitwarden, Dark Reader);
 - la memoria in Gestione attività;
 - il vetro e l'aspetto, con le foto di quello che non va.

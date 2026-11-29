@@ -3,8 +3,8 @@
 //! of Windows runs a message loop of its own while it waits.
 //!
 //! For now they are Windows' message boxes, with its own buttons; Sail's
-//! own words on the buttons come with the task dialogs (phase 3 of
-//! `docs/PIANO-WINDOWS.md`).
+//! own words on the buttons come with the task dialogs (phase 7 of
+//! `docs/PIANO-WINDOWS.md`). «Salva con nome» is Windows' own.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};

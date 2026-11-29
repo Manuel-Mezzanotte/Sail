@@ -7,8 +7,8 @@
 //! as the crate for the Mac (`sail-macos`).
 //!
 //! What is not done yet answers as if there were nothing to do (no
-//! extensions, no adblock lists, no sheets of its own): the phases of
-//! `docs/PIANO-WINDOWS.md` fill it in.
+//! extensions, no passwords kept): the phases of `docs/PIANO-WINDOWS.md`
+//! fill it in.
 //!
 //! On any other system the crate is empty, so the whole workspace still
 //! builds there.
