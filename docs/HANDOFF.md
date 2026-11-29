@@ -1,6 +1,6 @@
 # Sail — passaggio di consegne
 
-*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 28 novembre notte, con la fase 1 della versione per Windows (il codice diviso fra Mac, Windows e parte comune). L'app installata è la build 93, con la fase 1: sul Mac fa le stesse cose di prima. Si aggiorna a ogni giro di lavoro (punto 7).*
+*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 29 novembre, con le otto fasi della versione per Windows fatte (il codice diviso fra Mac, Windows e parte comune; lo script d'installazione per il PC). L'app installata sul Mac è la build 136: rispetto alla 100 importa anche da Edge e l'anteprima delle schede non sparisce più arrivando da un'altra scheda; il resto è uguale. Si aggiorna a ogni giro di lavoro (punto 7).*
 
 Questo documento serve a chi prende in mano Sail senza averne seguito la storia: una persona, un'altra sessione, un'altra IA. Dopo averlo letto si deve sapere:
 - che cos'è Sail, per chi è e perché esiste;
@@ -83,7 +83,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 94 al 28 novembre notte; il numero di build è il numero di commit, e l'app installata è la build 93 (con la fase 1 per Windows, che sul Mac non cambia nulla) |
+| Commit | 137 al 29 novembre; il numero di build è il numero di commit, e l'app installata è la build 136 (con le otto fasi per Windows) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
