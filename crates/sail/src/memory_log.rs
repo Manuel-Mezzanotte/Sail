@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::App;
-use platform::processes::{self, Breakdown, ProcessMemory};
+use platform::processes::{self, Breakdown, ProcessKind, ProcessMemory};
 use serde::Serialize;
 
 use crate::library;
@@ -164,28 +164,24 @@ fn sample(
     uptime: Duration,
     pressure: String,
 ) -> Sample {
-    let sum = |kind: &str| -> u64 {
+    let sum = |kind: ProcessKind| -> u64 {
         processes
             .iter()
-            .filter(|process| process.name.contains(kind))
+            .filter(|process| process.kind == kind)
             .map(|process| process.footprint)
             .sum()
     };
     let by_pid: HashMap<i32, u64> = processes.iter().map(|process| (process.pid, process.footprint)).collect();
-    let own = processes
-        .iter()
-        .filter(|process| !process.name.starts_with("com.apple.WebKit"))
-        .map(|process| process.footprint)
-        .sum();
+    let own = sum(ProcessKind::Sail);
     let tabs_awake = tabs.iter().filter(|tab| tab.awake).count();
     Sample {
         time: local_time(),
         uptime_minutes: uptime.as_secs() / 60,
         total_mb: mb(processes.iter().map(|process| process.footprint).sum()),
         sail_mb: mb(own),
-        pages_mb: mb(sum("WebContent")),
-        gpu_mb: mb(sum("WebKit.GPU")),
-        network_mb: mb(sum("WebKit.Networking")),
+        pages_mb: mb(sum(ProcessKind::Pages)),
+        gpu_mb: mb(sum(ProcessKind::Graphics)),
+        network_mb: mb(sum(ProcessKind::Network)),
         sail_graphics_mb: mb(breakdown.graphics),
         sail_iosurface_mb: mb(breakdown.iosurface),
         sail_iosurface_reclaimable_mb: mb(breakdown.iosurface_reclaimable),
@@ -288,11 +284,11 @@ mod tests {
     fn a_sample_adds_up_and_names_the_heaviest_page() {
         const M: u64 = 1024 * 1024;
         let processes = [
-            ProcessMemory { pid: 1, name: "sail".into(), footprint: 150 * M },
-            ProcessMemory { pid: 2, name: "com.apple.WebKit.WebContent".into(), footprint: 600 * M },
-            ProcessMemory { pid: 3, name: "com.apple.WebKit.WebContent".into(), footprint: 80 * M },
-            ProcessMemory { pid: 4, name: "com.apple.WebKit.GPU".into(), footprint: 30 * M },
-            ProcessMemory { pid: 5, name: "com.apple.WebKit.Networking".into(), footprint: 10 * M },
+            ProcessMemory { pid: 1, name: "sail".into(), kind: ProcessKind::Sail, footprint: 150 * M },
+            ProcessMemory { pid: 2, name: "com.apple.WebKit.WebContent".into(), kind: ProcessKind::Pages, footprint: 600 * M },
+            ProcessMemory { pid: 3, name: "com.apple.WebKit.WebContent".into(), kind: ProcessKind::Pages, footprint: 80 * M },
+            ProcessMemory { pid: 4, name: "com.apple.WebKit.GPU".into(), kind: ProcessKind::Graphics, footprint: 30 * M },
+            ProcessMemory { pid: 5, name: "com.apple.WebKit.Networking".into(), kind: ProcessKind::Network, footprint: 10 * M },
         ];
         let tabs = vec![
             tab("youtube.com", true, Some(2)),

@@ -1,12 +1,12 @@
 //! The memory and the time of the processor of Sail's processes, as Task
-//! Manager counts them. WebView2's own processes (one browser, one GPU,
-//! one per site…) join the list with phase 7 of `docs/PIANO-WINDOWS.md`.
+//! Manager counts them: Sail's own and WebView2's (the browser, the pages,
+//! the GPU, the utilities), which WebView2 lists.
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-pub use sail_web::processes::{Breakdown, ProcessMemory};
+pub use sail_web::processes::{Breakdown, ProcessKind, ProcessMemory};
 
 fn with_process<T>(pid: i32, read: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
     // SAFETY: a handle opened to read, closed after.
@@ -42,10 +42,23 @@ pub fn cpu_time(pid: i32) -> Option<u64> {
     })
 }
 
-/// Sail's processes with their memory: for now Sail's own.
+/// Sail and the WebView2 processes working for it, the largest first.
 pub fn app_processes() -> Vec<ProcessMemory> {
     let pid = std::process::id() as i32;
-    vec![ProcessMemory { pid, name: "sail".into(), footprint: footprint(pid).unwrap_or_default() }]
+    let mut processes = vec![ProcessMemory { pid, name: "sail".into(), kind: ProcessKind::Sail, footprint: footprint(pid).unwrap_or_default() }];
+    for (pid, kind) in crate::page::engine_processes() {
+        let (name, kind) = match kind {
+            "renderer" => ("msedgewebview2 (pagine)", ProcessKind::Pages),
+            "gpu" => ("msedgewebview2 (grafica)", ProcessKind::Graphics),
+            "browser" => ("msedgewebview2 (motore)", ProcessKind::Other),
+            _ => ("msedgewebview2 (servizi)", ProcessKind::Other),
+        };
+        if let Some(footprint) = footprint(pid) {
+            processes.push(ProcessMemory { pid, name: name.into(), kind, footprint });
+        }
+    }
+    processes.sort_by_key(|process| std::cmp::Reverse(process.footprint));
+    processes
 }
 
 /// Sail's own memory by kind: Windows does not tell it this way.

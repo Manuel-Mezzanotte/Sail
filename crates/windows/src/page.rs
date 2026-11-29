@@ -28,7 +28,7 @@ use webview2_com::{
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DownloadStartingEventHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessInfosChangedEventHandler,
     PrintToPdfCompletedHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
@@ -139,6 +139,59 @@ fn read_stream(stream: &windows::Win32::System::Com::IStream) -> Option<Vec<u8>>
     }
 }
 
+/// WebView2's processes working for Sail, with what each does
+/// (`browser`, `renderer`, `gpu`, `utility`), as WebView2 last listed them:
+/// kept here for the memory log, which reads it from another thread.
+static ENGINE_PROCESSES: std::sync::Mutex<Vec<(i32, &'static str)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn engine_processes() -> Vec<(i32, &'static str)> {
+    ENGINE_PROCESSES.lock().map(|list| list.clone()).unwrap_or_default()
+}
+
+/// Keeps the list of WebView2's processes, now and each time it changes.
+fn follow_engine_processes(environment: &ICoreWebView2Environment) {
+    let Ok(environment) = environment.cast::<ICoreWebView2Environment8>() else { return };
+    list_engine_processes(&environment);
+    let handler = ProcessInfosChangedEventHandler::create(Box::new(|environment, _| {
+        if let Some(environment) = environment.and_then(|environment| environment.cast::<ICoreWebView2Environment8>().ok()) {
+            list_engine_processes(&environment);
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: a live environment; the handler lives as long as Sail.
+    let _ = unsafe { environment.add_ProcessInfosChanged(&handler, &mut token) };
+}
+
+fn list_engine_processes(environment: &ICoreWebView2Environment8) {
+    let mut found = Vec::new();
+    // SAFETY: WebView2's list, read in its bounds.
+    unsafe {
+        let Ok(list) = environment.GetProcessInfos() else { return };
+        let mut count = 0;
+        if list.Count(&mut count).is_err() {
+            return;
+        }
+        for index in 0..count {
+            let Ok(process) = list.GetValueAtIndex(index) else { continue };
+            let (mut pid, mut kind) = (0, COREWEBVIEW2_PROCESS_KIND::default());
+            if process.ProcessId(&mut pid).is_err() || process.Kind(&mut kind).is_err() {
+                continue;
+            }
+            let kind = match kind {
+                COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser",
+                COREWEBVIEW2_PROCESS_KIND_RENDERER => "renderer",
+                COREWEBVIEW2_PROCESS_KIND_GPU => "gpu",
+                _ => "utility",
+            };
+            found.push((pid, kind));
+        }
+    }
+    if let Ok(mut list) = ENGINE_PROCESSES.lock() {
+        *list = found;
+    }
+}
+
 /// The environment, once it is ready.
 fn ready_environment() -> Option<ICoreWebView2Environment> {
     ENVIRONMENT.with_borrow(|state| match state {
@@ -171,6 +224,7 @@ fn start_environment() {
         });
         match environment {
             Some(environment) => {
+                follow_engine_processes(&environment);
                 for then in waiting {
                     then(&environment);
                 }

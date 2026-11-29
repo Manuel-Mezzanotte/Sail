@@ -11,7 +11,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::path::Path;
 
-pub use sail_web::processes::{Breakdown, ProcessMemory};
+pub use sail_web::processes::{Breakdown, ProcessKind, ProcessMemory};
 
 unsafe extern "C" {
     fn proc_listallpids(buffer: *mut c_void, size: c_int) -> c_int;
@@ -125,9 +125,21 @@ pub fn app_processes() -> Vec<ProcessMemory> {
             name.starts_with("com.apple.WebKit").then_some((pid, name))
         })
         .filter_map(|(pid, name)| {
+            let kind = if pid == me {
+                ProcessKind::Sail
+            } else if name.contains("WebContent") {
+                ProcessKind::Pages
+            } else if name.contains("GPU") {
+                ProcessKind::Graphics
+            } else if name.contains("Networking") {
+                ProcessKind::Network
+            } else {
+                ProcessKind::Other
+            };
             Some(ProcessMemory {
                 pid,
                 name,
+                kind,
                 footprint: footprint(pid)?,
             })
         })

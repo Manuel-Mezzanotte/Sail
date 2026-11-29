@@ -7,8 +7,25 @@ pub struct ProcessMemory {
     pub pid: i32,
     /// The executable's name: `sail`, `com.apple.WebKit.WebContent`, `msedgewebview2`…
     pub name: String,
-    /// Bytes, as Activity Monitor shows them.
+    /// What it does for Sail, as the memory log adds it up.
+    pub kind: ProcessKind,
+    /// Bytes, as Activity Monitor (or Task Manager) shows them.
     pub footprint: u64,
+}
+
+/// What a process does for Sail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessKind {
+    /// Sail itself.
+    Sail,
+    /// The engine's processes that run the pages.
+    Pages,
+    /// The engine's process that draws.
+    Graphics,
+    /// The engine's process for the network.
+    Network,
+    /// Any other of the engine's processes.
+    Other,
 }
 
 /// Sail's own memory by kind, in bytes (on the Mac from `/usr/bin/footprint`;
