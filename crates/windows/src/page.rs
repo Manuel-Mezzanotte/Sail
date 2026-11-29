@@ -25,6 +25,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler,
+    ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DownloadStartingEventHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
@@ -96,6 +97,14 @@ fn with_environment(then: impl FnOnce(&ICoreWebView2Environment) + 'static) {
     if start {
         start_environment();
     }
+}
+
+/// The environment, once it is ready.
+fn ready_environment() -> Option<ICoreWebView2Environment> {
+    ENVIRONMENT.with_borrow(|state| match state {
+        Some(Environment::Ready(environment)) => Some(environment.clone()),
+        _ => None,
+    })
 }
 
 fn start_environment() {
@@ -818,6 +827,67 @@ impl WebView {
     }
 }
 
+/// WebView2's menu of the right click, in Sail's words: what would open a
+/// window opens a tab, and Edge's own tools (the QR code, sharing, Web
+/// Capture) go, as on the Mac.
+fn adjust_page_menu(inner: &Rc<Inner>, args: &ICoreWebView2ContextMenuRequestedEventArgs) -> windows::core::Result<()> {
+    // SAFETY: the event's arguments, alive through the handler.
+    unsafe {
+        let target = args.ContextMenuTarget()?;
+        let mut has_link = BOOL::default();
+        target.HasLinkUri(&mut has_link)?;
+        let link = if has_link.as_bool() {
+            let mut uri = PWSTR::null();
+            target.LinkUri(&mut uri)?;
+            Some(take_pwstr(uri))
+        } else {
+            None
+        };
+        let items = args.MenuItems()?;
+        let mut count = 0;
+        items.Count(&mut count)?;
+        for index in (0..count).rev() {
+            let item = items.GetValueAtIndex(index)?;
+            let mut name = PWSTR::null();
+            item.Name(&mut name)?;
+            match take_pwstr(name).as_str() {
+                "createQrCode" | "share" | "webCapture" => items.RemoveValueAtIndex(index)?,
+                "openLinkInNewWindow" => {
+                    if let Some(new_tab) = link.as_deref().and_then(|link| new_tab_item(inner, link)) {
+                        items.RemoveValueAtIndex(index)?;
+                        items.InsertValueAtIndex(index, &new_tab)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// «Apri link in una nuova scheda», a menu item of Sail's.
+fn new_tab_item(inner: &Inner, link: &str) -> Option<ICoreWebView2ContextMenuItem> {
+    let environment = ready_environment()?.cast::<ICoreWebView2Environment9>().ok()?;
+    // SAFETY: a live environment; the label lives through the call.
+    let item = unsafe {
+        environment.CreateContextMenuItem(
+            windows::core::w!("Apri link in una nuova scheda"),
+            None::<&windows::Win32::System::Com::IStream>,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        )
+    }
+    .ok()?;
+    let (sink, url) = (inner.sink.clone(), link.to_string());
+    let chosen = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+        sink(WebEvent::OpenTab { url: url.clone(), background: false });
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the item is Sail's; the handler lives as long as it.
+    unsafe { item.add_CustomItemSelected(&chosen, &mut token) }.ok()?;
+    Some(item)
+}
+
 /// Asks WebView2 for every request the page makes, once the page has the
 /// adblock's engines: the requests of its frames and workers too where
 /// WebView2 can tell them.
@@ -1309,11 +1379,7 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                 if !blocked {
                     return Ok(());
                 }
-                let environment = ENVIRONMENT.with_borrow(|state| match state {
-                    Some(Environment::Ready(environment)) => Some(environment.clone()),
-                    _ => None,
-                });
-                if let Some(environment) = environment {
+                if let Some(environment) = ready_environment() {
                     let response = environment.CreateWebResourceResponse(None, 403, windows::core::w!("Blocked"), windows::core::w!(""))?;
                     args.SetResponse(&response)?;
                     let host = url::Url::parse(&url).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
@@ -1440,6 +1506,17 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
             })),
             &mut token,
         )?;
+        // The menu of the right click, in Sail's words.
+        if let Ok(view11) = view.cast::<ICoreWebView2_11>() {
+            let tab = weak.clone();
+            view11.add_ContextMenuRequested(
+                &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                    let (Some(inner), Some(args)) = (tab.upgrade(), args) else { return Ok(()) };
+                    adjust_page_menu(&inner, &args)
+                })),
+                &mut token,
+            )?;
+        }
         // A response that becomes a download goes to Sail's panel.
         if let Ok(view4) = view.cast::<ICoreWebView2_4>() {
             let tab = weak.clone();
