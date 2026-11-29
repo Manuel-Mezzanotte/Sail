@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Prova B</title></head>
+<body style="font:28px sans-serif"><p id="esito">B aperta.</p>
+<script>
+if (window.opener) { window.opener.postMessage('dalla finestrella', '*'); document.getElementById('esito').textContent = 'B: window.opener c\'è, risposta mandata.'; }
+else { document.getElementById('esito').textContent = 'B: nessun window.opener.'; }
+</script></body></html>

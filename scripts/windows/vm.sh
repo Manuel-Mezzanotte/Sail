@@ -14,11 +14,13 @@
 #   scripts/windows/vm.sh try-setup            the tasks and the trial scripts, once
 #   scripts/windows/vm.sh try [address]        stop the trial Sail, start it again
 #   scripts/windows/vm.sh do <command>...      a debug command (debug-commands)
-#   scripts/windows/vm.sh input "click 900 600" "key ctrl+t" "type ciao" "wait 500"
+#   scripts/windows/vm.sh input "click 900 600" "rightclick 900 600" "key ctrl+t" "type ciao" "wait 500"
 #   scripts/windows/vm.sh shot <file.png>      a picture of the desktop, to the Mac
 #   scripts/windows/vm.sh windows              Sail's windows, where they are
 #   scripts/windows/vm.sh log [lines]          the end of the trial's log
 #   scripts/windows/vm.sh stop                 stop the trial Sail
+#   scripts/windows/vm.sh serve                the trial pages on http://localhost:8123/
+#                                              (prova/pagine, and a slow download)
 #
 # The copy keeps each file's time, so cargo rebuilds only what changed, and
 # files gone from the Mac are taken away in the copy too (target stays).
@@ -56,13 +58,14 @@ sync)
     ;;
 try-setup)
     sync
-    remote 'New-Item -ItemType Directory -Force C:\src\prova\dati | Out-Null
-Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Force
+    remote 'New-Item -ItemType Directory -Force C:\src\prova\dati, C:\src\prova\pagine | Out-Null
+Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Recurse -Force
 $quiet = "conhost.exe --headless powershell -NoProfile -ExecutionPolicy Bypass"
 schtasks /Create /TN SailProva /TR "C:\src\prova\avvia.cmd" /SC ONCE /ST 23:59 /IT /F | Out-Null
 schtasks /Create /TN SailFoto /TR "$quiet -File C:\src\prova\foto.ps1" /SC ONCE /ST 23:59 /IT /F | Out-Null
 schtasks /Create /TN SailFinestre /TR "$quiet -Command & C:\src\prova\finestre.ps1 > C:\src\prova\finestre.txt" /SC ONCE /ST 23:59 /IT /F | Out-Null
 schtasks /Create /TN SailInput /TR "$quiet -File C:\src\prova\input.ps1" /SC ONCE /ST 23:59 /IT /RL HIGHEST /F | Out-Null
+schtasks /Create /TN SailServer /TR "$quiet -File C:\src\prova\server.ps1" /SC ONCE /ST 23:59 /IT /RL HIGHEST /F | Out-Null
 "pronto"'
     exit 0
     ;;
@@ -104,6 +107,13 @@ stop)
     remote "$stop_trial; 'fermata'"
     exit 0
     ;;
+serve)
+    sync
+    remote 'Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Recurse -Force
+schtasks /Run /TN SailServer | Out-Null; Start-Sleep 2
+(Invoke-WebRequest http://localhost:8123/b.html -UseBasicParsing).StatusCode'
+    exit 0
+    ;;
 --no-sync)
     shift
     ;;
@@ -112,5 +122,5 @@ stop)
     ;;
 esac
 
-[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | do | input | shot | windows | log | stop | [--no-sync] <command>" >&2; exit 2; }
+[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | do | input | shot | windows | log | stop | serve | [--no-sync] <command>" >&2; exit 2; }
 ssh -o BatchMode=yes "$HOST" "Set-Location C:\\src\\Sail; $*; exit \$LASTEXITCODE"

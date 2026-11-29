@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Prova A</title>
+<style>body{margin:0;font:28px sans-serif}a,button{display:block;box-sizing:border-box;width:100%;height:200px;font:28px sans-serif;border:0;border-bottom:2px solid #999;background:#eef;text-align:center;line-height:200px;color:#003}</style></head>
+<body>
+<a href="b.html" target="_blank">1. Link in una scheda nuova (target=_blank)</a>
+<button onclick="window.open('b.html', 'finestrella', 'width=500,height=400')">2. Finestrella con window.open</button>
+<a href="https://example.com/?utm_source=prova&amp;id=7">3. Link con utm_source</a>
+<button onclick="navigator.geolocation.getCurrentPosition(p => document.title = 'posizione ok', e => document.title = 'posizione no: ' + e.code)">4. Chiedi la posizione</button>
+<p>Vela vela vela, la parola da cercare.</p>
+<script>window.addEventListener('message', e => { document.title = 'risposta: ' + e.data; });</script>
+</body></html>

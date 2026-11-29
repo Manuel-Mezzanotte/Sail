@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Download</title>
+<style>body{margin:0;font:28px sans-serif}a,button{display:block;box-sizing:border-box;width:100%;height:160px;font:28px sans-serif;border:0;border-bottom:2px solid #999;background:#eef;text-align:center;line-height:160px;color:#003}</style></head>
+<body>
+<a href="data:text/plain;charset=utf-8,ciao%20da%20Sail" download="prova.txt">1. Scarica prova.txt (data:)</a>
+<button onclick="const a = document.createElement('a'); a.href = window.URL.createObjectURL(new Blob(['x'.repeat(200000)])); a.download = 'grande.bin'; document.body.appendChild(a); a.click(); a.remove()">2. Scarica grande.bin (blob, fatto al clic)</button>
+<a href="/lento.bin">3. Scarica lento.bin (20 MB, lento: per pausa e ripresa)</a>
+<video id="video" src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" controls style="width:100%;height:300px"></video>
+</body></html>
