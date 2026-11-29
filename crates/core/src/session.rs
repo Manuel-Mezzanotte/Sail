@@ -34,9 +34,13 @@ pub struct SavedWindow {
     /// A favorite was selected last, rather than a tab of the space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_favorite: Option<usize>,
-    /// Where the window stood: left, top, width, height, in points.
+    /// Where the window stood: left, top, width, height, in points (for a
+    /// maximized window, where it goes back to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<[f32; 4]>,
+    /// The window filled the screen (maximized, on Windows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -102,6 +106,7 @@ impl SavedWindow {
             current_space: 0,
             selected_favorite: None,
             bounds: None,
+            maximized: false,
         }
     }
 
@@ -156,6 +161,7 @@ impl Session {
                 current_space: session.current_space,
                 selected_favorite: session.selected_favorite.take(),
                 bounds: None,
+                maximized: false,
             });
         }
         if session.windows.is_empty() {
@@ -211,6 +217,7 @@ mod tests {
                     current_space: 1,
                     selected_favorite: Some(0),
                     bounds: Some([100., 80., 1320., 860.]),
+                    maximized: false,
                 },
                 SavedWindow::empty(),
             ],

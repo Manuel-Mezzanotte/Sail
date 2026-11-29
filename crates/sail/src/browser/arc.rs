@@ -124,6 +124,7 @@ impl Browser {
             current_space: 0,
             selected_favorite: None,
             bounds: None,
+            maximized: false,
         };
         self.quiet_close = true;
         self.close_tab(action.0, window, cx);

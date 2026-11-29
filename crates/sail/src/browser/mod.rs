@@ -614,7 +614,10 @@ pub fn open_window(
             appears_transparent: true,
             traffic_light_position: Some(point(px(16.), px(16.))),
         }),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // GPUI's own way to put a window back, maximized or not: what it
+        // gives with `window_bounds` (on Windows `bounds` and a window
+        // reopened from it drift apart by the window's invisible border).
+        window_bounds: Some(if saved.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         window_min_size: Some(size(px(640.), px(420.))),
         ..Default::default()
     };
@@ -755,8 +758,9 @@ pub struct Browser {
     events: mpsc::UnboundedSender<WebEvent>,
     /// Where the page panel was last laid out, for pages shown later.
     content: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Where the window is on screen, to reopen it there.
-    bounds: Bounds<Pixels>,
+    /// Where the window is on screen, to reopen it there, as GPUI gives it
+    /// back (maximized, the place it returns to).
+    bounds: WindowBounds,
     /// The last tabs closed, the latest at the end.
     closed: Vec<ClosedTab>,
     dirty: bool,
@@ -801,7 +805,7 @@ impl Browser {
                 this.sync_favorites(window, cx)
             }),
             cx.observe_window_bounds(window, |this, window, _| {
-                this.bounds = window.bounds();
+                this.bounds = window.window_bounds();
                 this.dirty = true;
             }),
             cx.observe_global_in::<SiteStore>(window, |this, _, cx| {
@@ -905,7 +909,7 @@ impl Browser {
             visible: true,
             events,
             content: Rc::default(),
-            bounds: window.bounds(),
+            bounds: window.window_bounds(),
             closed: Vec::new(),
             dirty: false,
             _subscriptions: subscriptions,
@@ -1378,12 +1382,16 @@ impl Browser {
                 .collect(),
             current_space: self.current,
             selected_favorite,
-            bounds: Some([
-                f32::from(self.bounds.origin.x),
-                f32::from(self.bounds.origin.y),
-                f32::from(self.bounds.size.width),
-                f32::from(self.bounds.size.height),
-            ]),
+            bounds: {
+                let place = self.bounds.get_bounds();
+                Some([
+                    f32::from(place.origin.x),
+                    f32::from(place.origin.y),
+                    f32::from(place.size.width),
+                    f32::from(place.size.height),
+                ])
+            },
+            maximized: matches!(self.bounds, WindowBounds::Maximized(_)),
         }
     }
 
