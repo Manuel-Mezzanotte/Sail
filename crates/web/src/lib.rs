@@ -7,6 +7,7 @@
 //! app reads them through `platform::…` and never asks which system it is.
 
 pub mod extensions;
+pub mod pages;
 pub mod processes;
 pub mod scripts;
 
