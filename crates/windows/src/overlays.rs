@@ -10,6 +10,9 @@ use std::ptr::NonNull;
 
 use image::imageops::FilterType;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CLIP_DEFAULT_PRECIS,
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_END_ELLIPSIS,
@@ -38,6 +41,12 @@ pub fn attach_overlay(parent: NonNull<c_void>, child: NonNull<c_void>, focus: bo
     // overlay the keyboard when it asked for it.
     unsafe {
         SetWindowLongPtrW(child, GWLP_HWNDPARENT, parent.0 as isize);
+        // Windows 11 draws a thin edge around a window and rounds its
+        // corners: an overlay is clear, its cards have their own.
+        let none = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(child, DWMWA_BORDER_COLOR, (&raw const none).cast(), std::mem::size_of_val(&none) as u32);
+        let square = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(child, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const square).cast(), std::mem::size_of_val(&square) as u32);
     }
     let _ = focus;
 }
