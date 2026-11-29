@@ -2,9 +2,9 @@
 //! starts a moment later (`later`), outside GPUI's update, because a dialog
 //! of Windows runs a message loop of its own while it waits.
 //!
-//! For now they are Windows' message boxes, with its own buttons; Sail's
-//! own words on the buttons come with the task dialogs (phase 7 of
-//! `docs/PIANO-WINDOWS.md`). «Salva con nome» is Windows' own.
+//! They are Windows' task dialogs, with Sail's own words on the buttons and
+//! the box to remember a site's answer; Windows' message box stands in if
+//! a task dialog cannot open. «Salva con nome» is Windows' own.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -12,11 +12,14 @@ use std::ptr::NonNull;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IBindCtx};
+use windows::Win32::UI::Controls::{
+    TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
+};
 use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDCANCEL, IDNO, IDOK, IDYES, MB_ICONQUESTION, MB_OKCANCEL, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_STYLE, MessageBoxW,
 };
-use windows::core::HSTRING;
+use windows::core::{BOOL, HSTRING, PCWSTR};
 
 use crate::later::later;
 
@@ -36,11 +39,56 @@ fn message_box(window: HWND, title: &str, message: &str, style: MESSAGEBOX_STYLE
     unsafe { MessageBoxW(Some(window), &HSTRING::from(message), &HSTRING::from(title), style) }.0
 }
 
+/// The first button's number in a task dialog; the others follow.
+const FIRST_BUTTON: i32 = 100;
+
+/// A task dialog over `window`: the question, its explanation, Sail's
+/// buttons, and a box to tick when `remember` names one. Gives the button
+/// chosen (`None` if the dialog was closed) and the box, or `Err` when a
+/// task dialog cannot open here.
+fn task_dialog(window: HWND, title: &str, message: &str, buttons: &[&str], remember: Option<&str>) -> Result<(Option<usize>, bool), ()> {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (caption, title, message) = (wide("Sail"), wide(title), wide(message));
+    let labels: Vec<Vec<u16>> = buttons.iter().map(|label| wide(label)).collect();
+    let choices: Vec<TASKDIALOG_BUTTON> = labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| TASKDIALOG_BUTTON { nButtonID: FIRST_BUTTON + index as i32, pszButtonText: PCWSTR(label.as_ptr()) })
+        .collect();
+    let remember = remember.map(wide);
+    let config = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: window,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        pszWindowTitle: PCWSTR(caption.as_ptr()),
+        pszMainInstruction: PCWSTR(title.as_ptr()),
+        pszContent: PCWSTR(message.as_ptr()),
+        cButtons: choices.len() as u32,
+        pButtons: choices.as_ptr(),
+        nDefaultButton: FIRST_BUTTON,
+        pszVerificationText: remember.as_ref().map_or(PCWSTR::null(), |text| PCWSTR(text.as_ptr())),
+        ..Default::default()
+    };
+    let (mut chosen, mut ticked) = (0, BOOL::default());
+    // SAFETY: the dialog's strings and buttons live through the call, which
+    // waits for the answer; the window is Sail's.
+    unsafe { TaskDialogIndirect(&config, Some(&mut chosen), None, Some(&mut ticked)) }.map_err(|_| ())?;
+    let index = usize::try_from(chosen - FIRST_BUTTON).ok().filter(|index| *index < buttons.len());
+    Ok((index, ticked.as_bool()))
+}
+
 /// A question with one action and Annulla; `done` gets whether the action
 /// was chosen.
 pub fn confirm_action(window: &HostWindow, title: &str, message: &str, action: &str, done: impl FnOnce(bool) + 'static) {
-    let (window, title, message) = (window.0.0 as usize, title.to_string(), format!("{message}\n\nOK: {action}"));
-    later(move || done(message_box(HWND(window as *mut c_void), &title, &message, MB_OKCANCEL | MB_ICONQUESTION) == IDOK.0));
+    let (window, title, message, action) = (window.0.0 as usize, title.to_string(), message.to_string(), action.to_string());
+    later(move || {
+        let window = HWND(window as *mut c_void);
+        let chosen = match task_dialog(window, &title, &message, &[&action, "Annulla"], None) {
+            Ok((chosen, _)) => chosen == Some(0),
+            Err(()) => message_box(window, &title, &format!("{message}\n\nOK: {action}"), MB_OKCANCEL | MB_ICONQUESTION) == IDOK.0,
+        };
+        done(chosen);
+    });
 }
 
 /// A question with up to three answers; `done` gets the one chosen, `None`
@@ -53,13 +101,19 @@ pub fn choose_among(
     answers: &[&str],
     done: impl FnOnce(Option<usize>) + 'static,
 ) {
-    let buttons = ["Sì", "No", "Annulla"];
-    let legend: Vec<String> =
-        answers.iter().zip(buttons).map(|(answer, button)| format!("{button}: {answer}")).collect();
-    let style = if answers.len() > 2 { MB_YESNOCANCEL } else { MB_YESNO };
-    let (window, title, message) = (window.0.0 as usize, title.to_string(), format!("{message}\n\n{}", legend.join("\n")));
+    let answers: Vec<String> = answers.iter().map(|answer| answer.to_string()).collect();
+    let (window, title, message) = (window.0.0 as usize, title.to_string(), message.to_string());
     later(move || {
-        let chosen = message_box(HWND(window as *mut c_void), &title, &message, style | MB_ICONQUESTION);
+        let window = HWND(window as *mut c_void);
+        let labels: Vec<&str> = answers.iter().map(String::as_str).collect();
+        if let Ok((chosen, _)) = task_dialog(window, &title, &message, &labels, None) {
+            return done(chosen);
+        }
+        // Windows' message box: Sì, No and Annulla stand for the answers.
+        let buttons = ["Sì", "No", "Annulla"];
+        let legend: Vec<String> = answers.iter().zip(buttons).map(|(answer, button)| format!("{button}: {answer}")).collect();
+        let style = if answers.len() > 2 { MB_YESNOCANCEL } else { MB_YESNO };
+        let chosen = message_box(window, &title, &format!("{message}\n\n{}", legend.join("\n")), style | MB_ICONQUESTION);
         done(match chosen {
             id if id == IDYES.0 => Some(0),
             id if id == IDNO.0 => Some(1),
@@ -121,8 +175,8 @@ fn free_name(folder: &std::path::Path, name: &str) -> PathBuf {
         .unwrap_or(path)
 }
 
-/// Asks about a site: `allow` or `deny`. Windows' message box has no box
-/// to tick, so the answer is not remembered for now.
+/// Asks about a site: `allow` or `deny`, and whether to remember the answer
+/// for the site.
 pub fn ask(
     host: NonNull<c_void>,
     title: &str,
@@ -132,9 +186,16 @@ pub fn ask(
     done: impl FnOnce(Answer) + 'static,
 ) {
     let window = crate::hwnd(host).0 as usize;
-    let (title, message) = (title.to_string(), format!("{message}\n\nSì: {allow}\nNo: {deny}"));
+    let (title, message, allow, deny) = (title.to_string(), message.to_string(), allow.to_string(), deny.to_string());
     later(move || {
-        let allowed = message_box(HWND(window as *mut c_void), &title, &message, MB_YESNO | MB_ICONQUESTION) == IDYES.0;
-        done(Answer { allowed, remember: false });
+        let window = HWND(window as *mut c_void);
+        let answer = match task_dialog(window, &title, &message, &[&allow, &deny], Some("Ricorda la scelta per questo sito")) {
+            Ok((chosen, remember)) => Answer { allowed: chosen == Some(0), remember: remember && chosen.is_some() },
+            Err(()) => Answer {
+                allowed: message_box(window, &title, &format!("{message}\n\nSì: {allow}\nNo: {deny}"), MB_YESNO | MB_ICONQUESTION) == IDYES.0,
+                remember: false,
+            },
+        };
+        done(answer);
     });
 }
