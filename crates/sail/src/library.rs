@@ -199,10 +199,15 @@ pub fn open_launcher(cx: &mut App) {
     }
     let Some(browser) = front_browser(cx) else { return };
     let handle = browser.read(cx).window_handle();
-    let _ = handle.update(cx, |_, window, cx| {
-        window.activate_window();
-        browser.update(cx, |browser, cx| browser.open_palette(crate::browser::PaletteMode::Launcher, window, cx));
-    });
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    // The bar opens once the window is in front: on Windows it comes forward
+    // a moment later, and a bar already open would close as it does.
+    cx.spawn(async move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            browser.update(cx, |browser, cx| browser.open_palette(crate::browser::PaletteMode::Launcher, window, cx));
+        });
+    })
+    .detach();
 }
 
 /// The browser of the window in front, or of the last one opened.
