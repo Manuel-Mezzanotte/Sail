@@ -15,8 +15,13 @@ thread_local! {
 
 /// Runs `work` on the main thread once the current message is handled.
 pub fn later(work: impl FnOnce() + 'static) {
+    after(0, work);
+}
+
+/// Runs `work` on the main thread in `millis` milliseconds.
+pub fn after(millis: u32, work: impl FnOnce() + 'static) {
     // SAFETY: a thread timer with a callback; the id it returns is the key.
-    let id = unsafe { SetTimer(None, 0, 0, Some(fire)) };
+    let id = unsafe { SetTimer(None, 0, millis, Some(fire)) };
     if id == 0 {
         work();
         return;

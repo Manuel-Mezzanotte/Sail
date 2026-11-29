@@ -26,7 +26,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DownloadStartingEventHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
     PrintToPdfCompletedHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
@@ -41,6 +41,10 @@ use sail_core::navigation::Failure;
 use sail_core::sites::Permission;
 
 use crate::{PermissionRequest, Sink, WebEvent, parse_login, parse_media, parse_message, scripts};
+
+/// How long a navigation cut off waits for a download before its error
+/// page, in milliseconds.
+const CUT_OFF_WAIT: u32 = 400;
 
 /// How Sail's scripts reach Sail on Windows. (They share the page's own
 /// world here: an isolated world comes with the developer tools' protocol.)
@@ -280,6 +284,10 @@ struct Inner {
     /// site), and the ids WebView2 gave them.
     scriptlets: Cell<bool>,
     scriptlet_ids: RefCell<Vec<String>>,
+    /// A navigation cut off, waiting a moment before its error page: when
+    /// a response becomes a download, WebView2 cuts the navigation first
+    /// and tells of the download after, and the page should stay.
+    cut_off: RefCell<Option<String>>,
 }
 
 impl Drop for Inner {
@@ -357,6 +365,7 @@ impl WebView {
             page_url: RefCell::new(String::new()),
             scriptlets: Cell::new(true),
             scriptlet_ids: RefCell::new(Vec::new()),
+            cut_off: RefCell::new(None),
         });
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
@@ -570,7 +579,10 @@ impl WebView {
     }
 
     /// Goes on with a paused download (phase 5).
-    pub fn resume_download(&self, _data: &[u8], _id: u64, _sink: Sink) {}
+    /// Starts a paused download again; `sink` hears it as `id`.
+    pub fn resume_download(&self, _data: &[u8], id: u64, sink: Sink) {
+        crate::downloads::resume(id, &sink);
+    }
 
     /// A small picture of the page (phase 5, for the tabs' previews).
     pub fn snapshot(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
@@ -1211,7 +1223,19 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                             view.Navigate(&HSTRING::from(failing.replacen("https://", "http://", 1)))?;
                         } else if !failing.is_empty() {
                             let page = sail_core::navigation::error_page(failure, &failing, &format!("WebView2: {}", status_name(status)));
-                            show_own_page(&inner, &page, Some(failing));
+                            if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
+                                // Perhaps a download: its page a moment later.
+                                *inner.cut_off.borrow_mut() = Some(failing.clone());
+                                let tab = Rc::downgrade(&inner);
+                                crate::later::after(CUT_OFF_WAIT, move || {
+                                    let Some(inner) = tab.upgrade() else { return };
+                                    if inner.cut_off.borrow_mut().take().as_deref() == Some(failing.as_str()) {
+                                        show_own_page(&inner, &page, Some(failing));
+                                    }
+                                });
+                            } else {
+                                show_own_page(&inner, &page, Some(failing));
+                            }
                         }
                     }
                 }
@@ -1391,6 +1415,29 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
             })),
             &mut token,
         )?;
+        // A response that becomes a download goes to Sail's panel.
+        if let Ok(view4) = view.cast::<ICoreWebView2_4>() {
+            let tab = weak.clone();
+            view4.add_DownloadStarting(
+                &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                    let (Some(inner), Some(args)) = (tab.upgrade(), args) else { return Ok(()) };
+                    // The navigation it ends was no failure: the page stays,
+                    // and its requests still come from its address.
+                    if inner.cut_off.borrow_mut().take().is_some()
+                        && let Some(view) = inner.view.borrow().clone()
+                    {
+                        let mut source = PWSTR::null();
+                        view.Source(&mut source)?;
+                        *inner.page_url.borrow_mut() = take_pwstr(source);
+                    }
+                    if let Err(error) = crate::downloads::starting(&args, inner.tab, inner.host, &inner.sink) {
+                        eprintln!("sail: il download non parte: {error}");
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
         // Sail's shortcuts while the page has the keyboard: WebView2 hears
         // the keys first, so the ones that may be Sail's go to the window,
         // which runs them as GPUI would.

@@ -7,10 +7,12 @@
 //! `docs/PIANO-WINDOWS.md`).
 
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IBindCtx};
+use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDCANCEL, IDNO, IDOK, IDYES, MB_ICONQUESTION, MB_OKCANCEL, MB_YESNO, MB_YESNOCANCEL, MESSAGEBOX_STYLE, MessageBoxW,
 };
@@ -67,14 +69,40 @@ pub fn choose_among(
     });
 }
 
-/// Keeps `data` as a file named `name` in the downloads' folder, under the
-/// first free name, and shows it.
-pub fn save_data(_window: &HostWindow, name: &str, data: Vec<u8>) {
-    let folder = crate::downloads_dir();
-    let path = free_name(&folder, name);
-    if std::fs::write(&path, data).is_ok() {
-        crate::files::reveal(&path);
+/// Windows' «Salva con nome», starting from `suggested` (its folder and its
+/// name): the path chosen, `None` if it was closed. It waits, so it runs
+/// from `later`.
+pub(crate) fn save_path(owner: HWND, suggested: &Path) -> Option<PathBuf> {
+    // SAFETY: Windows' own dialog, owned by Sail's window; the strings live
+    // through the calls and the path it returns is freed after reading.
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        if let Some(name) = suggested.file_name() {
+            let _ = dialog.SetFileName(&HSTRING::from(name));
+        }
+        if let Some(folder) = suggested.parent()
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None::<&IBindCtx>)
+        {
+            let _ = dialog.SetFolder(&item);
+        }
+        dialog.Show(Some(owner)).ok()?;
+        let chosen = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = chosen.to_string().ok();
+        CoTaskMemFree(Some(chosen.0 as *const c_void));
+        path.map(PathBuf::from)
     }
+}
+
+/// Keeps `data` as a file, where the author says in «Salva con nome»
+/// (starting from the downloads' folder, under the first free name).
+pub fn save_data(window: &HostWindow, name: &str, data: Vec<u8>) {
+    let suggested = free_name(&crate::downloads_dir(), name);
+    let window = window.0.0 as usize;
+    later(move || {
+        if let Some(path) = save_path(HWND(window as *mut c_void), &suggested) {
+            let _ = std::fs::write(path, data);
+        }
+    });
 }
 
 fn free_name(folder: &std::path::Path, name: &str) -> PathBuf {
