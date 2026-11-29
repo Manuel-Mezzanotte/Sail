@@ -38,3 +38,13 @@ pub fn to_jpeg(source: &Path, out: &Path, largest: u32) -> bool {
 pub fn app_icon(_app: &Path, _out: &Path) -> bool {
     false
 }
+
+/// A page's picture made small for the tabs' previews: WebView2's `jpeg`
+/// as a PNG `width` pixels wide.
+pub(crate) fn preview_png(jpeg: &[u8], width: u32) -> Option<Vec<u8>> {
+    let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
+    let small = picture.resize(width, u32::MAX, FilterType::Triangle);
+    let mut png = Vec::new();
+    small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
+}

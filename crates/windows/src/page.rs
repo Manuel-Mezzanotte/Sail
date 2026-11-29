@@ -23,7 +23,7 @@ use std::rc::{Rc, Weak};
 use sail_core::{MediaState, TabId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler, CapturePreviewCompletedHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler,
     ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
@@ -36,6 +36,7 @@ use webview2_com::{
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
 use sail_core::navigation::Failure;
@@ -46,6 +47,13 @@ use crate::{PermissionRequest, Sink, WebEvent, parse_login, parse_media, parse_m
 /// How long a navigation cut off waits for a download before its error
 /// page, in milliseconds.
 const CUT_OFF_WAIT: u32 = 400;
+
+/// How long a page asked to hide waits for its capture, at most, in
+/// milliseconds.
+const CAPTURE_WAIT: u32 = 300;
+
+/// The width of the tabs' pictures, in pixels.
+const SNAPSHOT_WIDTH: u32 = 560;
 
 /// How Sail's scripts reach Sail on Windows. (They share the page's own
 /// world here: an isolated world comes with the developer tools' protocol.)
@@ -96,6 +104,39 @@ fn with_environment(then: impl FnOnce(&ICoreWebView2Environment) + 'static) {
     }
     if start {
         start_environment();
+    }
+}
+
+/// Shows or hides the page as Sail last asked.
+fn apply_visible(inner: &Inner) {
+    if let Some(controller) = inner.controller.borrow().as_ref() {
+        // SAFETY: a live controller.
+        let _ = unsafe { controller.SetIsVisible(inner.visible.get()) };
+    }
+}
+
+/// The capture for the preview is over (or took too long): a page that
+/// was asked to hide meanwhile hides now.
+fn captured(inner: &Inner) {
+    inner.capturing.set(false);
+    if inner.hide_pending.replace(false) && !inner.visible.get() {
+        apply_visible(inner);
+    }
+}
+
+/// What a stream in memory holds, from its start.
+fn read_stream(stream: &windows::Win32::System::Com::IStream) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET};
+    // SAFETY: Windows' own stream; the buffer is as large as it says.
+    unsafe {
+        let mut size = 0u64;
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size)).ok()?;
+        stream.Seek(0, STREAM_SEEK_SET, None).ok()?;
+        let mut bytes = vec![0u8; usize::try_from(size).ok()?];
+        let mut read = 0u32;
+        stream.Read(bytes.as_mut_ptr().cast(), u32::try_from(size).ok()?, Some(&mut read)).ok().ok()?;
+        bytes.truncate(read as usize);
+        Some(bytes)
     }
 }
 
@@ -297,6 +338,10 @@ struct Inner {
     /// a response becomes a download, WebView2 cuts the navigation first
     /// and tells of the download after, and the page should stay.
     cut_off: RefCell<Option<String>>,
+    /// The page is being captured for its tab's preview; it was asked to
+    /// hide meanwhile.
+    capturing: Cell<bool>,
+    hide_pending: Cell<bool>,
 }
 
 impl Drop for Inner {
@@ -375,6 +420,8 @@ impl WebView {
             scriptlets: Cell::new(true),
             scriptlet_ids: RefCell::new(Vec::new()),
             cut_off: RefCell::new(None),
+            capturing: Cell::new(false),
+            hide_pending: Cell::new(false),
         });
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
@@ -503,10 +550,14 @@ impl WebView {
     /// Shows or hides the page.
     pub fn set_visible(&self, visible: bool) {
         self.inner.visible.set(visible);
-        if let Some(controller) = self.controller() {
-            // SAFETY: a live controller.
-            let _ = unsafe { controller.SetIsVisible(visible) };
+        // A page hidden while it is being captured may never answer: it
+        // stays a moment longer, until the picture is taken.
+        if !visible && self.inner.capturing.get() {
+            self.inner.hide_pending.set(true);
+            return;
         }
+        self.inner.hide_pending.set(false);
+        apply_visible(&self.inner);
     }
 
     /// Hides the page as a tab is left (on the Mac it fades, for the
@@ -594,8 +645,36 @@ impl WebView {
     }
 
     /// A small picture of the page (phase 5, for the tabs' previews).
+    /// A small picture of the page as it is now, as PNG, for the preview
+    /// of its tab: WebView2's capture, made small.
     pub fn snapshot(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
-        done(None);
+        let Some(view) = self.view() else { return done(None) };
+        // SAFETY: a stream in memory, Windows' own.
+        let Some(stream) = (unsafe { SHCreateMemStream(None) }) else { return done(None) };
+        let done = RefCell::new(Some(done));
+        let written = stream.clone();
+        self.inner.capturing.set(true);
+        let tab = Rc::downgrade(&self.inner);
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            if let Some(inner) = tab.upgrade() {
+                captured(&inner);
+            }
+            let picture = result.ok().and_then(|()| read_stream(&written)).and_then(|jpeg| crate::images::preview_png(&jpeg, SNAPSHOT_WIDTH));
+            if let Some(done) = done.borrow_mut().take() {
+                done(picture);
+            }
+            Ok(())
+        }));
+        // However it goes, a page waiting to hide hides soon.
+        let tab = Rc::downgrade(&self.inner);
+        crate::later::after(CAPTURE_WAIT, move || {
+            if let Some(inner) = tab.upgrade() {
+                captured(&inner);
+            }
+        });
+        // SAFETY: a live view; the stream lives in the handler. If the call
+        // fails the handler goes, and `done` with it, unanswered.
+        let _ = unsafe { view.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler) };
     }
 
     /// The page as a PDF.
