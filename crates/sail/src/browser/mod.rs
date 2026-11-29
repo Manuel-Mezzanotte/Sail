@@ -44,7 +44,6 @@ use gpui::{
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::native_menu::NativeMenu;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use sail_core::session::{SavedSpace, SavedTab, SavedWindow};
 use sail_core::sites::{Permission, site_of, step_zoom};
 use sail_core::sleep::{AwakeTab, Where, tabs_to_sleep};
@@ -772,11 +771,7 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let handle = HasWindowHandle::window_handle(&*window).expect("the window has a handle");
-        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-            panic!("Sail runs on macOS");
-        };
-        let host = appkit.ns_view;
+        let host = crate::overlay::host(window).expect("the window has a native view");
         platform::opt_out_of_restoration(host);
 
         let (events, mut incoming) = mpsc::unbounded::<WebEvent>();

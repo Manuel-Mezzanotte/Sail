@@ -36,7 +36,7 @@ impl Peek {
         cx: &mut Context<Self>,
     ) -> Self {
         let (events, mut incoming) = mpsc::unbounded::<WebEvent>();
-        let web = overlay::ns_view(window).map(|host| {
+        let web = overlay::host(window).map(|host| {
             let web = Rc::new(WebView::new(
                 sail_core::new_tab_id(),
                 host,

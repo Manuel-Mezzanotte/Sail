@@ -1,7 +1,19 @@
-//! Sail, a light personal web browser for macOS.
+//! Sail, a light personal web browser for macOS and Windows.
 //!
-//! GPUI draws the window (tabs, address bar); each page is the system's
-//! `WKWebView`, placed where the window leaves room for it.
+//! GPUI draws the window (tabs, address bar); each page is the system's own
+//! web view (`WKWebView` on the Mac, WebView2 on Windows), placed where the
+//! window leaves room for it.
+
+// On Windows, no console window behind Sail (except while developing).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+// The only place that knows the system: its crate becomes `platform` for
+// the whole app (an `extern crate` at the root joins every module's
+// prelude). Everything else writes `platform::…`.
+#[cfg(target_os = "macos")]
+extern crate sail_macos as platform;
+#[cfg(windows)]
+extern crate sail_windows as platform;
 
 mod adblock;
 mod archive;

@@ -263,3 +263,39 @@ pub fn add_site_app(name: &str, site: &str, url: &str, icon: Option<&std::path::
     }
     Some(app)
 }
+
+#[repr(C)]
+struct Tm {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    mday: i32,
+    mon: i32,
+    year: i32,
+    wday: i32,
+    yday: i32,
+    isdst: i32,
+    gmtoff: i64,
+    zone: *const c_char,
+}
+
+unsafe extern "C" {
+    fn localtime_r(time: *const i64, result: *mut Tm) -> *mut Tm;
+}
+
+/// A moment given in seconds since 1970, in the Mac's time zone.
+pub fn local_time(seconds: i64) -> sail_core::clock::LocalTime {
+    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 1, mon: 0, year: 70, wday: 4, yday: 0, isdst: 0, gmtoff: 0, zone: std::ptr::null() };
+    // SAFETY: both pointers are valid for the call; on failure `tm` keeps
+    // the epoch it was given.
+    unsafe { localtime_r(&seconds, &mut tm) };
+    sail_core::clock::LocalTime {
+        year: tm.year + 1900,
+        month: (tm.mon + 1) as u32,
+        day: tm.mday as u32,
+        weekday: tm.wday as u32,
+        hour: tm.hour as u32,
+        minute: tm.min as u32,
+        second: tm.sec as u32,
+    }
+}

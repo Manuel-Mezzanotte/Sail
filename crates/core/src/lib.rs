@@ -4,6 +4,7 @@
 //! remembered between launches.
 
 pub mod adblock;
+pub mod clock;
 mod address;
 pub mod day;
 pub mod downloads;

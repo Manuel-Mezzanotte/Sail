@@ -51,6 +51,15 @@ pub use sail_web::{
     parse_message, scripts,
 };
 
+/// The window's own view, from GPUI's handle: the `NSView` GPUI draws in,
+/// which holds the pages and owns Sail's sheets and overlays.
+pub fn host_of(handle: raw_window_handle::RawWindowHandle) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+    match handle {
+        raw_window_handle::RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view),
+        _ => None,
+    }
+}
+
 /// Something a page did, with the Mac's own downloads, new pages and
 /// extension requests.
 pub type WebEvent = sail_web::WebEvent<Download, NewPage, extensions::Asked>;

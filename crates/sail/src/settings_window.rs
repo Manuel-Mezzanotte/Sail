@@ -25,7 +25,7 @@ use serde::Deserialize;
 use crate::browser::{ThemeWindow, theme_sample};
 use crate::extensions::{self, Extensions};
 use crate::library::Library;
-use crate::overlay::ns_view;
+use crate::overlay::host;
 use crate::services::{Favicons, HistoryStore};
 use crate::settings::{self, AWAKE_CHOICES, CustomTheme, SLEEP_CHOICES, Settings};
 use crate::sites::{self, SiteStore};
@@ -304,7 +304,7 @@ impl SettingsView {
                 platform::extensions::set_all_sites(&value, !everywhere);
                 cx.refresh_windows();
             }
-            "ext-options" => extensions::open_options(&value, ns_view(window)),
+            "ext-options" => extensions::open_options(&value, host(window)),
             "ext-remove" => {
                 let name = extensions::listed(cx).into_iter().find(|listed| listed.id == value).map(|listed| listed.name);
                 self.remove_extension(value.clone(), name.unwrap_or(value), window, cx);
@@ -329,7 +329,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let Some(sheet_window) = ns_view(window).and_then(platform::dialogs::host_window) else {
+        let Some(sheet_window) = host(window).and_then(platform::dialogs::host_window) else {
             return;
         };
         let app = cx.to_async();

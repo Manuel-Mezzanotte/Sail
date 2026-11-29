@@ -11,15 +11,12 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::HasWindowHandle;
 
-/// A window's `NSView`.
-pub fn ns_view(window: &Window) -> Option<NonNull<c_void>> {
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    match handle.as_raw() {
-        RawWindowHandle::AppKit(appkit) => Some(appkit.ns_view),
-        _ => None,
-    }
+/// A window's own native view (`NSView` on the Mac, `HWND` on Windows),
+/// which holds the pages and owns the sheets and overlays.
+pub fn host(window: &Window) -> Option<NonNull<c_void>> {
+    platform::host_of(HasWindowHandle::window_handle(window).ok()?.as_raw())
 }
 
 /// An open overlay's window.
@@ -96,9 +93,11 @@ pub fn open_over<V: Render + 'static>(
             // none, so the page shows through.
             cx.new(|cx| Root::new(view, window, cx).bg(gpui::transparent_black()))
         })
+        .map_err(|error| eprintln!("sail: the overlay did not open: {error:#}"))
         .ok()?;
     let host = handle
-        .update(cx, |_, window, _| ns_view(window))
+        .update(cx, |_, window, _| host(window))
+        .map_err(|error| eprintln!("sail: the overlay has no native window: {error:#}"))
         .ok()
         .flatten()?;
     platform::overlays::attach_overlay(parent_host, host, focus);
@@ -111,7 +110,7 @@ pub fn open_over<V: Render + 'static>(
 /// bounds in the window and corner radius), dark or light as Sail's
 /// theme: see `platform::overlays::frost`.
 pub fn frost(window: &Window, cards: &[(Bounds<Pixels>, f32)]) {
-    let Some(host) = ns_view(window) else { return };
+    let Some(host) = host(window) else { return };
     let regions: Vec<([f64; 4], f64)> = cards
         .iter()
         .map(|(bounds, radius)| {
