@@ -1866,6 +1866,7 @@ impl Browser {
         // Leaving for another tab, the video can stay in sight in the
         // sidebar instead of the system's window.
         if hide
+            && platform::system::VIDEO_IN_SIDEBAR
             && cx.global::<Settings>().pip_in_sidebar
             && !cx.global::<Settings>().sidebar_hidden
             && !cx.global::<Settings>().sidebar_compact

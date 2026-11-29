@@ -7,6 +7,10 @@
 /// macOS; Sail leaves room for them.
 pub const WINDOW_CONTROLS_ON_LEFT: bool = true;
 
+/// A video can go on in the sidebar, in its page made small (the page lets
+/// the sidebar have the clicks).
+pub const VIDEO_IN_SIDEBAR: bool = true;
+
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;

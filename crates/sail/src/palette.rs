@@ -146,6 +146,11 @@ impl Command {
         Command::Settings,
     ];
 
+    /// Whether the system has it: the video in the sidebar is the Mac's.
+    fn available(self) -> bool {
+        self != Command::SidebarPip || platform::system::VIDEO_IN_SIDEBAR
+    }
+
     fn label(self) -> &'static str {
         match self {
             Command::NewWindow => "Nuova finestra",
@@ -432,7 +437,7 @@ impl Palette {
             }
             let commands = Command::ALL
                 .iter()
-                .filter(|command| matches(&words, command.label(), ""))
+                .filter(|command| command.available() && matches(&words, command.label(), ""))
                 .take(3);
             for command in commands {
                 choices.push(Choice::Command(*command));
@@ -559,7 +564,7 @@ impl Palette {
                 let title = if page.title.is_empty() { pretty_url(&page.url) } else { page.title.clone() };
                 choices.push(Choice::Page { url: page.url, title: title.into(), when: None });
             }
-            for command in Command::ALL.iter().filter(|command| matches(words, command.label(), "")).take(2) {
+            for command in Command::ALL.iter().filter(|command| command.available() && matches(words, command.label(), "")).take(2) {
                 choices.push(Choice::Command(*command));
             }
         }

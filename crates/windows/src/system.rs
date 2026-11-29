@@ -8,6 +8,11 @@ use std::ffi::c_void;
 /// The window's buttons (riduci, ingrandisci, chiudi) are at its top right,
 /// drawn by Sail itself over a strip above the page.
 pub const WINDOW_CONTROLS_ON_LEFT: bool = false;
+
+/// No video in the sidebar: WebView2 keeps the clicks on its page, so the
+/// sidebar could not move or bring back the video. Leaving its tab, a video
+/// goes to Windows' own picture-in-picture window.
+pub const VIDEO_IN_SIDEBAR: bool = false;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 

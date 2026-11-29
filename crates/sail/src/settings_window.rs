@@ -503,38 +503,38 @@ impl SettingsView {
                 .child(sidebar_card("sidebar-icons", "Solo icone", true))
                 .into_any_element(),
         ));
-        blocks.push(section(
-            "Finestra",
-            None,
-            list_card(vec![
-                row(
-                    "Vetro",
-                    Some("La scrivania traspare sfocata dalla barra laterale."),
-                    toggle(
-                        "glass",
-                        settings.glass,
-                        cx.listener(|_, _, _, cx| {
-                            settings::update(cx, |settings| settings.glass = !settings.glass);
-                            settings::apply_theme(cx);
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-                row(
-                    "Video nella barra laterale",
-                    Some("Lasciando la scheda di un video, continua in basso nella barra."),
-                    toggle(
-                        "pip-in-sidebar",
-                        settings.pip_in_sidebar,
-                        cx.listener(|_, _, _, cx| {
-                            settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
-                            crate::menus::refresh(cx);
-                        }),
-                    )
-                    .into_any_element(),
-                ),
-            ]),
-        ));
+        let mut window_rows = vec![
+            row(
+                "Vetro",
+                Some("La scrivania traspare sfocata dalla barra laterale."),
+                toggle(
+                    "glass",
+                    settings.glass,
+                    cx.listener(|_, _, _, cx| {
+                        settings::update(cx, |settings| settings.glass = !settings.glass);
+                        settings::apply_theme(cx);
+                    }),
+                )
+                .into_any_element(),
+            ),
+        ];
+        // The video in the sidebar is the Mac's (`VIDEO_IN_SIDEBAR`).
+        if platform::system::VIDEO_IN_SIDEBAR {
+            window_rows.push(row(
+                "Video nella barra laterale",
+                Some("Lasciando la scheda di un video, continua in basso nella barra."),
+                toggle(
+                    "pip-in-sidebar",
+                    settings.pip_in_sidebar,
+                    cx.listener(|_, _, _, cx| {
+                        settings::update(cx, |settings| settings.pip_in_sidebar = !settings.pip_in_sidebar);
+                        crate::menus::refresh(cx);
+                    }),
+                )
+                .into_any_element(),
+            ));
+        }
+        blocks.push(section("Finestra", None, list_card(window_rows)));
         blocks
     }
 

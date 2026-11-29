@@ -741,8 +741,33 @@ impl WebView {
         }
     }
 
-    /// The picture in picture (phase 5).
-    pub fn set_picture_in_picture(&self, _on: bool) {}
+    /// Sends the watched video to Windows' picture-in-picture window, or
+    /// brings it back; the answer arrives as [`WebEvent::PipResult`]. The
+    /// developer tools' protocol runs the script as if the user had clicked,
+    /// which the window wants. (The main page only: a video in a frame of
+    /// another site stays where it is.)
+    pub fn set_picture_in_picture(&self, on: bool) {
+        let (tab, sink) = (self.inner.tab, self.inner.sink.clone());
+        let Some(view) = self.view() else {
+            sink(WebEvent::PipResult { tab, on, done: false });
+            return;
+        };
+        let parameters = serde_json::json!({
+            "expression": scripts::standard_picture_in_picture(on),
+            "userGesture": true,
+            "awaitPromise": true,
+            "returnByValue": true,
+        })
+        .to_string();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            let moved = result.is_ok()
+                && serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|answer| answer["result"]["value"].as_bool()).unwrap_or(false);
+            sink(WebEvent::PipResult { tab, on, done: moved });
+            Ok(())
+        }));
+        // SAFETY: a live view; the strings live through the call.
+        let _ = unsafe { view.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"), &HSTRING::from(parameters), &handler) };
+    }
 
     pub fn security(&self) -> crate::Security {
         crate::Security::default()

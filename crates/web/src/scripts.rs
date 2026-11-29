@@ -454,6 +454,31 @@ pub fn picture_in_picture(on: bool) -> String {
     )
 }
 
+/// The same with the web's standard calls, for Chromium's engine: a promise
+/// of whether a video moved. Asking for the window wants the user's
+/// gesture, so the system runs it as if the user had clicked.
+pub fn standard_picture_in_picture(on: bool) -> String {
+    format!(
+        r#"
+(async () => {{
+    const on = {on};
+    if (!on) {{
+        if (!document.pictureInPictureElement) return false;
+        try {{ await document.exitPictureInPicture(); return true; }} catch (e) {{ return false; }}
+    }}
+    if (!document.pictureInPictureEnabled) return false;
+    const playing = v => !v.paused && !v.ended && v.readyState >= 2;
+    const area = v => {{ const r = v.getBoundingClientRect(); return r.width * r.height; }};
+    const video = [...document.querySelectorAll('video')]
+        .filter(v => !v.disablePictureInPicture && playing(v) && !v.muted && v.volume > 0)
+        .sort((a, b) => area(b) - area(a))[0];
+    if (!video) return false;
+    try {{ await video.requestPictureInPicture(); return true; }} catch (e) {{ return false; }}
+}})()
+"#
+    )
+}
+
 /// Plays or pauses the docked video, or the page's main one.
 pub const TOGGLE_PLAYBACK: &str = r#"
 (() => {
@@ -575,6 +600,8 @@ mod tests {
     fn the_command_carries_the_direction() {
         assert!(picture_in_picture(true).contains("const on = true;"));
         assert!(picture_in_picture(false).contains("const on = false;"));
+        assert!(standard_picture_in_picture(true).contains("const on = true;"));
+        assert!(standard_picture_in_picture(false).contains("const on = false;"));
         assert!(isolate_video(true).contains("if (!true)"));
         assert!(isolate_video(false).contains("if (!false)"));
     }
