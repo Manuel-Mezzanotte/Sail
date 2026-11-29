@@ -1,5 +1,5 @@
 # Clicks and keys for Sail's trial run, in the desktop's session:
-# each line of C:\src\prova\input.txt is "click x y", "rightclick x y", "ctrlclick x y",
+# each line of C:\src\prova\input.txt is "click x y", "rightclick x y", "ctrlclick x y", "move x y",
 # "scroll x y notches" (negative: down), "key ctrl+t", "type text" or
 # "wait ms".
 Add-Type @'
@@ -9,6 +9,7 @@ public class SailInput {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr e);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 }
 '@
 [SailInput]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
@@ -19,6 +20,10 @@ foreach ($line in Get-Content C:\src\prova\input.txt) {
   switch ($parts[0]) {
     'click' { [SailInput]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 80
               [SailInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [SailInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+    'move'  { # A move of the mouse, as a real one's (SetCursorPos does not count as input).
+              $dx = [uint32]([int]$parts[1] * 65535 / ([SailInput]::GetSystemMetrics(0) - 1))
+              $dy = [uint32]([int]$parts[2] * 65535 / ([SailInput]::GetSystemMetrics(1) - 1))
+              [SailInput]::mouse_event(0x8001, $dx, $dy, 0, [UIntPtr]::Zero) }
     'rightclick' { [SailInput]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 80
               [SailInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [SailInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero) }
     'ctrlclick' { [SailInput]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 80
