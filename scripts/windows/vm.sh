@@ -15,6 +15,8 @@
 #                                              extension (prova/estensione), once
 #   scripts/windows/vm.sh try [address]        stop the trial Sail, start it again
 #   scripts/windows/vm.sh do <command>...      a debug command (debug-commands)
+#   scripts/windows/vm.sh again [arguments]    start the trial Sail a second time, with these
+#                                              arguments: the one open should get them
 #   scripts/windows/vm.sh input "click 900 600" "rightclick 900 600" "key ctrl+t" "type ciao" "wait 500"
 #   scripts/windows/vm.sh shot <file.png>      a picture of the desktop, to the Mac
 #   scripts/windows/vm.sh windows              Sail's windows, where they are
@@ -68,6 +70,7 @@ schtasks /Create /TN SailFoto /TR "$quiet -File C:\src\prova\foto.ps1" /SC ONCE 
 schtasks /Create /TN SailFinestre /TR "$quiet -Command & C:\src\prova\finestre.ps1 > C:\src\prova\finestre.txt" /SC ONCE /ST 23:59 /IT /F | Out-Null
 schtasks /Create /TN SailInput /TR "$quiet -File C:\src\prova\input.ps1" /SC ONCE /ST 23:59 /IT /RL HIGHEST /F | Out-Null
 schtasks /Create /TN SailServer /TR "$quiet -File C:\src\prova\server.ps1" /SC ONCE /ST 23:59 /IT /RL HIGHEST /F | Out-Null
+schtasks /Create /TN SailAncora /TR "C:\src\prova\ancora.cmd" /SC ONCE /ST 23:59 /IT /F | Out-Null
 "pronto"'
     exit 0
     ;;
@@ -78,6 +81,11 @@ try)
 if (\$dll) { Copy-Item \$dll.FullName C:\src\Sail\target\debug\ -Force }
 [IO.File]::WriteAllText('C:\src\prova\indirizzo.txt', '$address')
 schtasks /Run /TN SailProva | Out-Null; Start-Sleep 12; Get-Content C:\src\prova\sail.log -Tail 5"
+    exit 0
+    ;;
+again)
+    shift
+    remote "[IO.File]::WriteAllText('C:\src\prova\ancora.txt', '$*'); Remove-Item C:\src\prova\ancora.log -ErrorAction SilentlyContinue; schtasks /Run /TN SailAncora | Out-Null; Start-Sleep 4; if (Test-Path C:\src\prova\ancora.log) { Get-Content C:\src\prova\ancora.log -Tail 3 }; Get-Content C:\src\prova\sail.log -Tail 4"
     exit 0
     ;;
 do)
@@ -124,5 +132,5 @@ schtasks /Run /TN SailServer | Out-Null; Start-Sleep 2
     ;;
 esac
 
-[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | do | input | shot | windows | log | stop | serve | [--no-sync] <command>" >&2; exit 2; }
+[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | again | do | input | shot | windows | log | stop | serve | [--no-sync] <command>" >&2; exit 2; }
 ssh -o BatchMode=yes "$HOST" "Set-Location C:\\src\\Sail; $*; exit \$LASTEXITCODE"
