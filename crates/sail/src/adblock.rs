@@ -1,9 +1,10 @@
 //! Keeps the blocking rules ready for every page.
 //!
-//! At launch the lists WebKit compiled before are looked up, so blocking
-//! starts at once. Then, quietly, each filter list older than a few days is
-//! downloaded again; a list whose text changed is converted and compiled,
-//! and every open page switches to the new rules.
+//! At launch the lists the engine compiled before are looked up, so
+//! blocking starts at once. Then, quietly, each filter list older than a few
+//! days is downloaded again; a list whose text changed is prepared by the
+//! system's crate (WebKit's rules on the Mac, Brave's engine on Windows) and
+//! compiled, and every open page switches to the new rules.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,8 +12,8 @@ use std::time::{Duration, SystemTime};
 
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, Global};
-use sail_core::adblock::{FILTER_SOURCES, FilterSource, list_fingerprint, to_webkit_rules};
-use platform::{RuleList, compile_rules, look_up_rules, remove_rules};
+use sail_core::adblock::{FILTER_SOURCES, FilterSource, list_fingerprint};
+use platform::{RuleList, RuleSource, compile_rules, look_up_rules, prepare_rules, remove_rules};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
@@ -123,7 +124,7 @@ async fn run(cx: &mut AsyncApp) {
         }
         let chunks = cx
             .background_executor()
-            .spawn(async move { to_webkit_rules(source, &text) })
+            .spawn(async move { prepare_rules(source, &text) })
             .await;
         let mut lists = Vec::new();
         let mut identifiers = Vec::new();
@@ -191,7 +192,7 @@ async fn look_up(identifier: &str) -> Option<RuleList> {
     receiver.await.ok().flatten()
 }
 
-async fn compile(identifier: &str, json: &str) -> Result<RuleList, String> {
+async fn compile(identifier: &str, json: &RuleSource) -> Result<RuleList, String> {
     let (sender, receiver) = oneshot::channel();
     compile_rules(identifier, json, move |result| {
         let _ = sender.send(result);

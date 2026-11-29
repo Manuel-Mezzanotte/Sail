@@ -42,7 +42,7 @@ pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
     fetch_bytes, fetch_text, set_focus, set_navigation_options,
 };
-pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
+pub use rules::{RuleList, RuleSource, compile_rules, look_up_rules, prepare_rules, remove_rules};
 
 use std::rc::Rc;
 

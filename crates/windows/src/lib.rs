@@ -38,7 +38,7 @@ pub use page::{
     NewPage, WebView, fetch_bytes, fetch_text, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration,
     refresh_cursor, set_focus, set_navigation_options,
 };
-pub use rules::{RuleList, compile_rules, look_up_rules, remove_rules};
+pub use rules::{RuleList, RuleSource, compile_rules, look_up_rules, prepare_rules, remove_rules};
 pub use sail_web::{
     Certificate, Cookie, PermissionRequest, ResourceEvent, Secret, Security, parse_login, parse_media,
     parse_message, scripts,

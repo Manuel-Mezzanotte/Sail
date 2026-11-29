@@ -13,6 +13,16 @@ use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore};
 #[derive(Clone)]
 pub struct RuleList(pub(crate) Retained<WKContentRuleList>);
 
+/// What a filter list becomes before WebKit compiles it: its rules as
+/// WebKit's JSON, in pieces WebKit accepts.
+pub type RuleSource = String;
+
+/// A filter list made ready to compile (away from the window: it takes a
+/// moment).
+pub fn prepare_rules(source: &sail_core::adblock::FilterSource, list: &str) -> Vec<RuleSource> {
+    sail_core::adblock::to_webkit_rules(source, list)
+}
+
 fn store() -> Option<Retained<WKContentRuleListStore>> {
     let mtm = MainThreadMarker::new()?;
     unsafe { WKContentRuleListStore::defaultStore(mtm) }
@@ -22,7 +32,7 @@ fn store() -> Option<Retained<WKContentRuleListStore>> {
 /// launches. Must run on the main thread; `done` runs there too.
 pub fn compile_rules(
     identifier: &str,
-    json: &str,
+    json: &RuleSource,
     done: impl FnOnce(Result<RuleList, String>) + 'static,
 ) {
     let Some(store) = store() else {
