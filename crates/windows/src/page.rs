@@ -32,7 +32,7 @@ use webview2_com::{
     PrintToPdfCompletedHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -344,6 +344,8 @@ struct Inner {
     /// The window the pages this one opens go in, when not its own (an
     /// extension's popup opens them in Sail's window).
     pages_host: Cell<Option<HWND>>,
+    /// What Sail's developer tools keep of the page.
+    tools: Rc<crate::devtools::Tools>,
 }
 
 impl Drop for Inner {
@@ -397,7 +399,7 @@ impl WebView {
         let inner = Rc::new(Inner {
             tab,
             host,
-            sink,
+            sink: sink.clone(),
             controller: RefCell::new(None),
             view: RefCell::new(None),
             waiting_url: RefCell::new(None),
@@ -424,6 +426,7 @@ impl WebView {
             capturing: Cell::new(false),
             hide_pending: Cell::new(false),
             pages_host: Cell::new(None),
+            tools: crate::devtools::Tools::new(tab, sink.clone()),
         });
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
@@ -751,32 +754,46 @@ impl WebView {
         }
     }
 
-    /// Sail's developer tools (phase 6).
-    pub fn set_devtools(&self, _on: bool) {}
+    /// Sail's developer tools start or stop listening to the page.
+    pub fn set_devtools(&self, on: bool) {
+        if let Some(view) = self.view() {
+            crate::devtools::set_on(&view, &self.inner.tools, on);
+        }
+    }
 
     pub fn devtools(&self) -> bool {
-        false
+        self.inner.tools.on()
     }
 
-    pub fn devtools_eval(&self, _code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
-        done(Err("Gli strumenti su Windows arrivano con la fase 6.".into()));
+    /// Runs what was typed in the console: an expression shows its value
+    /// as the console would; statements run as they are.
+    pub fn devtools_eval(&self, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let Some(view) = self.view() else { return done(Err("la pagina non c'è ancora".into())) };
+        crate::devtools::evaluate(&view, code, "__sailShow", done);
     }
 
-    pub fn devtools_run(&self, _code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
-        done(Err("Gli strumenti su Windows arrivano con la fase 6.".into()));
+    /// Runs code for the tools: its value as they describe values (JSON).
+    pub fn devtools_run(&self, code: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let Some(view) = self.view() else { return done(Err("la pagina non c'è ancora".into())) };
+        crate::devtools::evaluate(&view, code, "__sailDescribe", done);
     }
 
-    pub fn cookies(&self, _host: &str, done: impl FnOnce(Vec<crate::Cookie>) + 'static) {
-        done(Vec::new());
+    /// The cookies of this page's profile whose domain matches `host`.
+    pub fn cookies(&self, host: &str, done: impl FnOnce(Vec<crate::Cookie>) + 'static) {
+        let Some(view) = self.view() else { return done(Vec::new()) };
+        crate::devtools::cookies(&view, host, done);
     }
 
     pub fn style_inspector(&self, _dark: bool) -> bool {
         false
     }
 
-    /// Loads the page again without the cache (phase 3: for now as Reload).
+    /// Loads the page again, none of it from the cache.
     pub fn reload_from_origin(&self) {
-        self.reload();
+        match self.view() {
+            Some(view) => crate::devtools::reload_from_origin(&view),
+            None => self.reload(),
+        }
     }
 
     /// How far the page has loaded, from 0 to 1.
@@ -860,18 +877,35 @@ impl WebView {
         let _ = unsafe { view.CallDevToolsProtocolMethod(windows::core::w!("Runtime.evaluate"), &HSTRING::from(parameters), &handler) };
     }
 
+    /// The page's connection, as Chromium judged it while the tools
+    /// listened.
     pub fn security(&self) -> crate::Security {
-        crate::Security::default()
+        self.inner.tools.security()
     }
 
-    pub fn delete_cookie(&self, _name: &str, _domain: &str, _path: &str, done: impl FnOnce() + 'static) {
-        done();
+    pub fn delete_cookie(&self, name: &str, domain: &str, path: &str, done: impl FnOnce() + 'static) {
+        if let Some(view) = self.view() {
+            crate::devtools::delete_cookie(&view, name, domain, path);
+        }
+        crate::later::later(done);
     }
 
-    /// The device view and the page's rendering (phase 6).
-    pub fn set_magnification(&self, _magnification: f64) {}
+    /// The page drawn larger or smaller, its layout as it is.
+    pub fn set_magnification(&self, magnification: f64) {
+        if let Some(view) = self.view() {
+            crate::devtools::set_magnification(&view, magnification);
+        }
+    }
 
-    pub fn set_view_scale(&self, _scale: f64) {}
+    /// The page laid out at its view's size divided by `scale`, and drawn
+    /// that much smaller (the tools' device view).
+    pub fn set_view_scale(&self, scale: f64) {
+        let (Some(view), Some(bounds)) = (self.view(), self.inner.bounds.get()) else { return };
+        // SAFETY: the window is Sail's.
+        let dpi = f64::from(unsafe { GetDpiForWindow(self.inner.host) }.max(96)) / 96.;
+        let size = (f64::from(bounds.right - bounds.left) / dpi, f64::from(bounds.bottom - bounds.top) / dpi);
+        crate::devtools::set_view_scale(&view, size, scale);
+    }
 
     /// The user agent the page gets (the device view's), or WebView2's own.
     pub fn set_user_agent(&self, agent: Option<&str>) {
@@ -885,9 +919,19 @@ impl WebView {
         }
     }
 
-    pub fn set_page_appearance(&self, _dark: Option<bool>) {}
+    /// The page in the dark or the light appearance, or as Sail is.
+    pub fn set_page_appearance(&self, dark: Option<bool>) {
+        if let Some(view) = self.view() {
+            crate::devtools::set_emulated_media(&view, &self.inner.tools, Some(dark), None);
+        }
+    }
 
-    pub fn set_media_type(&self, _media: Option<&str>) {}
+    /// The page drawn for another medium (`print`), or for the screen.
+    pub fn set_media_type(&self, media: Option<&str>) {
+        if let Some(view) = self.view() {
+            crate::devtools::set_emulated_media(&view, &self.inner.tools, None, Some(media));
+        }
+    }
 
     /// Runs one of Sail's scripts in the page, ignoring the result.
     fn run(&self, script: &str) {
@@ -950,11 +994,44 @@ fn adjust_page_menu(inner: &Rc<Inner>, args: &ICoreWebView2ContextMenuRequestedE
                         items.InsertValueAtIndex(index, &new_tab)?;
                     }
                 }
+                // «Ispeziona» opens Sail's tools on what was clicked; Edge's
+                // inspector stays in the menu of the page's tools.
+                "inspectElement" => {
+                    let mut at = POINT::default();
+                    args.Location(&mut at)?;
+                    if let Some(inspect) = inspect_item(inner, at) {
+                        items.RemoveValueAtIndex(index)?;
+                        items.InsertValueAtIndex(index, &inspect)?;
+                    }
+                }
                 _ => {}
             }
         }
     }
     Ok(())
+}
+
+/// «Ispeziona», a menu item of Sail's: its tools open on the element at
+/// `at`, in WebView2's points from the page's top left, which become the
+/// page's own (its zoom undone).
+fn inspect_item(inner: &Inner, at: POINT) -> Option<ICoreWebView2ContextMenuItem> {
+    let environment = ready_environment()?.cast::<ICoreWebView2Environment9>().ok()?;
+    // SAFETY: a live environment; the label lives through the call.
+    let item = unsafe {
+        environment.CreateContextMenuItem(windows::core::w!("Ispeziona"), None::<&windows::Win32::System::Com::IStream>, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND)
+    }
+    .ok()?;
+    let zoom = inner.site_zoom.get().max(0.01);
+    let (x, y) = (f64::from(at.x) / zoom, f64::from(at.y) / zoom);
+    let (sink, tab) = (inner.sink.clone(), inner.tab);
+    let chosen = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+        sink(WebEvent::Inspect { tab, x, y });
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the item is Sail's; the handler lives as long as it.
+    unsafe { item.add_CustomItemSelected(&chosen, &mut token) }.ok()?;
+    Some(item)
 }
 
 /// «Apri link in una nuova scheda», a menu item of Sail's.
@@ -1224,6 +1301,9 @@ impl Inner {
     /// What Sail's script in the page posted: the videos of a frame, a
     /// login, the icon, the link under the pointer, a click.
     fn message(&self, text: &str, source: &str) {
+        if self.tools.message(text) {
+            return;
+        }
         if let Some((frame, media)) = parse_media(text) {
             let page = {
                 let mut frames = self.frames.borrow_mut();
