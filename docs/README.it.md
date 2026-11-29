@@ -250,6 +250,8 @@ Su Windows <kbd>Ctrl</kbd> prende il posto di <kbd>⌘</kbd> e <kbd>Alt</kbd> qu
 
 ## Compilarlo
 
+La [licenza](LICENZA.it.md) permette di leggere questo codice, non di copiarlo, compilarlo o avviarlo: per usare Sail, [installala](#installazione). Questi passi sono per l'autore, e per chi lui autorizza per iscritto.
+
 **Sul Mac** servono Apple Silicon, macOS 13 o successivo, [rustup](https://rustup.rs) e Xcode con la toolchain di Metal, scelto con `xcode-select`. **Su Windows**, rustup e i Build Tools di Visual Studio con gli strumenti C++ e il Windows SDK. La versione di Rust in `rust-toolchain.toml` si installa da sola.
 
 ```bash
@@ -370,7 +372,9 @@ Le idee della barra laterale vengono da Arc, Zen e Zephium. Sail non è legata a
 
 ## Licenza
 
-Il codice di Sail è pubblico, da leggere. Una licenza non è ancora stata scelta, quindi tutti i diritti sono riservati all'autore. L'app si scarica e si usa gratis dalle [versioni](https://github.com/Manuel-Mezzanotte/Sail/releases).
+Il codice di Sail è pubblico per essere letto, non riusato: tutti i diritti sono riservati. L'app si scarica gratis dalle [release](https://github.com/Manuel-Mezzanotte/Sail/releases), con i comandi d'installazione o a mano, e si usa gratis, per uso personale e per lavoro, ma non si condivide altrove, non si vende e non si modifica; il codice non si può copiare, compilare, modificare, ridistribuire né usare in altri software. Le condizioni sono in [`LICENZA.it.md`](LICENZA.it.md) (fa fede il testo inglese, [`LICENSE`](../LICENSE)).
+
+Le parti scritte da altri tengono le loro licenze: Readability e lo script vaft in [`crates/web/src/third_party`](../crates/web/src/third_party), e le librerie compilate nell'app, elencate in `Cargo.lock`.
 
 <br>
 

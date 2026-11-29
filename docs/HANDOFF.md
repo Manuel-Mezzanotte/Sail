@@ -132,7 +132,7 @@ Prima di tutto all'autore, sul suo Mac e sul suo PC Windows. Dal 29 novembre la 
 - si installa con un comando, sul Mac e su Windows (punto 3.6);
 - non è notarizzata né firmata per Windows: è firmata in locale, con il certificato «Sail Local» se c'è, oppure «ad hoc». Col comando si apre lo stesso, perché `curl` non mette la quarantena e lo script di Windows toglie il segno di internet; uno zip scaricato col browser riceve l'avviso del sistema;
 - non si aggiorna da sola: si rilancia il comando. Sul Mac dell'autore, dopo ogni modifica, si reinstalla con `scripts/install.sh`;
-- **licenza:** non ce n'è ancora, quindi tutti i diritti sono riservati; da decidere con l'autore (Keel ha una licenza sua, «solo lettura»).
+- **licenza:** dal 29 novembre quella di Keel, adattata a Sail ([`LICENSE`](../LICENSE), in italiano [`LICENZA.it.md`](LICENZA.it.md)): il codice si legge e basta (niente copie fuori da GitHub, compilazioni, modifiche, addestramento di IA), l'app e i comandi d'installazione si usano gratis anche per lavoro, ma l'app non si ridistribuisce, non si vende e non si modifica. Le parti di altri tengono le loro licenze. Manca ancora, rispetto a Keel, il file con gli avvisi delle librerie dentro l'app.
 
 L'interfaccia, le date e i messaggi agli utenti sono in italiano.
 

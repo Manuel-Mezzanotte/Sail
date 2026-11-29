@@ -1,0 +1,109 @@
+Sail License
+
+Copyright (c) 2026 Manuel Mezzanotte. All rights reserved.
+
+Sail's source code is public so that people can read it. Being able to read
+it gives no right to use it. This license says what you may and may not do
+with Sail. An Italian translation is in docs/LICENZA.it.md; where the two
+differ, this text prevails.
+
+
+1. Definitions
+
+"The author" is Manuel Mezzanotte.
+
+"The source code" is everything in this repository and in its history,
+except the parts listed in section 5.
+
+"The app" is Sail as a program ready to run (Sail.app on the Mac, sail.exe
+on Windows, and the archives that contain them) as published by the author
+in the releases at https://github.com/Manuel-Mezzanotte/Sail/releases,
+together with its updates.
+
+"The install commands" are the scripts the author publishes with each
+release to install the app: install-macos.sh and install.ps1.
+
+
+2. The source code
+
+You may read the source code, on GitHub or in a copy that GitHub's own
+features make, such as a fork, for your own information and study.
+
+Without the author's written permission, you may not, in whole or in part:
+
+  a. copy the source code anywhere outside GitHub;
+  b. modify it, translate it, or make works based on it;
+  c. build it, run it, or use programs that anyone but the author built
+     from it (the app and the install commands the author publishes are
+     covered by section 3);
+  d. publish, distribute, sublicense, rent, lease or sell it;
+  e. include it in other software, products or services, free or paid;
+  f. use it to train or improve machine learning or AI models.
+
+Forking this repository on GitHub, which GitHub's Terms of Service allow,
+gives no rights beyond those in this section.
+
+
+3. The app
+
+You may download the app from https://github.com/Manuel-Mezzanotte/Sail/releases,
+directly or by running the install commands, install it on any number of
+your own computers and use it free of charge, for personal use and for
+work. Pointing others to the releases and to the install commands is
+allowed.
+
+Without the author's written permission, you may not:
+
+  a. share, publish or distribute the app, or offer it for download
+     anywhere else;
+  b. sell, rent or lease the app, or charge for it in any way;
+  c. modify the app, or reverse engineer, decompile or disassemble it,
+     except where the law allows it regardless of this license;
+  d. remove or change its notices, this license and the third-party notices
+     among them.
+
+
+4. Web pages, extensions and engines
+
+The web pages you open, the extensions you install, the ad blocker's filter
+lists and the engines that show the pages (WebKit on the Mac, WebView2 on
+Windows) come from their own authors, under their own licenses and terms.
+This license does not cover them.
+
+
+5. Third-party software
+
+The parts of Sail written by others keep their own licenses, which this
+license does not change:
+
+  - the files in crates/web/src/third_party: Mozilla's Readability, under
+    the Apache License 2.0 (readability-LICENSE.md), and the vaft script of
+    TwitchAdSolutions, under the MIT License (twitch-vaft-LICENSE);
+  - the third-party libraries built into the app, such as GPUI and
+    gpui-component (Apache License 2.0), listed with their versions in
+    Cargo.lock, under the licenses their authors chose.
+
+Whatever those licenses allow, you may still do with those parts.
+
+
+6. No warranty
+
+The app and the source code are provided "as is", without warranty of any
+kind, express or implied, including the warranties of merchantability,
+fitness for a particular purpose and non-infringement. To the extent the
+law allows, the author is not liable for any claim, damages or other
+liability arising from or in connection with Sail or its use.
+
+
+7. Ending, changes and law
+
+If you break this license, the rights it gives you end at once.
+
+The author may publish new versions of this license. Each version of the app
+and of the source code is covered by the license published with it; the
+versions published before this license are covered by this one.
+
+This license is governed by Italian law.
+
+For any use that this license does not allow, ask the author:
+manuel.mezzanotte@gmail.com.
