@@ -1,4 +1,5 @@
-//! Ads and trackers blocked inside WebKit itself.
+//! Ads and trackers blocked inside the engine: WebKit's content blockers on
+//! the Mac, Brave's engine checking each request on Windows (`Blocker`).
 //!
 //! The filter lists (EasyList and friends) are converted by Brave's
 //! `adblock` crate into WebKit's content blocker rules. WebKit compiles them
@@ -87,6 +88,51 @@ fn hides_everywhere(rule: &adblock::content_blocking::CbRule) -> bool {
         && rule.trigger.if_domain.as_ref().is_none_or(Vec::is_empty)
 }
 
+/// A filter list as Brave's engine, ready to check requests one by one:
+/// where the system has no content blockers (Windows). It is built and
+/// turned into bytes away from the window (`engine_bytes`), then made again
+/// from them where it is used: the engine stays on one thread.
+pub struct Blocker(adblock::Engine);
+
+/// A filter list as the bytes of Brave's engine, built from its text. The
+/// annoyance lists leave out the rules that hide elements on every site,
+/// as for WebKit (`to_webkit_rules`).
+pub fn engine_bytes(source: &FilterSource, list: &str) -> Vec<u8> {
+    let list: String = if source.annoyance {
+        // A rule like `##.banner`: hiding without a site before it.
+        list.lines().filter(|line| !line.starts_with("##")).collect::<Vec<_>>().join("\n")
+    } else {
+        list.to_string()
+    };
+    let mut set = FilterSet::new(false);
+    set.add_filter_list(list, ParseOptions::default());
+    adblock::Engine::new_with_filter_set(set).serialize()
+}
+
+impl Blocker {
+    /// The engine again, from `engine_bytes`.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut engine = adblock::Engine::default();
+        engine.deserialize(bytes).ok()?;
+        Some(Self(engine))
+    }
+
+    /// Whether the request for `url`, made by the page at `page` for a
+    /// resource of this kind (`script`, `image`, `xhr`…), is blocked.
+    pub fn blocks(&self, url: &str, page: &str, kind: &str) -> bool {
+        adblock::request::Request::new(url, page, kind, "GET")
+            .is_ok_and(|request| self.0.check_network_request(&request).should_block())
+    }
+
+    /// The CSS selectors of the elements to hide on the page at `url`, by
+    /// rules for its site.
+    pub fn hidden(&self, url: &str) -> Vec<String> {
+        let mut selectors: Vec<String> = self.0.url_cosmetic_resources(url).hide_selectors.into_iter().collect();
+        selectors.sort();
+        selectors
+    }
+}
+
 /// What WebKit compiled for a list: its text and the way it was converted.
 pub fn list_fingerprint(source: &FilterSource, text: &str) -> String {
     fingerprint(&format!("{CONVERSION}\n{}\n{text}", source.annoyance))
@@ -106,6 +152,22 @@ pub fn fingerprint(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_blocks_from_its_bytes() {
+        let list = "||ads.example.com^\n@@||ads.example.com/ok.js\nexample.org##.advert\n##.everywhere\n";
+        let source = FILTER_SOURCES[0];
+        let blocker = Blocker::from_bytes(&engine_bytes(&source, list)).expect("the bytes make the engine again");
+        assert!(blocker.blocks("https://ads.example.com/banner.js", "https://news.example.org/", "script"));
+        assert!(!blocker.blocks("https://ads.example.com/ok.js", "https://news.example.org/", "script"));
+        assert!(!blocker.blocks("https://cdn.example.net/app.js", "https://news.example.org/", "script"));
+        assert!(blocker.hidden("https://example.org/page").contains(&".advert".to_string()));
+        // An annoyance list keeps its rules for sites, not the ones for all.
+        let annoyance = FILTER_SOURCES.iter().find(|source| source.annoyance).unwrap();
+        let blocker = Blocker::from_bytes(&engine_bytes(annoyance, list)).unwrap();
+        assert!(blocker.hidden("https://example.org/page").contains(&".advert".to_string()));
+        assert!(Blocker::from_bytes(b"not an engine").is_none());
+    }
 
     #[test]
     fn network_and_element_rules_become_webkit_rules() {
