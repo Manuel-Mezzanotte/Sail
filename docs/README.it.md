@@ -22,7 +22,7 @@ e le pagine disegnate dal motore che il sistema ha già.
 ![Disegnato con GPUI](https://img.shields.io/badge/interfaccia-GPUI-2f74f5?style=flat-square)
 ![WebKit e WebView2](https://img.shields.io/badge/pagine-WebKit%20%C2%B7%20WebView2-7ea6f0?style=flat-square)
 ![In italiano](https://img.shields.io/badge/lingua-italiano-14a37f?style=flat-square)
-![Stato: anteprima](https://img.shields.io/badge/stato-anteprima-e2b340?style=flat-square)
+![macOS in beta, Windows in alfa](https://img.shields.io/badge/stato-macOS%20beta%20%C2%B7%20Windows%20alfa-e2b340?style=flat-square)
 
 [Installazione](#installazione) ·
 [Perché Sail](#perché-sail) ·
@@ -41,13 +41,13 @@ e le pagine disegnate dal motore che il sistema ha già.
 <br>
 
 > [!NOTE]
-> **Sail è in anteprima.** La fa una persona sola, prima di tutto per sé, e l'interfaccia è in italiano. La versione 0.1.0 gira sui Mac con Apple Silicon e sui PC con Windows; quella per Windows è nuova e la si sta provando adesso sui PC veri.
+> **La versione per Mac è in beta, quella per Windows in alfa.** Sail la fa una persona sola, prima di tutto per sé, e l'interfaccia è in italiano. Sul Mac è già a un buon punto; su Windows è nuova, e ci sono ancora diverse cose da sistemare e da ottimizzare.
 
 ## Installazione
 
 Un comando scarica l'ultima versione, la installa e la apre. Rilanciare lo stesso comando aggiorna.
 
-### macOS
+### macOS · beta
 
 Da incollare nel **Terminale**:
 
@@ -57,7 +57,10 @@ curl -fsSL https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/in
 
 Sail va nella cartella Applicazioni. Serve un Mac con Apple Silicon e macOS 13 o successivo; le estensioni chiedono macOS 15.4.
 
-### Windows
+### Windows · alfa
+
+> [!WARNING]
+> **La versione per Windows è un'alfa.** Funziona, ma ci sono ancora diverse cose da sistemare e da ottimizzare: aspettati difetti e parti grezze.
 
 Da incollare in **PowerShell**:
 
@@ -181,7 +184,7 @@ Mezzanotte, Cielo, Chiaro, Automatico, o il tuo, fatto con fino a tre colori e t
 
 ## Mac e Windows
 
-L'app è lo stesso codice sui due sistemi; quello che tocca il sistema sta in un crate per sistema, con gli stessi nomi dalle due parti.
+La versione per Mac è in beta, quella per Windows in alfa. L'app è lo stesso codice sui due sistemi; quello che tocca il sistema sta in un crate per sistema, con gli stessi nomi dalle due parti.
 
 | | macOS | Windows |
 |:--|:--|:--|
@@ -346,8 +349,8 @@ I motori sono del sistema: WebKit si aggiorna con macOS, WebView2 con Windows in
 Sail è nata il 23 novembre 2026 e gira sul Mac dell'autore. Le otto fasi della versione per Windows sono finite il 29 novembre 2026; quello che viene dopo:
 
 - [x] Il Mac: schede, spazi, adblock, estensioni, pannelli della giornata, strumenti per sviluppatori, temi
-- [x] Windows: la stessa app su WebView2, con il suo comando d'installazione (0.1.0)
-- [ ] Windows provato sui PC veri, oltre la macchina virtuale
+- [x] Windows, in alfa: la stessa app su WebView2, con il suo comando d'installazione (0.1.0)
+- [ ] Windows fuori dall'alfa: i problemi visti sui PC veri sistemati, e la velocità messa a punto
 - [ ] Un assistente dentro il browser
 - [ ] L'accesso con Google su Windows
 - [ ] Gli aggiornamenti da Sail stessa, senza rilanciare il comando

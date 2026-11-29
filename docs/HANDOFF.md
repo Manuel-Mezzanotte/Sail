@@ -84,7 +84,7 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
 | Commit | 139 al 29 novembre; il numero di build è il numero di commit, e l'app installata è la build 136 (con le otto fasi per Windows) |
-| Versioni | sulle release di GitHub: la 0.1.0 del 29 novembre (Mac build 139, Windows dello stesso codice) |
+| Versioni | sulle release di GitHub: la 0.1.0 del 29 novembre (Mac build 139, Windows dello stesso codice). Per l'autore **il Mac è in beta, Windows in alfa**: dalle prime prove sul PC ci sono molte cose da sistemare e da ottimizzare. I README lo dicono nel riquadro in alto, nell'installazione e nella tabella Mac e Windows |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
