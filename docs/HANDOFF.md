@@ -1,6 +1,6 @@
 # Sail — passaggio di consegne
 
-*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 29 novembre, con le otto fasi della versione per Windows fatte (il codice diviso fra Mac, Windows e parte comune; lo script d'installazione per il PC). L'app installata sul Mac è la build 136: rispetto alla 100 importa anche da Edge e l'anteprima delle schede non sparisce più arrivando da un'altra scheda; il resto è uguale. Si aggiorna a ogni giro di lavoro (punto 7).*
+*Scritto il 23 novembre 2026, riordinato da capo il 28 novembre sera e aggiornato il 29 novembre, con le otto fasi della versione per Windows fatte (il codice diviso fra Mac, Windows e parte comune; lo script d'installazione per il PC). L'app installata sul Mac è la build 136: rispetto alla 100 importa anche da Edge e l'anteprima delle schede non sparisce più arrivando da un'altra scheda; il resto è uguale. Il 29 novembre pomeriggio la repo è diventata pubblica, con un README nuovo in inglese e in italiano e la prima versione su GitHub (0.1.0), che si installa con un comando sul Mac e su Windows (punto 3.6). Si aggiorna a ogni giro di lavoro (punto 7).*
 
 Questo documento serve a chi prende in mano Sail senza averne seguito la storia: una persona, un'altra sessione, un'altra IA. Dopo averlo letto si deve sapere:
 - che cos'è Sail, per chi è e perché esiste;
@@ -83,7 +83,8 @@ Sail è un **browser web per macOS scritto in Rust**, fatto dall'autore (Manuel)
 | Nascita | 23 novembre 2026 |
 | Repo | `Manuel-Mezzanotte/Sail`, nella cartella `~/Desktop/MiniPCProgram/Sail` |
 | Versione | 0.1.0 |
-| Commit | 137 al 29 novembre; il numero di build è il numero di commit, e l'app installata è la build 136 (con le otto fasi per Windows) |
+| Commit | 139 al 29 novembre; il numero di build è il numero di commit, e l'app installata è la build 136 (con le otto fasi per Windows) |
+| Versioni | sulle release di GitHub: la 0.1.0 del 29 novembre (Mac build 139, Windows dello stesso codice) |
 | Interfaccia | in italiano |
 | Requisiti | macOS 15.4 o successivo per le estensioni; il Liquid Glass arriva con macOS 26; il Mac dell'autore ha macOS 27 |
 
@@ -127,10 +128,11 @@ E ci aggiunge le cose che servono all'autore:
 
 ### A chi è destinato
 
-Per ora a una persona sola, l'autore, sul suo Mac.
-- Sail non si distribuisce: non è notarizzata.
-- È firmata in locale: con il certificato «Sail Local», se c'è, oppure «ad hoc».
-- Non si aggiorna da sola: dopo ogni modifica si reinstalla con `scripts/install.sh`.
+Prima di tutto all'autore, sul suo Mac e sul suo PC Windows. Dal 29 novembre la repo è **pubblica** (scelta dell'autore) e le versioni stanno nelle release di GitHub:
+- si installa con un comando, sul Mac e su Windows (punto 3.6);
+- non è notarizzata né firmata per Windows: è firmata in locale, con il certificato «Sail Local» se c'è, oppure «ad hoc». Col comando si apre lo stesso, perché `curl` non mette la quarantena e lo script di Windows toglie il segno di internet; uno zip scaricato col browser riceve l'avviso del sistema;
+- non si aggiorna da sola: si rilancia il comando. Sul Mac dell'autore, dopo ogni modifica, si reinstalla con `scripts/install.sh`;
+- **licenza:** non ce n'è ancora, quindi tutti i diritti sono riservati; da decidere con l'autore (Keel ha una licenza sua, «solo lettura»).
 
 L'interfaccia, le date e i messaggi agli utenti sono in italiano.
 
@@ -445,6 +447,10 @@ In tutto circa 47.400 righe: 4.300 in `core`, 1.200 in `web`, 6.900 in `macos`, 
 | `assets/brand/` | `sail-icon.svg` (l'icona) e `Sail.icns` |
 | `assets/sky/` | I quattro cieli in ASCII (`morning`, `noon`, `sunset`, `night`, 2000×1125) e in `paintings/` i dipinti di base |
 | `scripts/install.sh` | Compila in release e installa o aggiorna `/Applications/Sail.app`, senza cancellare nulla |
+| `scripts/release-macos.sh` | La versione per gli altri Mac: compila, mette insieme Sail.app in una cartella temporanea (così Spotlight non vede una seconda Sail) e fa `dist/Sail-macos.zip` |
+| `scripts/install-macos.sh` | Il comando per i Mac, con `curl … \| bash`: Apple Silicon e macOS 13, scarica lo zip dell'ultima release, chiude solo la Sail installata, la sostituisce file per file senza cancellare nulla, la registra e la apre. Per le prove: `SAIL_ZIP`, `SAIL_APP`, `SAIL_NO_OPEN=1` |
+| `scripts/windows/release.ps1`, `install.ps1` | Lo stesso per Windows (punto 3.6) |
+| `README.md`, `docs/README.it.md`, `assets/readme/` | Il README in inglese e in italiano, con i banner animati (chiaro e scuro) |
 | `scripts/make-signing-identity.sh` | Crea «Sail Local», un certificato di firma del Mac, così i permessi di macOS restano fra un'installazione e l'altra (chiede la password del portachiavi: lo lancia l'autore) |
 | `scripts/window-shot.sh` | Foto della sola finestra di Sail |
 | `scripts/memory-bench.sh`, `scripts/memory.swift` | Misure della memoria (punto 4.2) |
@@ -490,6 +496,7 @@ Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDat
 ```bash
 cargo build -p sail                                  # compila la versione di sviluppo
 cargo test --workspace                               # tutti i test (139 al 29 novembre: 95 core, 8 web, 6 macos, 30 sail)
+scripts/release-macos.sh                             # la versione per gli altri Mac, in dist/Sail-macos.zip
 cargo clippy --workspace --all-targets               # controlli, devono essere puliti
 scripts/install.sh                                   # compila in release e aggiorna /Applications/Sail.app
 SAIL_DATA_DIR=<cartella> SAIL_DEBUG=1 ./target/debug/sail   # una Sail di prova, con dati a parte
@@ -502,7 +509,16 @@ scripts/windows/vm.sh serve                                        # le pagine d
 scripts/windows/vm.sh release                                      # la versione per i PC (x64), impacchettata in dist/Sail-windows-x64.zip
 ```
 
-**Sail sul PC Windows.** `scripts/windows/release.ps1` (lanciato da `vm.sh release`) compila in release per x64 con il runtime C dentro `sail.exe` (`.cargo/config.toml`; il caricatore di WebView2 è già dentro) e fa `dist/Sail-windows-x64.zip`. `scripts/windows/install.ps1` lo scarica, chiude solo la Sail installata, la mette in `%LOCALAPPDATA%\Programs\Sail`, crea il collegamento nel menu Start, registra Sail fra i browser e per `sail://` (solo per l'utente) e la avvia; rilanciarlo aggiorna. Il comando da incollare in PowerShell è `irm <indirizzo di install.ps1> | iex`: dove stanno lo zip e lo script lo sceglie l'autore (la repo è privata, punto 6).
+**Sail sul PC Windows.** `scripts/windows/release.ps1` (lanciato da `vm.sh release`) compila in release per x64 con il runtime C dentro `sail.exe` (`.cargo/config.toml`; il caricatore di WebView2 è già dentro) e fa `dist/Sail-windows-x64.zip`. `scripts/windows/install.ps1` lo scarica, chiude solo la Sail installata, la mette in `%LOCALAPPDATA%\Programs\Sail`, crea il collegamento nel menu Start, registra Sail fra i browser e per `sail://` (solo per l'utente) e la avvia; rilanciarlo aggiorna. Il comando da incollare in PowerShell è `irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex`.
+
+**Le versioni su GitHub.** Dal 29 novembre la repo è pubblica e ogni versione è una release con quattro file: i due zip e i due script d'installazione. I comandi puntano a `releases/latest/download/…`, quindi prendono sempre l'ultima:
+
+```bash
+curl -fsSL https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install-macos.sh | bash   # Mac
+irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex                 # Windows, in PowerShell
+```
+
+Per farne una nuova: alzare `version` in `Cargo.toml`, poi `scripts/release-macos.sh` e `scripts/windows/vm.sh release`, poi `gh release create vX.Y.Z --target develop --title "Sail X.Y.Z" --notes-file <note> dist/Sail-macos.zip dist/Sail-windows-x64.zip scripts/install-macos.sh scripts/windows/install.ps1`. **Mai come «pre-release»:** `latest/download` le salta. Il push e la release li chiede l'autore.
 
 **Windows dal Mac.** Dal 28 novembre notte c'è una macchina virtuale Windows 11 ARM sul Mac dell'autore (app VMPal, «Windows VM 1», 6 CPU, 12 GB), con Rust 1.100 (anche il target `x86_64-pc-windows-msvc` per il PC dell'autore), Git e Visual Studio Build Tools 2026. Si entra con `ssh sailvm` (chiave `~/.ssh/id_ed25519_sailvm`, impronta fissata in `~/.ssh/known_hosts_sailvm`, indirizzo 192.168.128.4), la shell è PowerShell 5.1 e il codice sta in `C:\src\Sail`. `scripts/windows/vm.sh` copia l'albero (con le date dei file, così cargo ricompila solo quello che cambia; i file tolti sul Mac spariscono anche lì, la cartella `target` mai) e lancia il comando; `--no-sync` lo lancia senza copiare. La grafica di VMPal non ha Direct3D: Windows disegna in software (WARP), quindi le prove di velocità e di video vanno sul PC. Tempi misurati: i test di `core` da zero 53 secondi, dopo una modifica 4.
 
@@ -1243,13 +1259,14 @@ Primo push su richiesta: `develop` e `main` su GitHub.
 - **29 novembre, Windows, fasi 3 e 4:** `e0152d0` le pagine di Sail (concentrazione, sorgente, lettura) condivise in `web`; `e293bcc` le basi di un browser su WebView2 (link di altre app, concentrazione, tracciamento e https, pagina d'errore, `window.opener`, Ctrl‑clic, permessi, ricerca, PDF, lettura, user agent, dati dimenticati); `c60cdd8`, `badaf6e`, `5e81169`, `0fc23e3` l'adblock col motore di Brave sulle richieste di WebView2. Provato nella macchina virtuale su pagine locali e su corriere.it.
 - **29 novembre, Windows, fase 5:** `c7d300c` i download nel pannello di Sail (pausa, ripresa, «Salva con nome»); `b3a1ef0` il PiP nella finestrella di Windows, dal protocollo di DevTools con il gesto dell'utente (il video nella barra resta del Mac); `5ef8845` il menu della pagina con le parole di Sail; `e814c3d` il lanciatore da Ctrl+Maiusc+Spazio; `f14b28d`, `66c97ed` le anteprime delle schede con la foto della pagina; `95c90b9`, `c5f9ca7` le prove (pagine, server locale, mouse vero). `c981257` il piano.
 - **29 novembre, Windows, fase 6:** `25caed5` le estensioni (WebView2 le esegue, Sail fa pulsanti, finestrelle e opzioni); `4de35bc` gli strumenti per sviluppatori di Sail col protocollo di DevTools; `1746293` il nome del motore nell'interfaccia; `bffd706` un'estensione di prova. `95d4d92` il piano.
+- **29 novembre pomeriggio, la prima versione pubblica:** l'autore ha reso pubblica la repo; `65bffb6` lo zip per gli altri Mac e il suo comando d'installazione; `039104e` il README nuovo in inglese e italiano, sul modello di quello di Keel, con i banner animati (cielo ASCII, mezza luna, mare, la barca dell'icona); push di `develop` e la release **v0.1.0** con `Sail-macos.zip` (build 139), `Sail-windows-x64.zip` (lo zip del mattino, stesso codice), `install-macos.sh` e `install.ps1`. Provato il comando del Mac scaricando davvero da GitHub, in una cartella di prova (installata, firma valida). Quello di Windows no: la macchina virtuale non rispondeva in rete; i quattro file si scaricano dalla release e lo script è identico a quello provato nella macchina virtuale.
 - **29 novembre, Windows, fase 7:** `6a1b82c` una Sail per cartella di dati e la Jump List; `ee8b710` icona e versione in `sail.exe`; `792ceac` le password nella Gestione credenziali; `31f47ad` le parole del sistema (Finder, portachiavi, Dock); `d89f005` i task dialog con le parole di Sail; `a3eb614` le finestre sopra la pagina senza il bordo di Windows 11; `cb3b355` l'importazione da Edge e il browser predefinito; `e38066e` un sito come app nel menu Start; `349101c`, `d289d40` il registro della memoria con i processi di WebView2; `4406247` F5, Ctrl+F5, Alt+frecce. `434eaad` il piano.
 - **28 novembre notte, Windows, fase 1** ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)): la macchina virtuale Windows sul Mac con gli strumenti; `e75f4fe` `crates/webkit` diventa `crates/macos` e nasce `crates/web`, l'app usa `platform`; `e1956f2` il native messaging senza le cartelle del Mac in `core`; `400ed7b` file, immagini, password e app per il Dock passano dal crate del Mac; `b39d546` le scorciatoie con `secondary-` e le etichette dei tasti dal sistema; `93294d3` gli script per la macchina virtuale. Provato in una Sail di prova: i messaggi delle pagine, le icone dei siti scaricate e convertite, le sezioni dai comandi di prova.
 - **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
 ### Come è stato verificato
 
-- **137 test** (94 in `core`, 7 in `web`, 6 in `macos`, 30 nell'app), clippy senza segnalazioni sul Mac e su Windows (`cargo clippy --workspace`). Su Windows passano 131 test (quelli del Mac restano fuori).
+- **139 test** (95 in `core`, 8 in `web`, 6 in `macos`, 30 nell'app), clippy senza segnalazioni sul Mac e su Windows (`cargo clippy --workspace`). Su Windows passano 131 test (quelli del Mac restano fuori).
 - **Prove in una Sail di prova** con `SAIL_DATA_DIR`, i comandi di `debug-commands` e le foto della sola finestra. Le pagine non si possono disegnare fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **L'ultima parola sull'aspetto è dell'autore.** Prova la build installata e manda foto di quello che non va.
 
@@ -1313,8 +1330,7 @@ Le prove dei primi giorni, nel dettaglio:
 
 Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza toccare i dati veri. Vanno chieste all'autore, o provate con lui. Le più recenti prima:
 - **Windows, sul PC dell'autore, dopo il comando d'installazione** (la macchina virtuale disegna in software e non ha l'audio):
-  - prima di tutto **dove stanno lo zip e `install.ps1`**: la repo è privata, quindi `irm … | iex` dalla repo non funziona. Le strade: rendere pubblica la repo (o una repo solo per le versioni), un posto pubblico dell'autore (per esempio il mini PC), o `gh` sul PC con l'accesso fatto una volta;
-  - il comando d'installazione e il secondo lancio, che aggiorna; Sail fra le App predefinite e un link da un'altra app;
+  - il comando d'installazione dalla release (`irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex`, mai provato da GitHub: la macchina virtuale non rispondeva) e il secondo lancio, che aggiorna; Sail fra le App predefinite e un link da un'altra app;
   - l'accesso con Google su `accounts.google.com` e «Accedi con Google» su un sito;
   - Netflix e YouTube con l'audio, il PiP automatico;
   - un'estensione vera dal Chrome Web Store (uBlock Origin Lite, Bitwarden, Dark Reader), la sua finestrella e le sue opzioni;

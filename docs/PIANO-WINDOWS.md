@@ -203,7 +203,7 @@ Verificato nella macchina virtuale: il secondo avvio passa l'indirizzo e si chiu
 - **La condivisione di Windows:** non è nell'interfaccia di Windows (il menu della barra del Mac non c'è).
 - **La registrazione fra i browser e i link `sail://`:** la fa lo script d'installazione (fase 8).
 
-### Fase 8 — Il comando per installare e aggiornare — *fatta il 29 novembre, manca la scelta di dove scaricare*
+### Fase 8 — Il comando per installare e aggiornare — *fatta il 29 novembre*
 1. **La versione per i PC:** `scripts/windows/release.ps1` compila in release per x64 con il runtime C dentro `sail.exe` (`.cargo/config.toml`); il caricatore di WebView2 è già dentro, statico. Ne esce `dist/Sail-windows-x64.zip` (31 MB), con la versione in `dist/version.txt`. `vm.sh release` lo fa nella macchina virtuale in circa 4 minuti e lo copia sul Mac. `sail.exe` chiede solo DLL di Windows. *(`1a617ee`)*
 2. **`scripts/windows/install.ps1`**, da lanciare con `irm <indirizzo dello script> | iex`:
    - scarica lo zip (con `SAIL_ZIP` usa uno zip già sul disco, per le prove);
@@ -214,10 +214,13 @@ Verificato nella macchina virtuale: il secondo avvio passa l'indirizzo e si chiu
    - la avvia. Rilanciarlo aggiorna. *(`1a617ee`)*
 3. **Verificato** nella macchina virtuale con lo zip appena fatto: installata, collegamento e registro a posto, avviata (la versione x64 gira emulata su Windows ARM), poi aggiornata dal secondo lancio, che ha chiuso la Sail aperta e l'ha riavviata.
 
-**Da decidere con l'autore: da dove si scarica.** Lo script scarica da `https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/Sail-windows-x64.zip`, ma la repo è privata e GitHub non dà quei file senza accesso. Le strade:
-- **rendere pubblica la repo:** lo zip va in una «release» di GitHub e il comando diventa `irm https://raw.githubusercontent.com/Manuel-Mezzanotte/Sail/main/scripts/windows/install.ps1 | iex` (serve il push su `main`);
-- **una repo pubblica solo per le versioni** (lo script e gli zip), lasciando privato il codice;
-- **un posto pubblico dell'autore**, per esempio il mini PC dietro Cloudflare: si cambia l'indirizzo in `$release` e il comando punta lì.
+**Deciso il 29 novembre: la repo è pubblica.** Le versioni stanno nelle release di GitHub, con lo zip e lo script allegati; il comando è
+
+```powershell
+irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex
+```
+
+La prima è la **v0.1.0** del 29 novembre, con anche lo zip e il comando per il Mac (`scripts/install-macos.sh`). Il comando di Windows non è ancora stato provato scaricando da GitHub: la macchina virtuale non rispondeva in rete; lo prova l'autore sul PC.
 
 ## 7. Cosa non ci sarà, o sarà diverso
 
