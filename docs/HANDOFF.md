@@ -22,11 +22,12 @@ Altri documenti:
 1. Sail è il browser personale dell'autore, che **lo usa tutti i giorni**. La versione installata è `/Applications/Sail.app` e i suoi dati sono veri. Le prove si fanno sempre con una cartella dati a parte, `SAIL_DATA_DIR` (punto 3.6).
 2. Le pagine le disegna **WebKit di macOS** (`WKWebView`); tutto il resto è Rust, con l'interfaccia disegnata da **GPUI**. Mai un fork di Chromium.
 3. GPUI non sa disegnare sopra una pagina. Quello che deve stare sopra è una finestra a parte (punto 4.1).
-4. Il codice è in quattro crate, e un quinto per Windows è in arrivo ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)):
+4. Il codice è in cinque crate (la versione per Windows è in corso, [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)):
    - `core`: le regole, con i test;
    - `web`: ciò che è uguale su ogni sistema, cioè gli eventi delle pagine e il JavaScript di Sail;
    - `macos`: tutto ciò che tocca il Mac (WebKit, AppKit, portachiavi, `sips`…);
-   - `sail`: l'app, che non sa su quale sistema gira e chiama il Mac come `platform::…`.
+   - `windows`: tutto ciò che tocca Windows (WebView2, Win32…), con gli stessi nomi;
+   - `sail`: l'app, che non sa su quale sistema gira e chiama il sistema come `platform::…` (lo sceglie solo `main.rs`).
 
    La mappa di ogni file è al punto 3.3.
 5. Dopo ogni modifica:
@@ -232,7 +233,7 @@ Serve a non riproporre strade già scartate:
 
 ### 3.1 Le tecnologie
 
-- **Rust 1.100.0** (`rust-toolchain.toml`), edition 2024, un workspace con quattro crate (punto 3.2).
+- **Rust 1.100.0** (`rust-toolchain.toml`), edition 2024, un workspace con cinque crate (punto 3.2).
 - **GPUI** (`gpui-pre` e `gpui-pre-platform` 0.3.12): il motore grafico di Zed, che disegna con Metal. Con:
   - **gpui-component** 0.9.1, per campi di testo, menu nativi, `Root` e tema;
   - **gpui-kit-assets** 0.9.1, per le icone Lucide.
@@ -266,13 +267,15 @@ Dal 28 novembre notte il codice è diviso per sistema (fase 1 di [`PIANO-WINDOWS
 - **`crates/macos` (`sail-macos`):** tutto quello che tocca il Mac. Su un altro sistema il crate è vuoto (`#![cfg(target_os = "macos")]`), così il workspace compila ovunque.
   - Ha **una `WKWebView` per scheda** (`WebView`), le regole di blocco, i download, le estensioni e le finestre native (fogli, sovrapposizioni, vetro).
   - Ha anche quello che l'app chiedeva al Mac di persona: `files` (dove le app tengono i dati, aprire, mostrare, scaricare con `curl`, scompattare, marcare i download), `images` (con `sips`), `passwords` (il portachiavi), `keys` (le scorciatoie come le scrive il Mac), `system`.
-- **`crates/windows` (`sail-windows`), in arrivo:** lo stesso per Windows, su WebView2.
+- **`crates/windows` (`sail-windows`):** lo stesso per Windows, su WebView2 (`webview2-com` 0.39) e le API di Windows (`windows` 0.62, la stessa di GPUI). Vuoto sugli altri sistemi. Dalla fase 2 Sail si apre su Windows con le pagine; quello che arriva nelle fasi dopo risponde «niente ancora». I dettagli e quello che si è imparato sono in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md).
 - **`crates/sail`:** l'app GPUI, che usa il crate del suo sistema con un nome solo, `platform`, scelto nel `Cargo.toml`:
-  ```toml
-  [target.'cfg(target_os = "macos")'.dependencies]
-  platform = { package = "sail-macos", path = "../macos" }
+  ```rust
+  #[cfg(target_os = "macos")]
+  extern crate sail_macos as platform;
+  #[cfg(windows)]
+  extern crate sail_windows as platform;
   ```
-  Nell'app non ci sono `#[cfg(target_os)]`, programmi del Mac o percorsi del Mac. Una `Browser` per finestra (`browser/mod.rs`), più i globali condivisi da tutte le finestre:
+  (Cargo non permette un nome di dipendenza con percorsi diversi per sistema: l'app dipende da `sail-macos` e da `sail-windows`, ciascuno sotto il suo sistema, e `main.rs` dà a quello giusto il nome `platform`, che un `extern crate` alla radice porta in ogni modulo.) Fuori da `main.rs` nell'app non ci sono `#[cfg(target_os)]`, programmi o percorsi di un sistema: quello che cambia da un sistema all'altro lo dice il crate del sistema (`platform::system::WINDOW_CONTROLS_ON_LEFT`, `platform::overlays::NATIVE_GLASS`, `platform::keys::shown`…). Una `Browser` per finestra (`browser/mod.rs`), più i globali condivisi da tutte le finestre:
   - `Library`: preferiti e sessione;
   - `Settings`;
   - `Extensions`;
@@ -328,7 +331,7 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 
 | File | Righe | Cosa fa |
 |---|---|---|
-| `lib.rs` | 80 | Le esportazioni, `platform::WebEvent` con le cose del Mac, la lettura degli errori di WebKit |
+| `lib.rs` | 80 | Le esportazioni, `platform::WebEvent` con le cose del Mac, `host_of` (l'`NSView` della finestra), la lettura degli errori di WebKit |
 | `mac.rs` | 2.556 | La `WKWebView` di ogni scheda: configurazione, delegato di navigazione e interfaccia (`SailWebViewDelegate`), vista della pagina (`PageView`) e contenitore con gli angoli (`PageFrame`), PiP, zoom, ricerca, adblock per sito, concentrazione, Web Store, ispettore, vista dispositivo |
 | `inspector.css`, `inspector-dark.css` | — | L'ispettore di WebKit con i colori di Sail |
 | `rules.rs` | 87 | Le regole di blocco compilate da WebKit e attaccate alle pagine |
@@ -346,6 +349,22 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `extensions/tabs.rs` | 794 | Le schede e le finestre di Sail come le vedono le estensioni |
 | `extensions/options.rs` | 246 | Le opzioni di un'estensione in una finestrella sopra la finestra, come in Chrome |
 | `extensions/native.rs` | 441 | Il native messaging: le cartelle dei manifest sul Mac, avvio dei programmi delle app, messaggi, connessioni, rifiuti di macOS |
+
+**`crates/windows/src` — Windows** (fase 2; quello che arriva nelle fasi dopo risponde «niente ancora»)
+
+| File | Righe | Cosa fa |
+|---|---|---|
+| `lib.rs` | 81 | Le esportazioni, `platform::WebEvent` con le cose di Windows, `host_of` (l'`HWND` della finestra), i programmi di Windows senza console |
+| `page.rs` | 1.023 | La WebView2 di ogni scheda: l'ambiente (uno per Sail) e i controller fatti in modo asincrono, la posizione in pixel con il DPI della finestra, gli eventi, gli script di Sail, le scorciatoie dalla pagina (`WebEvent::Keystroke`) |
+| `dialogs.rs` | 112 | Le domande di Sail nei riquadri di messaggio di Windows, partiti un attimo dopo |
+| `later.rs` | 33 | Fare una cosa un attimo dopo, dal giro di messaggi di Windows (un timer) |
+| `files.rs` | 117 | File e cartelle: `%APPDATA%`, i dati di Chrome e Arc, aprire e mostrare con Esplora file, Blocco note, curl e tar di Windows, il «Mark of the Web» |
+| `images.rs` | 40 | PNG e JPEG con il crate `image` |
+| `system.rs` | 155 | Memoria, tema scuro, Cestino, finestra «Informazioni», ora locale, i pulsanti della finestra a destra |
+| `processes.rs` | 54 | Memoria privata e tempo del processore di un processo |
+| `overlays.rs` | 66 | Le finestre sopra la pagina con la finestra del browser come proprietario; niente vetro di sistema per ora |
+| `keys.rs` | 13 | Le scorciatoie come le scrive Windows |
+| `downloads.rs`, `rules.rs`, `extensions.rs`, `passwords.rs`, `hotkey.rs` | 228 | Gli stessi nomi del Mac, ancora vuoti (fasi 4–7) |
 
 **`crates/sail/src` — l'app**
 
@@ -410,7 +429,7 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `browser/devtools/audit.rs` | 240 | I controlli: accessibilità, SEO, buone pratiche |
 | `browser/devtools/device.rs` | 654 | Vista dispositivo e resa della pagina |
 
-In tutto circa 42.400 righe: 4.100 in `core`, 1.000 in `web`, 6.900 in `macos`, 30.300 in `sail`.
+In tutto circa 44.500 righe: 4.200 in `core`, 1.100 in `web`, 6.900 in `macos`, 1.900 in `windows`, 30.400 in `sail`.
 
 ### 3.4 Gli altri file
 
@@ -464,12 +483,14 @@ Cookie, accessi e dati dei siti sono di WebKit, in un **profilo** (`WKWebsiteDat
 
 ```bash
 cargo build -p sail                                  # compila la versione di sviluppo
-cargo test --workspace                               # tutti i test (137 al 28 novembre notte: 93 core, 7 web, 6 macos, 31 sail)
+cargo test --workspace                               # tutti i test (137 al 29 novembre notte: 94 core, 7 web, 6 macos, 30 sail)
 cargo clippy --workspace --all-targets               # controlli, devono essere puliti
 scripts/install.sh                                   # compila in release e aggiorna /Applications/Sail.app
 SAIL_DATA_DIR=<cartella> SAIL_DEBUG=1 ./target/debug/sail   # una Sail di prova, con dati a parte
 cargo run -p sail-core --example convert --release -- lista.txt   # misura una lista dell'adblock
-scripts/windows/vm.sh cargo test -p sail-core -p sail-web          # copia il codice nella macchina virtuale Windows e ci prova core e web
+scripts/windows/vm.sh cargo build -p sail                         # copia il codice nella macchina virtuale Windows e ci compila Sail
+scripts/windows/vm.sh try https://example.com                      # la Sail di prova sulla scrivania della macchina virtuale
+scripts/windows/vm.sh input "click 1650 1200" "key ctrl+t"         # clic e tasti sulla scrivania; shot foto.png, windows, log, do, stop
 ```
 
 **Windows dal Mac.** Dal 28 novembre notte c'è una macchina virtuale Windows 11 ARM sul Mac dell'autore (app VMPal, «Windows VM 1», 6 CPU, 12 GB), con Rust 1.100 (anche il target `x86_64-pc-windows-msvc` per il PC dell'autore), Git e Visual Studio Build Tools 2026. Si entra con `ssh sailvm` (chiave `~/.ssh/id_ed25519_sailvm`, impronta fissata in `~/.ssh/known_hosts_sailvm`, indirizzo 192.168.128.4), la shell è PowerShell 5.1 e il codice sta in `C:\src\Sail`. `scripts/windows/vm.sh` copia l'albero (con le date dei file, così cargo ricompila solo quello che cambia; i file tolti sul Mac spariscono anche lì, la cartella `target` mai) e lancia il comando; `--no-sync` lo lancia senza copiare. La grafica di VMPal non ha Direct3D: Windows disegna in software (WARP), quindi le prove di velocità e di video vanno sul PC. Tempi misurati: i test di `core` da zero 53 secondi, dopo una modifica 4.
@@ -1207,12 +1228,13 @@ Primo push su richiesta: `develop` e `main` su GitHub.
   - `e3e8317` estensioni incompatibili.
 - **La cartella `target`** è stata svuotata (21 GB) su richiesta dell'autore.
 - **Push** di `develop` e `main` fino a `35cb016` (l'handoff riordinato); installata la build 84, l'ultima con il codice prima di Windows. Dopo la fase 1 per Windows, installata la build 93 (non pushata).
+- **29 novembre notte, Windows, fase 2:** `9a9fec2` i tipi comuni delle estensioni, dei processi e delle risposte in `web`; `be7ddf5` la vista della finestra (`host_of`) e l'ora locale dal sistema, il crate del sistema scelto in `main.rs`; `c5e83c2` il crate `windows` e l'app che si apre su Windows (barra in alto con i pulsanti di Windows, scorciatoie dalla pagina, schede piene dove manca il vetro); `ae0d5b5` la finestra torna dov'era, anche ingrandita; `370ef80` le prove sulla scrivania della macchina virtuale. Provato nella macchina virtuale: pagine, navigazione, clic, Ctrl+T con la barra dei comandi sopra la pagina, posizione stabile.
 - **28 novembre notte, Windows, fase 1** ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)): la macchina virtuale Windows sul Mac con gli strumenti; `e75f4fe` `crates/webkit` diventa `crates/macos` e nasce `crates/web`, l'app usa `platform`; `e1956f2` il native messaging senza le cartelle del Mac in `core`; `400ed7b` file, immagini, password e app per il Dock passano dal crate del Mac; `b39d546` le scorciatoie con `secondary-` e le etichette dei tasti dal sistema; `93294d3` gli script per la macchina virtuale. Provato in una Sail di prova: i messaggi delle pagine, le icone dei siti scaricate e convertite, le sezioni dai comandi di prova.
 - **28 novembre notte:** corrette le imprecisioni dei documenti: la barra nascosta e la barra sottile che non ci sono più (il loro codice resta spento, punto 4.2), ⌘S nel piano dell'aspetto, i valori del vetro, il README rimesso al passo (estensioni dal pulsante del negozio, aspetto, nuova scheda, pannelli, strumenti, scorciatoie). Poi, su richiesta dell'autore, il piano per Windows ([`PIANO-WINDOWS.md`](PIANO-WINDOWS.md)).
 
 ### Come è stato verificato
 
-- **137 test** (93 in `core`, 7 in `web`, 6 in `macos`, 31 nell'app), clippy senza segnalazioni. Su Windows passano quelli di `core` e `web`.
+- **137 test** (94 in `core`, 7 in `web`, 6 in `macos`, 30 nell'app), clippy senza segnalazioni sul Mac e su Windows (`cargo clippy --workspace`). Su Windows passano 131 test (quelli del Mac restano fuori).
 - **Prove in una Sail di prova** con `SAIL_DATA_DIR`, i comandi di `debug-commands` e le foto della sola finestra. Le pagine non si possono disegnare fuori dallo schermo come in Keel, perché sono viste di WebKit.
 - **L'ultima parola sull'aspetto è dell'autore.** Prova la build installata e manda foto di quello che non va.
 
@@ -1356,7 +1378,7 @@ Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza 
 
 Nessuno parte senza il suo via.
 - **L'assistente IA**, l'ultima cosa che manca rispetto a Zephium: «chiedi alla pagina» (riassunti, domande sulla pagina in vista) e «Work» (agenti su una tela). L'autore ha detto più volte che **per ora non va messa**: ripartire solo quando lo chiede lui.
-- **Windows: scelto il 28 novembre notte, il piano è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md). La fase 1 è fatta; la prossima è la 2, il crate `windows`.** L'autore ha un PC con Windows e farà lui le prove, alla fine, installando con un solo comando di PowerShell. Il codice va diviso bene: un crate per il Mac, uno per Windows, uno comune, e l'app senza `#[cfg(target_os)]`. La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
+- **Windows: scelto il 28 novembre notte, il piano è in [`PIANO-WINDOWS.md`](PIANO-WINDOWS.md). Fasi 1 e 2 fatte (Sail si apre su Windows); la prossima è la 3, le basi di un browser.** L'autore ha un PC con Windows e farà lui le prove, alla fine, installando con un solo comando di PowerShell. Il codice va diviso bene: un crate per il Mac, uno per Windows, uno comune, e l'app senza `#[cfg(target_os)]`. La domanda dell'autore del 28 novembre era: basta compilare un `.exe` o va rifatto tutto? Nessuna delle due:
   - `core` (4.000 righe) va bene così com'è;
   - l'interfaccia (30.500 righe) è GPUI, che gira anche su Windows, e si riusa quasi tutta, salvo vetro, menu nativi, fogli e portachiavi;
   - **il motore delle pagine (7.500 righe di `webkit`, oggi `macos`) va riscritto** con WebView2, il motore di Edge, con la stessa interfaccia verso l'app;

@@ -1,6 +1,6 @@
 # Sail per Windows — il piano
 
-*Scritto il 28 novembre 2026 notte, su richiesta dell'autore. Si aggiorna a ogni fase fatta: la fase 1 è fatta (28 novembre notte).*
+*Scritto il 28 novembre 2026 notte, su richiesta dell'autore. Si aggiorna a ogni fase fatta: le fasi 1 e 2 sono fatte (28 e 29 novembre notte).*
 
 L'autore vuole Sail anche sul suo PC con Windows, con le stesse funzioni e lo stesso aspetto della versione per il Mac. Le regole restano quelle di sempre:
 - **mai un fork di Chromium**: WebView2 è Chromium, ma è un pezzo di Windows, già installato e aggiornato dal sistema, come WebKit sul Mac. Sail non lo compila;
@@ -112,11 +112,24 @@ Ogni fase finisce con i test, clippy, la versione per il Mac provata in una Sail
 
 Verificato: 137 test e clippy puliti sul Mac; i test di `core` e `web` passano su Windows; una Sail di prova riceve ancora i messaggi delle pagine, scarica e converte le icone dei siti, apre le sezioni dai comandi di prova.
 
-### Fase 2 — Sail si apre su Windows
-1. `crates/windows` con un motore che compila e apre la finestra di GPUI; la barra in alto con i pulsanti di Windows a destra (dalla fase 1).
-2. La WebView2 di ogni scheda in una finestra figlia: caricare, posizione, mostrare e nascondere, titolo, indirizzo, caricamento, indietro e avanti, ricarica e ferma.
-3. Lo script di Sail in ogni documento e i messaggi verso Sail (`WebMessageReceived`), con la stessa forma di `WebEvent`.
-4. I percorsi di Windows: dati in `%APPDATA%\Sail`, download in `Download`.
+### Fase 2 — Sail si apre su Windows — *fatta il 29 novembre notte*
+1. `crates/windows` (`sail-windows`) con gli stessi nomi del crate del Mac; quello che arriva nelle fasi dopo risponde «niente ancora» (adblock, estensioni, password, ricerca nella pagina). *(`c5e83c2`)*
+2. La WebView2 di ogni scheda in una finestra figlia: caricare, posizione, mostrare e nascondere, titolo, indirizzo, caricamento con l'avanzamento, indietro e avanti, ricarica e ferma, zoom, silenzio, stampa, sorgente, l'ispettore di Edge. *(`c5e83c2`)*
+3. Lo script di Sail in ogni documento e i messaggi verso Sail (`WebMessageReceived`, `__sailPost` legato a `chrome.webview.postMessage`): video, icone, link, clic, accessi. *(`c5e83c2`)*
+4. I percorsi di Windows: dati in `%APPDATA%\Sail`, quelli di WebView2 in `%LOCALAPPDATA%\Sail\WebView2` (con `SAIL_DATA_DIR`, accanto ai dati di prova), download in `Download`. *(`c5e83c2`)*
+5. La barra in alto con i pulsanti di Windows a destra, su una striscia sopra la pagina (`WindowControlArea`, così Windows sposta, ingrandisce e affianca la finestra). *(`c5e83c2`)*
+6. La finestra torna dov'era, anche ingrandita (`window_bounds`). *(`ae0d5b5`)*
+
+Verificato nella macchina virtuale, sulla scrivania vera: Sail si apre, la pagina sta nel suo pannello, `open` dai comandi di prova apre Wikipedia, un clic nella pagina arriva allo script, Ctrl+T dalla pagina apre la barra dei comandi sopra la pagina, la finestra resta ferma tra tre avvii; clippy pulito e 130 test passano su Windows, 137 sul Mac.
+
+**Quello che si è imparato** (vale per le fasi dopo):
+- **Il DPI.** VMPal fa girare Windows al 200%. La modalità di WebView2 che scala da sé le misure (`COREWEBVIEW2_BOUNDS_MODE_USE_RASTERIZATION_SCALE`) lasciava la pagina più piccola del pannello: Sail moltiplica i punti per `GetDpiForWindow / 96` e dà pixel.
+- **I tasti della pagina.** Quando la pagina ha la tastiera, i tasti vanno alla finestra di WebView2, in un altro processo, e Windows non dice a Sail lo stato di Ctrl e Alt (`GetKeyState` e `GetAsyncKeyState` rispondono «su»). Sail tiene il conto dei modificatori dagli eventi `AcceleratorKeyPressed` e manda la scorciatoia come `WebEvent::Keystroke("ctrl-t")`; la finestra la esegue con `dispatch_keystroke` di GPUI, rimandato alla fine dell'aggiornamento. Copia, incolla, taglia, seleziona tutto, annulla e ripeti restano alla pagina, come Alt con le frecce.
+- **Le finestre sopra la pagina.** GPUI su Windows le fa `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`; Sail le dà come proprietario la finestra del browser. Si chiudono quando perdono il primo piano, come sul Mac: anche una finestra di PowerShell nascosta lo ruba, quindi gli strumenti di prova girano con `conhost --headless`.
+- **Il vetro.** Windows non mette vetro sotto le finestre sopra la pagina: le loro schede si dipingono quasi piene (`style::glass_tint`, `platform::overlays::NATIVE_GLASS`).
+- **Le finestre di dialogo** di Windows aspettano con un loro giro di messaggi: partono un attimo dopo (`later`, un timer di Windows), fuori dall'aggiornamento di GPUI.
+- **Per il PC dell'autore** (fase 8): `sail.exe` chiede `VCRUNTIME140.dll`, che nella macchina virtuale c'è per via dei Build Tools: il programma per il PC va compilato con il runtime dentro (`+crt-static`). `WebView2Loader.dll` non risulta fra le DLL importate; Sail l'ha accanto nelle prove (`vm.sh try` la copia).
+- **La grafica della macchina virtuale** passa da «Neptune», il driver di VMPal, che ha un suo Direct3D: GPUI disegna senza problemi.
 
 ### Fase 3 — Le basi di un browser
 Nuove schede e finestrelle con `window.opener`; ⌘‑clic, che qui è Ctrl‑clic; avvisi, conferme e richieste; file da caricare; password HTTP; permessi di fotocamera, microfono e posizione con `sites.json`; zoom per sito; stampa e PDF; ricerca nella pagina; la bolla del link; icone dei siti; audio e silenzio; la pagina d'errore di Sail; profili degli spazi e finestra privata; user agent; sessione e schede che dormono (`TrySuspend`, poi chiusura); i link `mailto:` e simili.
