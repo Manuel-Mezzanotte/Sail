@@ -50,7 +50,10 @@ impl Browser {
     /// moment beside the sidebar, and goes as the pointer leaves.
     pub fn hover_tab(&mut self, id: TabId, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !hovered || self.active == Some(id) || cx.has_active_drag() {
-            if self.previewed == Some(id) || !hovered {
+            // Only the previewed tab's leaving hides it: coming onto a tab,
+            // the one left may say so after (on Windows the pointer jumps
+            // there from over the page, where the window does not see it).
+            if self.previewed == Some(id) {
                 self.hide_preview();
             }
             return;
