@@ -24,18 +24,23 @@ use sail_core::{MediaState, TabId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    ContentLoadingEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+    PrintToPdfCompletedHandler, ProcessFailedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
-use crate::{Sink, WebEvent, parse_login, parse_media, parse_message, scripts};
+use sail_core::navigation::Failure;
+use sail_core::sites::Permission;
+
+use crate::{PermissionRequest, Sink, WebEvent, parse_login, parse_media, parse_message, scripts};
 
 /// How Sail's scripts reach Sail on Windows. (They share the page's own
 /// world here: an isolated world comes with the developer tools' protocol.)
@@ -129,7 +134,103 @@ fn start_environment() {
     }
 }
 
+// MARK: What Sail does to the pages' addresses
+
+thread_local! {
+    /// The concentration's sites and the time it ends.
+    static FOCUS: RefCell<Option<(Vec<String>, String)>> = const { RefCell::new(None) };
+    /// Take the tracking parameters out, try https: as the settings say.
+    static NAVIGATION: Cell<(bool, bool)> = const { Cell::new((true, true)) };
+    /// Sites that did not answer on https, until Sail closes.
+    static HTTP_ONLY: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Addresses Sail moved to https, to go back to http if they fail.
+    static UPGRADED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The live pages of each profile, to clear a profile's data.
+    static VIEWS: RefCell<Vec<(String, Weak<Inner>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn host_of(address: &str) -> Option<String> {
+    url::Url::parse(address).ok()?.host_str().map(|host| host.trim_start_matches("www.").to_string())
+}
+
+/// The site the focus keeps away that `address` belongs to, with the time
+/// the focus ends.
+fn kept_away(address: &str) -> Option<(String, String)> {
+    let host = host_of(address)?;
+    FOCUS.with_borrow(|focus| {
+        let (sites, until) = focus.as_ref()?;
+        let site = sites.iter().find(|site| sail_core::day::host_matches(&host, site))?;
+        Some((site.clone(), until.clone()))
+    })
+}
+
+/// `address` cleaned of its tracking parameters and moved to https, as the
+/// settings say; `None` when it stays as it is.
+fn better_address(address: &str, upgrade: bool) -> Option<String> {
+    let (strip, https) = NAVIGATION.with(Cell::get);
+    let mut better = if strip { sail_core::navigation::strip_tracking(address) } else { None };
+    if https && upgrade {
+        let current = better.clone().unwrap_or_else(|| address.to_string());
+        let http_only = HTTP_ONLY.with_borrow(Clone::clone);
+        if let Some(secure) = sail_core::navigation::https_upgrade(&current, &http_only) {
+            UPGRADED.with_borrow_mut(|upgraded| upgraded.push(secure.clone()));
+            better = Some(secure);
+        }
+    }
+    better
+}
+
+/// What a failed navigation means for Sail's error page; `None` for the
+/// ones Sail leaves alone (stopped, a sign-in to answer, a certificate,
+/// whose page WebView2 shows itself with its way to go on).
+fn failure_of(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> Option<Failure> {
+    Some(match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => Failure::NotFound,
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => Failure::Offline,
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => Failure::TimedOut,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => Failure::Refused,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR => Failure::Other,
+        _ => return None,
+    })
+}
+
+/// A failed navigation's status in words, for the small print of the error
+/// page.
+fn status_name(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
+    match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "host name not resolved",
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "disconnected",
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "timeout",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => "cannot connect",
+        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE => "server unreachable",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => "connection aborted",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => "connection reset",
+        COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE => "invalid server response",
+        COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED => "redirect failed",
+        _ => "unexpected error",
+    }
+}
+
+/// Opens an address of another app (`mailto:`, `tel:`, `zoommtg:`…) with it.
+fn open_elsewhere(address: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    // SAFETY: the strings live through the call.
+    unsafe { ShellExecuteW(None, windows::core::w!("open"), &HSTRING::from(address), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
 // MARK: The view of a tab
+
+/// What a page that opened another waits for: its new view, given back
+/// through WebView2's request, then the request completed.
+pub struct NewPageRequest {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
 
 /// A tab's page.
 pub struct WebView {
@@ -155,6 +256,19 @@ struct Inner {
     muted: Cell<bool>,
     /// What each frame's videos do, by the id its script picked.
     frames: RefCell<HashMap<String, MediaState>>,
+    /// The profile's name and whether it is private, for the pages this
+    /// one opens (they share its cookies).
+    profile: (String, bool),
+    /// The address of a page that failed or that the focus keeps away,
+    /// shown while Sail's own page stands in for it.
+    standing_in: RefCell<Option<String>>,
+    /// Sail is loading its own page: the navigation that follows keeps
+    /// `standing_in`.
+    own_page: Cell<bool>,
+    /// The page that opened this one is waiting for it to be ready.
+    opener: RefCell<Option<NewPageRequest>>,
+    /// WebView2's own user agent, to go back to.
+    default_agent: RefCell<Option<String>>,
 }
 
 impl Drop for Inner {
@@ -188,9 +302,27 @@ impl WebView {
     /// A tab's page in the window `host`, with the profile of its space:
     /// its own cookies and accesses (`private:<id>` keeps nothing on disk).
     pub fn new(tab: TabId, host: NonNull<c_void>, sink: Sink, profile: Option<&str>) -> Self {
+        let profile = match profile {
+            Some(profile) => match profile.strip_prefix("private:") {
+                Some(id) => (id.to_string(), true),
+                None => (profile.to_string(), false),
+            },
+            None => ("Sail".to_string(), false),
+        };
+        Self::make(tab, crate::hwnd(host), sink, profile, None)
+    }
+
+    /// The view of a page another page opened, in a tab of its own: made
+    /// with the opener's profile and handed to WebView2's request, so the
+    /// two know each other (`window.opener`).
+    fn opened(tab: TabId, host: HWND, sink: Sink, profile: (String, bool), request: NewPageRequest) -> Self {
+        Self::make(tab, host, sink, profile, Some(request))
+    }
+
+    fn make(tab: TabId, host: HWND, sink: Sink, profile: (String, bool), opener: Option<NewPageRequest>) -> Self {
         let inner = Rc::new(Inner {
             tab,
-            host: crate::hwnd(host),
+            host,
             sink,
             controller: RefCell::new(None),
             view: RefCell::new(None),
@@ -204,18 +336,18 @@ impl WebView {
             dock_scale: Cell::new(None),
             muted: Cell::new(false),
             frames: RefCell::new(HashMap::new()),
+            profile: profile.clone(),
+            standing_in: RefCell::new(None),
+            own_page: Cell::new(false),
+            opener: RefCell::new(opener),
+            default_agent: RefCell::new(None),
         });
-        let (private, name) = match profile {
-            Some(profile) => match profile.strip_prefix("private:") {
-                Some(id) => (true, id.to_string()),
-                None => (false, profile.to_string()),
-            },
-            None => (false, "Sail".to_string()),
-        };
         let weak = Rc::downgrade(&inner);
         with_environment(move |environment| {
-            let Some(host) = weak.upgrade().map(|inner| inner.host) else { return };
-            if let Err(error) = create_controller(environment, host, &name, private, weak) {
+            if weak.upgrade().is_none() {
+                return;
+            }
+            if let Err(error) = create_controller(environment, host, &profile.0, profile.1, weak) {
                 eprintln!("sail: la pagina non si crea: {error}");
             }
         });
@@ -244,6 +376,8 @@ impl WebView {
     }
 
     pub fn load(&self, url: &str) {
+        let better = better_address(url, true);
+        let url = better.as_deref().unwrap_or(url);
         match self.view() {
             // SAFETY: a live view, and the address lives through the call.
             Some(view) => {
@@ -311,16 +445,21 @@ impl WebView {
         self.run(scripts::TOGGLE_PLAYBACK);
     }
 
-    /// The search in the page (phase 3).
-    pub fn find(&self, _text: &str, _backwards: bool, done: impl Fn(bool) + 'static) {
-        done(false);
+    /// Finds `text` in the page, after the selection (before it with
+    /// `backwards`), selecting it; `done` says whether it was found.
+    pub fn find(&self, text: &str, backwards: bool, done: impl Fn(bool) + 'static) {
+        let text = serde_json::to_string(text).unwrap_or_default();
+        self.eval(&format!("window.find({text}, false, {backwards}, true)"), move |json| done(json.as_deref() == Some("true")));
     }
 
-    pub fn count_matches(&self, _text: &str, done: impl Fn(usize) + 'static) {
-        done(0);
+    /// How many times `text` is in the page's visible text.
+    pub fn count_matches(&self, text: &str, done: impl Fn(usize) + 'static) {
+        self.eval(&scripts::count_matches(text), move |json| done(json.and_then(|json| json.parse::<f64>().ok()).unwrap_or(0.) as usize));
     }
 
-    pub fn clear_find(&self) {}
+    pub fn clear_find(&self) {
+        self.run(scripts::CLEAR_SELECTION);
+    }
 
     pub fn store_answer(&self, id: &str, installed: bool) {
         let id = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
@@ -360,6 +499,9 @@ impl WebView {
     }
 
     pub fn url(&self) -> Option<String> {
+        if let Some(address) = self.inner.standing_in.borrow().clone() {
+            return Some(address);
+        }
         let view = self.view()?;
         let mut source = PWSTR::null();
         // SAFETY: WebView2 hands a string Sail frees.
@@ -419,9 +561,22 @@ impl WebView {
         done(None);
     }
 
-    /// The page as a PDF (phase 3).
+    /// The page as a PDF.
     pub fn create_pdf(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
-        done(None);
+        let Some(view) = self.view().and_then(|view| view.cast::<ICoreWebView2_7>().ok()) else {
+            done(None);
+            return;
+        };
+        let file = std::env::temp_dir().join(format!("sail-{}-{}.pdf", std::process::id(), self.inner.tab));
+        let path = HSTRING::from(file.as_os_str());
+        let handler = PrintToPdfCompletedHandler::create(Box::new(move |result, written| {
+            let bytes = (result.is_ok() && written).then(|| std::fs::read(&file).ok()).flatten();
+            let _ = std::fs::remove_file(&file);
+            done(bytes);
+            Ok(())
+        }));
+        // SAFETY: a live view; the path lives through the call.
+        let _ = unsafe { view.PrintToPdf(&path, None, &handler) };
     }
 
     pub fn source(&self, done: impl FnOnce(Option<String>) + 'static) {
@@ -432,27 +587,35 @@ impl WebView {
 
     /// Shows `text` as it is, in a fixed-width font, instead of a page.
     pub fn show_text(&self, title: &str, text: &str) {
-        let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let html = format!(
-            "<!doctype html><meta charset=utf-8><meta name=color-scheme content=dark><title>{}</title>\
-             <style>body{{margin:0;background:#0b1426;color:#d8deea}}pre{{margin:0;padding:20px;\
-             font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}}</style>\
-             <pre>{}</pre>",
-            escape(title),
-            escape(text)
-        );
-        if let Some(view) = self.view() {
-            // SAFETY: a live view, and the page lives through the call.
-            let _ = unsafe { view.NavigateToString(&HSTRING::from(html)) };
-        }
+        self.show_own_page(&sail_web::pages::text(title, text), None);
     }
 
-    /// The simplified reading (phase 3).
+    /// Shows one of Sail's pages in place of the page; `standing_in` is the
+    /// address the tab keeps meanwhile.
+    fn show_own_page(&self, html: &str, standing_in: Option<String>) {
+        show_own_page(&self.inner, html, standing_in);
+    }
+
+    /// The page's article for the simplified reading: its title, author
+    /// and HTML, or `None` when the page has no article.
     pub fn reader(&self, done: impl FnOnce(Option<(String, String, String)>) + 'static) {
-        done(None);
+        self.eval(&scripts::reader(), move |json| {
+            // The script gives a JSON text, which WebView2 hands back quoted.
+            let text = json.and_then(|json| serde_json::from_str::<String>(&json).ok());
+            let article = text.and_then(|text| {
+                let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+                let field = |name: &str| value.get(name).and_then(|field| field.as_str()).unwrap_or_default().to_string();
+                Some((field("title"), field("byline"), field("content")))
+            });
+            done(article);
+        });
     }
 
-    pub fn show_article(&self, _title: &str, _byline: &str, _content: &str, _base: &str) {}
+    /// Shows an article to read, in Sail's reading style; `base` is the
+    /// page it came from, for its pictures.
+    pub fn show_article(&self, title: &str, byline: &str, content: &str, base: &str) {
+        self.show_own_page(&sail_web::pages::article(title, byline, content, Some(base)), None);
+    }
 
     pub fn apply_boost(&self, css: &str, script: &str) {
         self.run(&scripts::boost(css, script));
@@ -555,7 +718,17 @@ impl WebView {
 
     pub fn set_view_scale(&self, _scale: f64) {}
 
-    pub fn set_user_agent(&self, _agent: Option<&str>) {}
+    /// The user agent the page gets (the device view's), or WebView2's own.
+    pub fn set_user_agent(&self, agent: Option<&str>) {
+        let Some(settings) = self.view().and_then(|view| unsafe { view.Settings() }.ok()).and_then(|settings| settings.cast::<ICoreWebView2Settings2>().ok()) else {
+            return;
+        };
+        let agent = agent.map(str::to_string).or_else(|| self.inner.default_agent.borrow().clone());
+        if let Some(agent) = agent {
+            // SAFETY: live settings; the text lives through the call.
+            let _ = unsafe { settings.SetUserAgent(&HSTRING::from(agent)) };
+        }
+    }
 
     pub fn set_page_appearance(&self, _dark: Option<bool>) {}
 
@@ -579,6 +752,17 @@ impl WebView {
         // SAFETY: a live view, and the script lives through the call.
         let _ = unsafe { view.ExecuteScript(&HSTRING::from(script), &handler) };
     }
+}
+
+/// Shows one of Sail's pages in place of the page; `standing_in` is the
+/// address the tab keeps meanwhile (the one that failed, the site the focus
+/// keeps away).
+fn show_own_page(inner: &Inner, html: &str, standing_in: Option<String>) {
+    let Some(view) = inner.view.borrow().clone() else { return };
+    inner.own_page.set(true);
+    *inner.standing_in.borrow_mut() = standing_in;
+    // SAFETY: a live view, and the page lives through the call.
+    let _ = unsafe { view.NavigateToString(&HSTRING::from(html)) };
 }
 
 fn apply_zoom(inner: &Inner) {
@@ -651,10 +835,17 @@ fn attach(inner: &Rc<Inner>, controller: ICoreWebView2Controller) -> windows::co
     unsafe {
         let view = controller.CoreWebView2()?;
         let settings = view.Settings()?;
-        // Sail shows the link's address, the zoom and the menus itself.
-        settings.SetIsStatusBarEnabled(false)?;
+        // The link's address at the bottom of the page is WebView2's own on
+        // Windows; the zoom is Sail's, by site.
+        settings.SetIsStatusBarEnabled(true)?;
         settings.SetIsZoomControlEnabled(false)?;
         settings.SetAreDevToolsEnabled(true)?;
+        if let Ok(settings) = settings.cast::<ICoreWebView2Settings2>() {
+            let mut agent = PWSTR::null();
+            if settings.UserAgent(&mut agent).is_ok() {
+                *inner.default_agent.borrow_mut() = Some(take_pwstr(agent));
+            }
+        }
 
         let scripts = [
             scripts::bind(scripts::PAGE, POST),
@@ -678,8 +869,16 @@ fn attach(inner: &Rc<Inner>, controller: ICoreWebView2Controller) -> windows::co
         *inner.view.borrow_mut() = Some(view.clone());
         apply_zoom(inner);
         apply_muted(inner);
-        let waiting = inner.waiting_url.borrow_mut().take();
-        if let Some(url) = waiting {
+        VIEWS.with_borrow_mut(|views| {
+            views.retain(|(_, view)| view.strong_count() > 0);
+            views.push((inner.profile.0.clone(), Rc::downgrade(inner)));
+        });
+        // A page another one opened: WebView2 loads it into this view.
+        let opener = inner.opener.borrow_mut().take();
+        if let Some(request) = opener {
+            request.args.SetNewWindow(&view)?;
+            request.deferral.Complete()?;
+        } else if let Some(url) = inner.waiting_url.borrow_mut().take() {
             view.Navigate(&HSTRING::from(url))?;
         }
     }
@@ -796,13 +995,45 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
     unsafe {
         let tab = weak.clone();
         view.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, _| {
-                if let Some(inner) = tab.upgrade() {
-                    inner.loading.set(true);
-                    inner.progress.set(0.1);
-                    inner.frames.borrow_mut().clear();
-                    inner.changed();
+            &NavigationStartingEventHandler::create(Box::new(move |view, args| {
+                let (Some(inner), Some(view), Some(args)) = (tab.upgrade(), view, args) else { return Ok(()) };
+                if inner.own_page.replace(false) {
+                    // Sail's own page: the tab keeps the address it stands in for.
+                } else {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let address = take_pwstr(uri);
+                    let scheme = address.split(':').next().unwrap_or_default().to_ascii_lowercase();
+                    // mailto:, tel:, zoommtg:… belong to other apps.
+                    if !sail_core::navigation::is_web_scheme(&scheme) {
+                        args.SetCancel(true)?;
+                        open_elsewhere(&address);
+                        return Ok(());
+                    }
+                    // The focus keeps this site away: a quiet page instead,
+                    // the tab keeping the site's address for later.
+                    if let Some((site, until)) = kept_away(&address) {
+                        args.SetCancel(true)?;
+                        let keys = crate::keys::shown("⇧⌘U");
+                        show_own_page(&inner, &sail_web::pages::focus(&site, &until, &keys), Some(address));
+                        return Ok(());
+                    }
+                    // A link clicked: its tracking parameters out first.
+                    let mut user = BOOL::default();
+                    args.IsUserInitiated(&mut user)?;
+                    if user.as_bool()
+                        && let Some(better) = better_address(&address, false)
+                    {
+                        args.SetCancel(true)?;
+                        view.Navigate(&HSTRING::from(better))?;
+                        return Ok(());
+                    }
+                    inner.standing_in.borrow_mut().take();
                 }
+                inner.loading.set(true);
+                inner.progress.set(0.1);
+                inner.frames.borrow_mut().clear();
+                inner.changed();
                 Ok(())
             })),
             &mut token,
@@ -834,13 +1065,39 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
         }
         let tab = weak.clone();
         view.add_NavigationCompleted(
-            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                if let Some(inner) = tab.upgrade() {
-                    inner.loading.set(false);
-                    inner.progress.set(1.);
-                    inner.has_page.set(true);
-                    inner.changed();
+            &NavigationCompletedEventHandler::create(Box::new(move |view, args| {
+                let Some(inner) = tab.upgrade() else { return Ok(()) };
+                inner.loading.set(false);
+                inner.progress.set(1.);
+                inner.has_page.set(true);
+                if let (Some(view), Some(args)) = (view, args) {
+                    let mut success = BOOL::default();
+                    args.IsSuccess(&mut success)?;
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    args.WebErrorStatus(&mut status)?;
+                    if !success.as_bool()
+                        && let Some(failure) = failure_of(status)
+                    {
+                        let mut source = PWSTR::null();
+                        view.Source(&mut source)?;
+                        let failing = take_pwstr(source);
+                        // Moved to https by Sail and refused there: plain http.
+                        let upgraded = UPGRADED.with_borrow_mut(|upgraded| {
+                            let found = upgraded.iter().position(|address| *address == failing);
+                            found.map(|index| upgraded.remove(index)).is_some()
+                        });
+                        if upgraded && failure.may_be_https() {
+                            if let Some(host) = host_of(&failing) {
+                                HTTP_ONLY.with_borrow_mut(|hosts| hosts.push(host));
+                            }
+                            view.Navigate(&HSTRING::from(failing.replacen("https://", "http://", 1)))?;
+                        } else if !failing.is_empty() {
+                            let page = sail_core::navigation::error_page(failure, &failing, &format!("WebView2: {}", status_name(status)));
+                            show_own_page(&inner, &page, Some(failing));
+                        }
+                    }
                 }
+                inner.changed();
                 Ok(())
             })),
             &mut token,
@@ -891,8 +1148,10 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
             })),
             &mut token,
         )?;
-        // A page that opens another (`target="_blank"`, `window.open`): for
-        // now a tab of its own, without `window.opener` (phase 3).
+        // A page that opens another (`target="_blank"`, `window.open`): a
+        // tab of its own that knows its opener, so a sign-in window can
+        // answer it. A link clicked with Ctrl opens behind (with Maiusc in
+        // front), as a plain tab.
         let tab = weak.clone();
         view.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
@@ -900,10 +1159,52 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
                 let mut uri = PWSTR::null();
                 let _ = args.Uri(&mut uri);
                 let url = take_pwstr(uri);
-                args.SetHandled(true)?;
-                if !url.is_empty() {
-                    inner.send(WebEvent::OpenTab { url, background: false });
+                let (control, _, shift) = MODIFIERS.with(Cell::get);
+                let mut user = BOOL::default();
+                args.IsUserInitiated(&mut user)?;
+                if control && user.as_bool() && !url.is_empty() {
+                    args.SetHandled(true)?;
+                    inner.send(WebEvent::OpenTab { url, background: !shift });
+                    return Ok(());
                 }
+                let deferral = args.GetDeferral()?;
+                let page = WebView::opened(
+                    sail_core::new_tab_id(),
+                    inner.host,
+                    inner.sink.clone(),
+                    inner.profile.clone(),
+                    NewPageRequest { args: args.clone(), deferral },
+                );
+                inner.send(WebEvent::NewPage { opener: inner.tab, page: NewPage(Rc::new(page)), url });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // Camera, microphone and position: asked of Sail, which remembers
+        // the answer by site; anything else as WebView2 asks it.
+        let tab = weak.clone();
+        view.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let (Some(inner), Some(args)) = (tab.upgrade(), args) else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                let permission = match kind {
+                    COREWEBVIEW2_PERMISSION_KIND_CAMERA => Permission::Camera,
+                    COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => Permission::Microphone,
+                    COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => Permission::Location,
+                    _ => return Ok(()),
+                };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let Some(site) = host_of(&take_pwstr(uri)) else { return Ok(()) };
+                let deferral = args.GetDeferral()?;
+                let request = PermissionRequest::new(inner.tab, site, permission, move |allowed| {
+                    let state = if allowed { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY };
+                    // The request is WebView2's, still waiting.
+                    let _ = args.SetState(state);
+                    let _ = deferral.Complete();
+                });
+                inner.send(WebEvent::Permission(request));
                 Ok(())
             })),
             &mut token,
@@ -957,11 +1258,60 @@ fn listen(inner: &Rc<Inner>, controller: &ICoreWebView2Controller, view: &ICoreW
 
 // MARK: Free functions
 
-/// The concentration's sites, kept away while it lasts (phase 3).
-pub fn set_focus(_focus: Option<(Vec<String>, String)>) {}
+/// The sites the concentration keeps away, and when it ends; `None` when
+/// it is over.
+pub fn set_focus(focus: Option<(Vec<String>, String)>) {
+    FOCUS.with_borrow_mut(|current| *current = focus);
+}
 
-/// Tracking parameters taken away and https first (phase 3).
-pub fn set_navigation_options(_strip_tracking: bool, _upgrade_https: bool) {}
+/// Sets what Sail does to the addresses: take the tracking parameters out,
+/// and try https for plain http.
+pub fn set_navigation_options(strip_tracking: bool, upgrade_https: bool) {
+    NAVIGATION.with(|options| options.set((strip_tracking, upgrade_https)));
+}
+
+/// Forgets a profile's data (`None`: Sail's own): of one site, or of all.
+/// WebView2 reaches a profile through one of its live pages; with none
+/// open there is nothing it can clear now.
+pub(crate) fn clear_data(profile: Option<&str>, site: Option<&str>, done: impl FnOnce() + 'static) {
+    let name = profile.map(|profile| profile.strip_prefix("private:").unwrap_or(profile)).unwrap_or("Sail").to_string();
+    let view = VIEWS.with_borrow(|views| {
+        views.iter().filter(|(profile, _)| *profile == name).find_map(|(_, view)| view.upgrade()).and_then(|inner| inner.view.borrow().clone())
+    });
+    let Some(view) = view else {
+        done();
+        return;
+    };
+    match site {
+        Some(site) => {
+            // Every origin of the site, with and without www, and its cookies.
+            let origins: Vec<String> = ["https://", "http://", "https://www.", "http://www."].iter().map(|scheme| format!("{scheme}{site}")).collect();
+            for origin in origins {
+                let parameters = serde_json::json!({ "origin": origin, "storageTypes": "all" }).to_string();
+                let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+                // SAFETY: a live view; the strings live through the call.
+                let _ = unsafe { view.CallDevToolsProtocolMethod(windows::core::w!("Storage.clearDataForOrigin"), &HSTRING::from(parameters), &handler) };
+            }
+            done();
+        }
+        None => {
+            let profile = view.cast::<ICoreWebView2_13>().ok().and_then(|view| unsafe { view.Profile() }.ok()).and_then(|profile| profile.cast::<ICoreWebView2Profile2>().ok());
+            let Some(profile) = profile else {
+                done();
+                return;
+            };
+            let done = RefCell::new(Some(done));
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |_| {
+                if let Some(done) = done.borrow_mut().take() {
+                    done();
+                }
+                Ok(())
+            }));
+            // SAFETY: a live profile.
+            let _ = unsafe { profile.ClearBrowsingDataAll(&handler) };
+        }
+    }
+}
 
 /// Reads a text from the web, outside the pages, with Windows' curl.
 pub fn fetch_text(address: &str, done: impl FnOnce(Result<String, String>) + Send + 'static) {

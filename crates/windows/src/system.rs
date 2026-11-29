@@ -1,7 +1,7 @@
 //! What Sail asks of Windows for its settings: how much memory is left,
-//! whether the system is dark, the Recycle Bin, the about box. Being the
-//! default browser, forgetting the sites' data and the small app for the
-//! taskbar come with phases 3 and 7 of `docs/PIANO-WINDOWS.md`.
+//! whether the system is dark, the Recycle Bin, the about box, forgetting
+//! the sites' data. Being the default browser and the small app for the
+//! taskbar come with phase 7 of `docs/PIANO-WINDOWS.md`.
 
 use std::ffi::c_void;
 
@@ -50,14 +50,14 @@ pub fn become_default_browser(done: impl FnOnce(bool) + 'static) {
     done(false);
 }
 
-/// Forgets every site's data (phase 3); says when it is done.
-pub fn clear_website_data(_profile: Option<&str>, done: impl FnOnce() + 'static) {
-    done();
+/// Forgets every site's data of a profile; says when it is done.
+pub fn clear_website_data(profile: Option<&str>, done: impl FnOnce() + 'static) {
+    crate::page::clear_data(profile, None, done);
 }
 
-/// Forgets one site's data (phase 3); says when it is done.
-pub fn clear_site_data(_profile: Option<&str>, _site: &str, done: impl FnOnce() + 'static) {
-    done();
+/// Forgets one site's data, cookies included; says when it is done.
+pub fn clear_site_data(profile: Option<&str>, site: &str, done: impl FnOnce() + 'static) {
+    crate::page::clear_data(profile, Some(site), done);
 }
 
 /// The picture-in-picture windows are Chromium's own on Windows.

@@ -1,5 +1,6 @@
 # Clicks and keys for Sail's trial run, in the desktop's session:
-# each line of C:\src\prova\input.txt is "click x y", "key ctrl+t" or "wait ms".
+# each line of C:\src\prova\input.txt is "click x y", "ctrlclick x y",
+# "key ctrl+t", "type text" or "wait ms".
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public class SailInput {
@@ -16,6 +17,10 @@ foreach ($line in Get-Content C:\src\prova\input.txt) {
   switch ($parts[0]) {
     'click' { [SailInput]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 80
               [SailInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [SailInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+    'ctrlclick' { [SailInput]::SetCursorPos([int]$parts[1], [int]$parts[2]) | Out-Null; Start-Sleep -Milliseconds 80
+              [SailInput]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 150
+              [SailInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [SailInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+              Start-Sleep -Milliseconds 150; [SailInput]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero) }
     'key'   { $keys = $parts[1] -split '\+' | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } else { [int][char]$_.ToUpper() } }
               foreach ($k in $keys) { [SailInput]::keybd_event([byte]$k, 0, 0, [UIntPtr]::Zero) }
               [array]::Reverse($keys); foreach ($k in $keys) { [SailInput]::keybd_event([byte]$k, 0, 2, [UIntPtr]::Zero) } }
