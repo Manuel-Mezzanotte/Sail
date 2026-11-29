@@ -1,0 +1,5 @@
+# Sail for the PCs with Windows carries the C runtime inside sail.exe, so a
+# PC without Visual Studio needs nothing else (scripts/windows/release.ps1).
+# WebView2's loader is already inside, statically.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

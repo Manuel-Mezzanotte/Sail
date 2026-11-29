@@ -22,6 +22,8 @@
 #   scripts/windows/vm.sh windows              Sail's windows, where they are
 #   scripts/windows/vm.sh log [lines]          the end of the trial's log
 #   scripts/windows/vm.sh stop                 stop the trial Sail
+#   scripts/windows/vm.sh release              the release for the PCs (x64), packed in the VM,
+#                                              copied to dist/ on the Mac
 #   scripts/windows/vm.sh serve                the trial pages on http://localhost:8123/
 #                                              (prova/pagine, and a slow download)
 #
@@ -117,6 +119,16 @@ stop)
     remote "$stop_trial; 'fermata'"
     exit 0
     ;;
+release)
+    sync
+    # PowerShell 5.1 counts cargo's progress on stderr as errors: what
+    # matters is the zip, which scp below fails without.
+    remote 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\Sail\scripts\windows\release.ps1 2>&1 | Select-Object -Last 3' || true
+    mkdir -p "$root/dist"
+    scp -q -o BatchMode=yes "$HOST:C:/src/Sail/dist/Sail-windows-x64.zip" "$HOST:C:/src/Sail/dist/version.txt" "$root/dist/"
+    ls -l "$root/dist"
+    exit 0
+    ;;
 serve)
     sync
     remote 'Copy-Item C:\src\Sail\scripts\windows\prova\* C:\src\prova\ -Recurse -Force
@@ -132,5 +144,5 @@ schtasks /Run /TN SailServer | Out-Null; Start-Sleep 2
     ;;
 esac
 
-[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | again | do | input | shot | windows | log | stop | serve | [--no-sync] <command>" >&2; exit 2; }
+[[ $# -gt 0 ]] || { echo "usage: $0 sync | try-setup | try | again | do | release | input | shot | windows | log | stop | serve | [--no-sync] <command>" >&2; exit 2; }
 ssh -o BatchMode=yes "$HOST" "Set-Location C:\\src\\Sail; $*; exit \$LASTEXITCODE"
