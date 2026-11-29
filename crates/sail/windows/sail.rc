@@ -1,0 +1,31 @@
+// What Windows reads from sail.exe itself: its icon (GPUI's windows load
+// icon 1) and its version, for Explorer and the taskbar. The manifest is
+// GPUI's own (Common Controls 6, sharp at every monitor's scale).
+#include <winver.h>
+
+1 ICON "../../../assets/brand/sail.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     SAIL_VERSION_NUMBERS
+PRODUCTVERSION  SAIL_VERSION_NUMBERS
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041004B0"
+        BEGIN
+            VALUE "CompanyName",      "Manuel Mezzanotte"
+            VALUE "FileDescription",  "Sail"
+            VALUE "FileVersion",      SAIL_VERSION_TEXT
+            VALUE "InternalName",     "sail"
+            VALUE "OriginalFilename", "sail.exe"
+            VALUE "ProductName",      "Sail"
+            VALUE "ProductVersion",   SAIL_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0410, 1200
+    END
+END

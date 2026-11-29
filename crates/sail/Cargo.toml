@@ -33,5 +33,9 @@ sail-macos = { path = "../macos" }
 [target.'cfg(windows)'.dependencies]
 sail-windows = { path = "../windows" }
 
+# The icon, manifest and version inside sail.exe (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.12"
+
 [lints]
 workspace = true
