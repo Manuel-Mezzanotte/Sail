@@ -11,6 +11,12 @@ pub const WINDOW_CONTROLS_ON_LEFT: bool = true;
 /// the sidebar have the clicks).
 pub const VIDEO_IN_SIDEBAR: bool = true;
 
+/// The engine of the pages, as the interface names it.
+pub const ENGINE: &str = "WebKit";
+
+/// What Sail is, for the window «Informazioni».
+pub const ABOUT: &str = "Un browser personale e leggero per il Mac, in Rust, sulle pagine di WebKit.";
+
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;

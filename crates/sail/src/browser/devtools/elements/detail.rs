@@ -1389,7 +1389,7 @@ fn action_link_owned(
 
 fn accessibility_tab(tree: &Tree) -> AnyElement {
     let Some(a11y) = &tree.data.a11y else { return quiet("Lettura dell'accessibilità…") };
-    let fact = |label: &'static str, value: AnyElement| {
+    let fact = |label: gpui::SharedString, value: AnyElement| {
         div()
             .py(px(4.))
             .flex()
@@ -1404,9 +1404,9 @@ fn accessibility_tab(tree: &Tree) -> AnyElement {
     };
     let text = |value: String, color: Hsla| div().text_color(color).child(SharedString::from(value)).into_any_element();
     let mut rows = vec![
-        fact("Ruolo", text(a11y.role.clone(), tag_color())),
+        fact("Ruolo".into(), text(a11y.role.clone(), tag_color())),
         fact(
-            "Nome",
+            "Nome".into(),
             if a11y.name.is_empty() {
                 text("nessuno".into(), style::faint_text())
             } else {
@@ -1421,19 +1421,19 @@ fn accessibility_tab(tree: &Tree) -> AnyElement {
         ),
     ];
     if !a11y.description.is_empty() {
-        rows.push(fact("Descrizione", text(a11y.description.clone(), style::text())));
+        rows.push(fact("Descrizione".into(), text(a11y.description.clone(), style::text())));
     }
-    rows.push(fact("Focalizzabile", text(if a11y.focusable { "sì".into() } else { "no".into() }, style::text())));
+    rows.push(fact("Focalizzabile".into(), text(if a11y.focusable { "sì".into() } else { "no".into() }, style::text())));
     rows.push(fact(
-        "Nascosto",
+        "Nascosto".into(),
         if a11y.hidden.is_empty() { text("no".into(), style::text()) } else { text(format!("sì, da {}", a11y.hidden), hsla(40. / 360., 0.85, 0.60, 1.)) },
     ));
     for (label, value) in &a11y.states {
-        rows.push(fact("Stato", text(format!("{label}: {value}"), style::text())));
+        rows.push(fact("Stato".into(), text(format!("{label}: {value}"), style::text())));
     }
     for (name, value) in &a11y.aria {
         rows.push(fact(
-            "ARIA",
+            "ARIA".into(),
             div()
                 .font_family(MONO)
                 .flex()
@@ -1444,7 +1444,7 @@ fn accessibility_tab(tree: &Tree) -> AnyElement {
         ));
     }
     if !a11y.engine.0.is_empty() || !a11y.engine.1.is_empty() {
-        rows.push(fact("Per WebKit", text(format!("{} «{}»", a11y.engine.0, a11y.engine.1), style::muted())));
+        rows.push(fact(format!("Per {}", platform::system::ENGINE).into(), text(format!("{} «{}»", a11y.engine.0, a11y.engine.1), style::muted())));
     }
     if !a11y.chain.is_empty() {
         let chain = a11y
@@ -1453,7 +1453,7 @@ fn accessibility_tab(tree: &Tree) -> AnyElement {
             .map(|(role, name)| if name.is_empty() { role.clone() } else { format!("{role} «{name}»") })
             .collect::<Vec<_>>()
             .join(" › ");
-        rows.push(fact("Dentro", text(chain, style::muted())));
+        rows.push(fact("Dentro".into(), text(chain, style::muted())));
     }
     div()
         .flex()

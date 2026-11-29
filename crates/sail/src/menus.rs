@@ -201,7 +201,7 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("Sviluppo").items([
             MenuItem::action("Strumenti per sviluppatori", ShowInspector),
-            MenuItem::action("Ispettore di WebKit", ShowWebKitInspector),
+            MenuItem::action(format!("Ispettore di {}", platform::system::ENGINE), ShowWebKitInspector),
             MenuItem::action("Mostra sorgente della pagina", ViewSource),
             MenuItem::separator(),
             MenuItem::action("Mostra registro della memoria", ShowMemoryLog),

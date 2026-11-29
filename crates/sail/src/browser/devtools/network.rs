@@ -1091,7 +1091,7 @@ fn headers_tab(request: &Request) -> AnyElement {
     if !request.request_headers.is_empty() {
         let mut rows: Vec<AnyElement> = request.request_headers.iter().map(|(name, value)| pair(name, value, None)).collect();
         if header(&request.request_headers, "cookie").is_none() && !request.blocked {
-            rows.push(note("I cookie li aggiunge la rete di WebKit dopo: qui non compaiono."));
+            rows.push(note("I cookie li aggiunge la rete del motore dopo: qui non compaiono."));
         }
         sections.push(section(format!("Intestazioni della richiesta ({})", request.request_headers.len()), rows));
     }

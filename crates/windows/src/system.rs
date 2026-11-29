@@ -13,6 +13,12 @@ pub const WINDOW_CONTROLS_ON_LEFT: bool = false;
 /// sidebar could not move or bring back the video. Leaving its tab, a video
 /// goes to Windows' own picture-in-picture window.
 pub const VIDEO_IN_SIDEBAR: bool = false;
+
+/// The engine of the pages, as the interface names it.
+pub const ENGINE: &str = "WebView2";
+
+/// What Sail is, for the window «Informazioni».
+pub const ABOUT: &str = "Un browser personale e leggero per Windows, in Rust, sulle pagine di WebView2.";
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 

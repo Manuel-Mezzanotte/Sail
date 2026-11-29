@@ -1342,7 +1342,7 @@ impl SettingsView {
                     div()
                         .text_size(px(12.5))
                         .text_color(style::faint_text())
-                        .child("Un browser personale e leggero per il Mac, in Rust, sulle pagine di WebKit."),
+                        .child(platform::system::ABOUT),
                 )
                 .into_any_element(),
             list_card(vec![row(
