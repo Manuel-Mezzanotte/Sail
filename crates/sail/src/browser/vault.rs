@@ -367,8 +367,8 @@ impl Render for VaultWindow {
                     .rounded(px(RADIUS))
                     .bg(gpui::linear_gradient(
                         180.,
-                        gpui::linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.22 } else { 0.30 }), 0.),
-                        gpui::linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.40 } else { 0.48 }), 1.),
+                        gpui::linear_color_stop(style::glass_tint(if dark { 0.22 } else { 0.30 }), 0.),
+                        gpui::linear_color_stop(style::glass_tint(if dark { 0.40 } else { 0.48 }), 1.),
                     ))
                     .border_1()
                     .border_color(hsla(0., 0., 1., if dark { 0.14 } else { 0.55 }))

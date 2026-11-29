@@ -3,6 +3,10 @@
 
 #![allow(unused_unsafe)]
 
+/// The window's buttons (the traffic lights) are at its top left, drawn by
+/// macOS; Sail leaves room for them.
+pub const WINDOW_CONTROLS_ON_LEFT: bool = true;
+
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::NonNull;

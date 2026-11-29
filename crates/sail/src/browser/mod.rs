@@ -2269,6 +2269,15 @@ impl Browser {
             }
             WebEvent::Hover(id, url) => self.show_link(id, url),
             WebEvent::InspectorOpened(id) => self.style_inspector(id, cx),
+            // A shortcut the engine heard first (Windows), run as GPUI would
+            // have, once this update is over.
+            WebEvent::Keystroke(keys) => {
+                if let Ok(keystroke) = gpui::Keystroke::parse_with_os(&keys, cx.platform_info().os) {
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_keystroke(keystroke, cx);
+                    });
+                }
+            }
             WebEvent::Inspect { tab, x, y } => self.inspect_at(tab, x, y, window, cx),
             WebEvent::Resource(tab, event) => self.devtools_resource(tab, event, cx),
             WebEvent::Devtools(id, batch) => self.devtools_batch(id, &batch, cx),

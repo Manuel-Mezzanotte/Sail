@@ -795,8 +795,8 @@ impl ThemeWindow {
                     // The theme's color over the glass, a little deeper at the bottom.
                     .bg(linear_gradient(
                         180.,
-                        linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.22 } else { 0.30 }), 0.),
-                        linear_color_stop(style::color(style::POPOVER).opacity(if dark { 0.40 } else { 0.48 }), 1.),
+                        linear_color_stop(style::glass_tint(if dark { 0.22 } else { 0.30 }), 0.),
+                        linear_color_stop(style::glass_tint(if dark { 0.40 } else { 0.48 }), 1.),
                     ))
                     .border_1()
                     .border_color(hsla(0., 0., 1., if dark { 0.14 } else { 0.55 }))

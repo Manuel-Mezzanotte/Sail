@@ -34,6 +34,9 @@ fn window_of(view: NonNull<c_void>) -> Option<Retained<NSWindow>> {
     unsafe { view.window() }
 }
 
+/// macOS lays its own glass under the overlays' cards (`frost`).
+pub const NATIVE_GLASS: bool = true;
+
 /// Makes the window of `child`, one GPUI opened for an overlay, float over
 /// the window of `parent`: no title, no traffic lights, no shadow, the
 /// parent's level, and tied to it. GPUI opens it as a pop-up, which would

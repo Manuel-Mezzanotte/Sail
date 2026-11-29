@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{
     AnimationExt, AnyElement, Context, CursorStyle, Image, ImageFormat, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, canvas, div, img,
+    SharedString, SpringAnimation, StatefulInteractiveElement, Styled, Window, WindowControlArea, canvas, div, img,
     linear_color_stop,
     linear_gradient, prelude::*, px,
 };
@@ -28,10 +28,6 @@ use crate::widgets::{big_site_icon, icon, icon_button, pretty_url, site_icon, si
 
 /// Favorites per row.
 const FAVORITE_COLUMNS: usize = 3;
-
-/// Where the row after the traffic lights starts, from the window's left
-/// edge: the lights end at 77 points.
-const TRAFFIC_LIGHTS: f32 = 86.;
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -289,7 +285,7 @@ impl Render for Browser {
                                 ),
                         )
                     })
-                    .child(self.render_page(phase, devtools, cx)),
+                    .child(self.render_page(phase, devtools, window.is_maximized(), cx)),
             )
     }
 }
@@ -304,7 +300,7 @@ impl Browser {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(TRAFFIC_LIGHTS))
+            .pl(px(style::lead()))
             .pr(px(style::GAP + 2.))
             .gap(px(2.))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
@@ -536,7 +532,7 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(2.))
-            .pl(px(TRAFFIC_LIGHTS))
+            .pl(px(style::lead()))
             .pr(px(8.))
             .on_mouse_down(MouseButton::Left, |event, window, _| {
                 if event.click_count == 2 {
@@ -546,7 +542,9 @@ impl Browser {
                 }
             })
             .child(self.render_sidebar_toggle(false, cx))
-            .child(div().flex_1())
+            // On Windows the empty part moves the window (its buttons stay
+            // clickable); the Mac moves it from the row above.
+            .child(div().id("top-row-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .children(self.render_page_buttons(cx))
     }
 
@@ -1568,7 +1566,43 @@ impl Browser {
             )
     }
 
-    fn render_page(&self, phase: f32, devtools: Option<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
+    /// On Windows: the strip above the page, which moves the window, with
+    /// its buttons at the right (riduci, ingrandisci, chiudi), as Windows
+    /// draws them.
+    fn render_window_controls(&self, maximized: bool) -> impl IntoElement {
+        let red: gpui::Hsla = style::hex("#C42B1C").map(Into::into).unwrap_or(style::veil(0.2));
+        let button = |id: &'static str, icon: &'static str, area: WindowControlArea, close: bool| {
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |button| button.bg(if close { red } else { style::veil(0.08) }))
+                .child(sized_icon(icon, style::muted(), 14.))
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(style::CAPTION))
+            .flex()
+            .flex_row()
+            .child(div().id("caption-drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(button("caption-min", "icons/minus.svg", WindowControlArea::Min, false))
+            .child(button(
+                "caption-max",
+                if maximized { "icons/copy.svg" } else { "icons/square.svg" },
+                WindowControlArea::Max,
+                false,
+            ))
+            .child(button("caption-close", "icons/x.svg", WindowControlArea::Close, true))
+    }
+
+    fn render_page(&self, phase: f32, devtools: Option<AnyElement>, maximized: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content.clone();
         let web = self.active_tab().and_then(|tab| tab.web.clone());
         let opened = self.active_tab().is_some_and(Tab::opened);
@@ -1576,15 +1610,18 @@ impl Browser {
         // The developer tools' device view: the page at a device's size.
         let device = self.devtools.as_ref().and_then(|tools| tools.device);
 
+        let caption = style::draws_window_controls();
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .h_full()
-            .pt(px(style::GAP * (1. - phase)))
+            .pt(px(if caption { style::CAPTION } else { style::GAP * (1. - phase) }))
             .pb(px(style::GAP))
             .pl(px(style::GAP * phase))
             .pr(px(style::GAP))
+            .when(caption, |column| column.child(self.render_window_controls(maximized)))
             .child(
                 div()
                     .id("page")

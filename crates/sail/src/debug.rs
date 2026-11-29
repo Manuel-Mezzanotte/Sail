@@ -23,6 +23,8 @@ pub fn init(cx: &mut App) {
                 continue;
             }
             let _ = std::fs::write(&path, "");
+            // Windows' editors (and PowerShell) start a UTF-8 file with a mark.
+            let text = text.trim_start_matches('\u{feff}');
             for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
                 let line = line.to_string();
                 cx.update(|cx| run(&line, cx));

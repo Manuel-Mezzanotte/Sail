@@ -45,6 +45,28 @@ pub fn tinted(base: u32, tint: Rgba, share: f32) -> Rgba {
 /// The row with the traffic lights.
 pub const TOP_ROW: f32 = 44.;
 
+/// On Windows, the strip above the page with the window's buttons.
+pub const CAPTION: f32 = 32.;
+
+/// Where the row of Sail's buttons starts, from the window's left edge:
+/// after the traffic lights on the Mac (they end at 77 points), at the
+/// edge on Windows, whose buttons are at the right.
+pub fn lead() -> f32 {
+    if platform::system::WINDOW_CONTROLS_ON_LEFT { 86. } else { 10. }
+}
+
+/// The tint of a card laid over the system's glass, at `alpha`: where the
+/// system lays no glass under the overlays (Windows, for now), the card is
+/// almost opaque, or the page would show through.
+pub fn glass_tint(alpha: f32) -> Rgba {
+    color(POPOVER).opacity(if platform::overlays::NATIVE_GLASS { alpha } else { 0.99 })
+}
+
+/// Whether Sail draws the window's buttons itself (on Windows).
+pub fn draws_window_controls() -> bool {
+    !platform::system::WINDOW_CONTROLS_ON_LEFT
+}
+
 thread_local! {
     /// The light theme is on.
     static LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

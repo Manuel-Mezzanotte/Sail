@@ -66,6 +66,10 @@ pub enum WebEvent<Download, NewPage, Asked> {
     Resource(TabId, ResourceEvent),
     /// The engine's own inspector opened on this tab's page.
     InspectorOpened(TabId),
+    /// A shortcut pressed while the page had the keyboard, which the engine
+    /// heard before Sail (on Windows), written as GPUI writes keys
+    /// (`ctrl-shift-t`): the window runs it as if it had heard it.
+    Keystroke(String),
     /// A link or a response of this tab became a download.
     DownloadStarted { tab: TabId, download: Download },
     /// The download's file was chosen.

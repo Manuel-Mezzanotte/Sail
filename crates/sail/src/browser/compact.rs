@@ -59,6 +59,7 @@ impl Browser {
                     .w_full()
                     .h(px(style::TOP_ROW))
                     .flex_none()
+                    .window_control_area(gpui::WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
                         if event.click_count == 2 {
                             window.zoom_window();
