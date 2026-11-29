@@ -94,7 +94,7 @@ impl Browser {
                     )
                     .into_any_element();
                 let reveal = header_button("note-reveal", "icons/folder-open.svg", false)
-                    .tooltip(tip("Mostra nel Finder"))
+                    .tooltip(tip(platform::system::SHOW_IN_FILES))
                     .on_click(cx.listener(|this, _, _, _| {
                         if let Some(note) = &this.day.note {
                             crate::downloads::reveal(&note.path);

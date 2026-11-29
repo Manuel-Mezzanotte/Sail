@@ -182,7 +182,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Lettura semplificata", ReaderMode),
             MenuItem::action("Traduci in italiano", TranslatePage),
             MenuItem::action("Boost per questo sito…", EditBoost),
-            MenuItem::action("Aggiungi al Dock come app", AddToDock),
+            MenuItem::action(platform::system::ADD_SITE_APP, AddToDock),
             MenuItem::separator(),
             MenuItem::action("Dimensioni reali", ZoomReset),
             MenuItem::action("Ingrandisci", ZoomIn),

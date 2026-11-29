@@ -151,14 +151,15 @@ impl Browser {
         let list = |key: &str| page.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
         let mixed = list("mixed");
 
-        let (icon, color, title, line) = if !https {
-            ("icons/shield.svg", style::danger(), "Connessione non sicura", "La pagina arriva in chiaro (http): chi sta in mezzo può leggerla e cambiarla.")
+        let not_trusted = format!("{} non si fida del certificato di questo sito.", platform::system::SYSTEM_NAME);
+        let (icon, color, title, line): (&str, Hsla, &str, SharedString) = if !https {
+            ("icons/shield.svg", style::danger(), "Connessione non sicura", "La pagina arriva in chiaro (http): chi sta in mezzo può leggerla e cambiarla.".into())
         } else if !native.trusted && !native.chain.is_empty() {
-            ("icons/shield.svg", style::danger(), "Certificato non valido", "macOS non si fida del certificato di questo sito.")
+            ("icons/shield.svg", style::danger(), "Certificato non valido", not_trusted.into())
         } else if !native.only_secure || !mixed.is_empty() {
-            ("icons/shield.svg", amber(), "Sicura, con contenuti in chiaro", "La pagina è su https, ma qualcosa che carica arriva su http.")
+            ("icons/shield.svg", amber(), "Sicura, con contenuti in chiaro", "La pagina è su https, ma qualcosa che carica arriva su http.".into())
         } else {
-            ("icons/shield-check.svg", green(), "Connessione sicura", "Tutto arriva cifrato (https) da un sito con un certificato valido.")
+            ("icons/shield-check.svg", green(), "Connessione sicura", "Tutto arriva cifrato (https) da un sito con un certificato valido.".into())
         };
         let hero = div()
             .p(px(14.))
@@ -230,7 +231,7 @@ impl Browser {
             cards.push(card(
                 "Certificato",
                 vec![
-                    fact(Some(native.trusted), "macOS si fida della catena", if native.trusted { "sì" } else { "no" }),
+                    fact(Some(native.trusted), format!("{} si fida della catena", platform::system::SYSTEM_NAME), if native.trusted { "sì" } else { "no" }),
                     div().mt(px(6.)).flex().flex_col().children(rows).into_any_element(),
                 ],
             ));

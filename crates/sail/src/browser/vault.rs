@@ -158,7 +158,7 @@ impl VaultWindow {
 
     fn render_passwords(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.kept.is_empty() {
-            return vec![quiet("Nessuna password. Quando scrivi una password in un sito, Sail ti offre di tenerla nel portachiavi del Mac.")];
+            return vec![quiet(format!("Nessuna password. Quando scrivi una password in un sito, Sail ti offre di tenerla {}.", platform::system::PASSWORDS_KEPT))];
         }
         self.kept
             .iter()
@@ -284,7 +284,8 @@ fn icon_button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stat
         .child(sized_icon(icon, style::muted(), 13.))
 }
 
-fn quiet(text: &'static str) -> AnyElement {
+fn quiet(text: impl Into<gpui::SharedString>) -> AnyElement {
+    let text: gpui::SharedString = text.into();
     div().p(px(18.)).text_size(px(12.5)).text_color(style::faint_text()).child(text).into_any_element()
 }
 
@@ -394,8 +395,8 @@ impl Render for VaultWindow {
                             .children(rows),
                     )
                     .child(div().px(px(6.)).text_size(px(11.)).text_color(style::faint_text()).child(match shelf {
-                        Shelf::Extensions => "Spenta, un'estensione resta installata ma non entra nelle pagine.",
-                        Shelf::Passwords => "Nel portachiavi del Mac, dove Sail le riempie da sé.",
+                        Shelf::Extensions => "Spenta, un'estensione resta installata ma non entra nelle pagine.".to_string(),
+                        Shelf::Passwords => format!("{}, dove Sail le riempie da sé.", platform::system::PASSWORDS_PLACE.trim_end_matches('.')),
                     })),
             )
     }

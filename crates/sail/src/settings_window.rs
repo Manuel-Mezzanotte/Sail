@@ -1084,7 +1084,7 @@ impl SettingsView {
                     ),
                     setting_toggle(
                         "Offri di salvare le password",
-                        Some("Nel portachiavi del Mac."),
+                        Some(platform::system::PASSWORDS_PLACE),
                         "save-passwords",
                         settings.save_passwords,
                         |settings| settings.save_passwords = !settings.save_passwords,
@@ -1348,7 +1348,7 @@ impl SettingsView {
             list_card(vec![row(
                 "Cartella dei dati",
                 Some(&*shown),
-                button("reveal-data", "Mostra nel Finder", true, false, |_, _, _| {
+                button("reveal-data", platform::system::SHOW_IN_FILES, true, false, |_, _, _| {
                     platform::files::open(&paths::data_dir());
                 })
                 .into_any_element(),

@@ -19,6 +19,14 @@ pub use crate::instance::{hand_to_running, hear_later_starts};
 /// The engine of the pages, as the interface names it.
 pub const ENGINE: &str = "WebView2";
 
+/// The system's own things, as the interface names them.
+pub const SYSTEM_NAME: &str = "Windows";
+pub const THIS_COMPUTER: &str = "questo PC";
+pub const SHOW_IN_FILES: &str = "Mostra in Esplora file";
+pub const PASSWORDS_KEPT: &str = "nella Gestione credenziali di Windows";
+pub const PASSWORDS_PLACE: &str = "Nella Gestione credenziali di Windows.";
+pub const ADD_SITE_APP: &str = "Aggiungi al menu Start come app";
+
 /// What Sail is, for the window «Informazioni».
 pub const ABOUT: &str = "Un browser personale e leggero per Windows, in Rust, sulle pagine di WebView2.";
 use std::path::{Path, PathBuf};

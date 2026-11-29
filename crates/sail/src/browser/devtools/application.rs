@@ -584,7 +584,7 @@ impl Browser {
                             .gap(px(6.))
                             .child(small_badge("info", style::accent()))
                             .child(div().text_size(px(10.5)).text_color(style::faint_text()).child(match section {
-                                Section::Overview => "Lo spazio è quello che il sito può usare su questo Mac.",
+                                Section::Overview => "Lo spazio è quello che il sito può usare su questo computer.",
                                 Section::Cookies => "Dal deposito di Sail: anche quelli HttpOnly, che la pagina non vede.",
                                 Section::Workers => "Annullare la registrazione ferma il worker al prossimo caricamento.",
                                 Section::Local | Section::Session => "Clicca una voce per scriverla di nuovo (chiave=valore).",
@@ -644,8 +644,8 @@ fn overview(app: &AppData) -> AnyElement {
                     .text_size(px(11.))
                     .text_color(style::faint_text())
                     .child(SharedString::from(match app.persisted {
-                        Some(true) => "Persistente: macOS non lo cancella da sé.",
-                        Some(false) => "Non persistente: macOS può liberarlo se serve spazio.",
+                        Some(true) => "Persistente: il sistema non lo cancella da sé.",
+                        Some(false) => "Non persistente: il sistema può liberarlo se serve spazio.",
                         None => "",
                     }))
                     .into_any_element(),

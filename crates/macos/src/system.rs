@@ -23,6 +23,14 @@ pub fn hear_later_starts(_key: &str, _heard: impl Fn(Vec<String>) + 'static) {}
 /// The engine of the pages, as the interface names it.
 pub const ENGINE: &str = "WebKit";
 
+/// The system's own things, as the interface names them.
+pub const SYSTEM_NAME: &str = "macOS";
+pub const THIS_COMPUTER: &str = "questo Mac";
+pub const SHOW_IN_FILES: &str = "Mostra nel Finder";
+pub const PASSWORDS_KEPT: &str = "nel portachiavi del Mac";
+pub const PASSWORDS_PLACE: &str = "Nel portachiavi del Mac.";
+pub const ADD_SITE_APP: &str = "Aggiungi al Dock come app";
+
 /// What Sail is, for the window «Informazioni».
 pub const ABOUT: &str = "Un browser personale e leggero per il Mac, in Rust, sulle pagine di WebKit.";
 

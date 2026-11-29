@@ -2842,7 +2842,7 @@ impl Browser {
             .menu_with_icon("Lettura semplificata", menu_icon("icons/book-open.svg"), Box::new(ReaderMode))
             .menu_with_icon("Traduci in italiano", menu_icon("icons/languages.svg"), Box::new(TranslatePage))
             .menu_with_icon("Boost per questo sito…", menu_icon("icons/paintbrush.svg"), Box::new(EditBoost))
-            .menu_with_icon("Aggiungi al Dock come app", menu_icon("icons/app-window.svg"), Box::new(AddToDock))
+            .menu_with_icon(platform::system::ADD_SITE_APP, menu_icon("icons/app-window.svg"), Box::new(AddToDock))
             .separator()
             .menu_with_icon("Copia indirizzo", menu_icon("icons/copy.svg"), Box::new(CopyTabAddress(id)))
             .menu_with_icon("Cancella cookie e dati del sito", menu_icon("icons/cookie.svg"), Box::new(ClearSiteData(site)))
@@ -3199,7 +3199,7 @@ impl Browser {
     pub fn show_download_menu(&mut self, id: u64, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         NativeMenu::new()
-            .menu("Mostra nel Finder", Box::new(RevealDownload(id)))
+            .menu(platform::system::SHOW_IN_FILES, Box::new(RevealDownload(id)))
             .separator()
             .menu("Togli dall'elenco", Box::new(ForgetDownload(id)))
             .show(position, window, cx);

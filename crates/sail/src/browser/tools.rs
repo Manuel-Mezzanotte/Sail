@@ -238,9 +238,9 @@ impl Browser {
         let Some(window) = platform::dialogs::host_window(self.host) else { return };
         let title = format!("Salvare la password per {host}?");
         let message = if user.is_empty() {
-            "Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.".to_string()
+            format!("Sail la tiene {} e te la propone la prossima volta.", platform::system::PASSWORDS_KEPT)
         } else {
-            format!("Per «{user}». Sail la tiene nel portachiavi di questo Mac e te la propone la prossima volta.")
+            format!("Per «{user}». Sail la tiene {} e te la propone la prossima volta.", platform::system::PASSWORDS_KEPT)
         };
         let app = cx.to_async();
         platform::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
