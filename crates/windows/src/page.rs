@@ -896,18 +896,24 @@ fn start_filtering(inner: &Inner) {
         return;
     }
     let Some(view) = inner.view.borrow().clone() else { return };
-    // SAFETY: a live view.
-    let added = unsafe {
-        match view.cast::<ICoreWebView2_22>() {
-            Ok(view) => view.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                windows::core::w!("*"),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            ),
-            Err(_) => view.AddWebResourceRequestedFilter(windows::core::w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
-        }
-    };
-    inner.filtering.set(added.is_ok());
+    // Only the web's own addresses: the page's `blob:` and `data:` files
+    // are never blocked, and each request asked about is a trip to Sail.
+    let mut added = true;
+    for pattern in [windows::core::w!("http://*"), windows::core::w!("https://*")] {
+        // SAFETY: a live view.
+        let result = unsafe {
+            match view.cast::<ICoreWebView2_22>() {
+                Ok(view) => view.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    pattern,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                ),
+                Err(_) => view.AddWebResourceRequestedFilter(pattern, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL),
+            }
+        };
+        added &= result.is_ok();
+    }
+    inner.filtering.set(added);
 }
 
 /// YouTube's and Twitch's scripts in the page's documents, or not, as the
