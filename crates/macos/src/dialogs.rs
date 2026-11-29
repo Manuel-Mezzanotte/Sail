@@ -18,19 +18,13 @@ use objc2_app_kit::{
     NSSecureTextField, NSTextField, NSView, NSWindow,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
+pub use sail_web::Answer;
 
 /// `NSModalResponseOK`, which AppKit declares as a plain constant.
 const MODAL_OK: NSModalResponse = 1;
 /// How wide the text fields in a sheet are.
 const FIELD_WIDTH: f64 = 280.;
 
-/// The answer to one of Sail's own questions about a site.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Answer {
-    pub allowed: bool,
-    /// «Ricorda la scelta per questo sito» was ticked.
-    pub remember: bool,
-}
 
 /// The window a Sail view is in.
 pub fn host_window(host: NonNull<c_void>) -> Option<Retained<NSWindow>> {

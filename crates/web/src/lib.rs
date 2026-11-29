@@ -6,6 +6,8 @@
 //! its own engine and turns what the engine reports into these events; the
 //! app reads them through `platform::…` and never asks which system it is.
 
+pub mod extensions;
+pub mod processes;
 pub mod scripts;
 
 use std::cell::RefCell;
@@ -164,6 +166,14 @@ pub fn parse_message<D, N, A>(tab: TabId, body: &str) -> Option<WebEvent<D, N, A
         "install" if rest.len() == 32 => Some(WebEvent::InstallExtension(rest.to_string())),
         _ => None,
     }
+}
+
+/// The answer to one of Sail's own questions about a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub allowed: bool,
+    /// «Ricorda la scelta per questo sito» was ticked.
+    pub remember: bool,
 }
 
 /// A password, which never shows in logs.

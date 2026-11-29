@@ -13,9 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::fmt;
 use std::ptr::{NonNull, null_mut};
-use std::rc::Rc;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::{Retained, Weak};
@@ -23,6 +21,7 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSImage, NSView, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSArray, NSError, NSNotFound, NSPoint, NSRect, NSSize, NSString, NSUInteger, NSURL};
+pub use sail_web::extensions::{Asked, Reply, Request};
 use objc2_web_kit::{
     WKSnapshotConfiguration, WKWebExtensionContext, WKWebExtensionController, WKWebExtensionTab,
     WKWebExtensionTabChangedProperties, WKWebExtensionTabConfiguration, WKWebExtensionWindow,
@@ -62,87 +61,14 @@ pub struct WindowInfo<'a> {
     pub sink: Sink,
 }
 
-/// What an extension asks of a window, or of one of its tabs.
-pub enum Request {
-    /// Show this tab.
-    Activate(TabId),
-    Close(TabId),
-    /// Load an address in this tab, waking it if it sleeps.
-    Load(TabId, String),
-    /// Open a tab in this window, shown or not.
-    Open { url: Option<String>, active: bool, opened: Reply },
-    /// Open a window with these addresses, one tab each.
-    OpenWindow { urls: Vec<String>, opened: Reply },
-    /// Bring this window to the front.
-    Focus,
-    CloseWindow,
-}
 
-impl fmt::Debug for Request {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Activate(tab) => formatter.debug_tuple("Activate").field(tab).finish(),
-            Self::Close(tab) => formatter.debug_tuple("Close").field(tab).finish(),
-            Self::Load(tab, url) => formatter.debug_tuple("Load").field(tab).field(url).finish(),
-            Self::Open { url, active, .. } => {
-                formatter.debug_struct("Open").field("url", url).field("active", active).finish()
-            }
-            Self::OpenWindow { urls, .. } => formatter.debug_struct("OpenWindow").field("urls", urls).finish(),
-            Self::Focus => formatter.write_str("Focus"),
-            Self::CloseWindow => formatter.write_str("CloseWindow"),
-        }
-    }
-}
 
-/// A request as an event carries it: the window takes it once.
-#[derive(Clone)]
-pub struct Asked(Rc<RefCell<Option<Request>>>);
 
-impl Asked {
-    fn new(request: Request) -> Self {
-        Self(Rc::new(RefCell::new(Some(request))))
-    }
 
-    pub fn take(&self) -> Option<Request> {
-        self.0.borrow_mut().take()
-    }
-}
 
-impl fmt::Debug for Asked {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_tuple("Asked").field(&self.0.borrow()).finish()
-    }
-}
 
-impl PartialEq for Asked {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
 
-/// Takes the id of the tab or window opened, once. Dropped unanswered, it
-/// tells the extension nothing opened.
-pub struct Reply(Option<Box<dyn FnOnce(Option<u64>)>>);
 
-impl Reply {
-    fn new(reply: impl FnOnce(Option<u64>) + 'static) -> Self {
-        Self(Some(Box::new(reply)))
-    }
-
-    pub fn send(mut self, id: Option<u64>) {
-        if let Some(reply) = self.0.take() {
-            reply(id);
-        }
-    }
-}
-
-impl Drop for Reply {
-    fn drop(&mut self) {
-        if let Some(reply) = self.0.take() {
-            reply(None);
-        }
-    }
-}
 
 type TabReply = RcBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError)>;
 type WindowReply = RcBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionWindow>, *mut NSError)>;

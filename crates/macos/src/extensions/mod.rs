@@ -13,7 +13,8 @@ mod options;
 mod tabs;
 
 pub use native::set_data_folder as set_native_folder;
-pub use tabs::{Asked, Reply, Request, TabInfo, WindowId, WindowInfo, sync_window, window_closed};
+pub use sail_web::extensions::{Action, Asked, Extension, Reply, Request};
+pub use tabs::{TabInfo, WindowId, WindowInfo, sync_window, window_closed};
 
 use crate::error_text;
 use std::cell::{Cell, RefCell};
@@ -83,32 +84,7 @@ thread_local! {
     static NEXT_CHANGE: Cell<u64> = const { Cell::new(1) };
 }
 
-/// An extension WebKit loaded, as the settings list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Extension {
-    /// The folder it lives in, under Sail's `extensions` folder.
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    /// What WebKit found wrong in it, if it still loaded.
-    pub problems: Vec<String>,
-    /// It has a page of settings of its own.
-    pub has_options: bool,
-}
 
-/// An extension's button, for the tab shown.
-#[derive(Clone, Debug)]
-pub struct Action {
-    pub extension: String,
-    /// What the button says when the pointer rests on it.
-    pub label: String,
-    /// A few characters over the icon, a count for instance.
-    pub badge: String,
-    pub enabled: bool,
-    /// The icon as PNG, made for 16 points at twice the pixels.
-    pub icon: Option<Rc<Vec<u8>>>,
-}
 
 /// Whether this macOS has WebKit's extensions.
 pub fn supported() -> bool {

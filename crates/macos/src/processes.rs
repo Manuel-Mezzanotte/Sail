@@ -11,6 +11,8 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::path::Path;
 
+pub use sail_web::processes::{Breakdown, ProcessMemory};
+
 unsafe extern "C" {
     fn proc_listallpids(buffer: *mut c_void, size: c_int) -> c_int;
     fn proc_pid_rusage(pid: c_int, flavor: c_int, buffer: *mut c_void) -> c_int;
@@ -34,15 +36,6 @@ const PHYS_FOOTPRINT_WORD: usize = 9;
 /// `RTLD_DEFAULT`.
 const DEFAULT_HANDLE: *mut c_void = -2isize as *mut c_void;
 
-/// One process's memory.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProcessMemory {
-    pub pid: i32,
-    /// The executable's name, `sail` or `com.apple.WebKit.WebContent`…
-    pub name: String,
-    /// Bytes, as Activity Monitor shows them.
-    pub footprint: u64,
-}
 
 /// A process's time on the processors so far (user and system), in
 /// nanoseconds: `ri_user_time` and `ri_system_time`, the third and fourth
@@ -143,20 +136,6 @@ pub fn app_processes() -> Vec<ProcessMemory> {
     processes
 }
 
-/// Sail's own memory by kind, from `/usr/bin/footprint`, in bytes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Breakdown {
-    /// Owned by the GPU on Sail's behalf: GPUI's images, Metal buffers.
-    pub graphics: u64,
-    /// Surfaces shared with the GPU and the window server.
-    pub iosurface: u64,
-    /// Surfaces macOS may take back when it needs memory: not counted.
-    pub iosurface_reclaimable: u64,
-    /// Rust's and the frameworks' allocations.
-    pub malloc: u64,
-    /// WebKit's own allocations inside Sail's process.
-    pub webkit_malloc: u64,
-}
 
 /// Runs `footprint` on Sail's process; takes about a second.
 pub fn breakdown() -> Option<Breakdown> {
