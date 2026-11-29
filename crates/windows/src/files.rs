@@ -26,6 +26,11 @@ pub fn chrome_profile() -> PathBuf {
     local_home().join("Google\\Chrome\\User Data\\Default")
 }
 
+/// Edge's first profile, the same kind as Chrome's.
+pub fn edge_profile() -> PathBuf {
+    local_home().join("Microsoft\\Edge\\User Data\\Default")
+}
+
 /// The tabs Arc keeps in its sidebar: Arc for Windows is an app of the
 /// Store, whose folder ends with an id of its own.
 pub fn arc_sidebar() -> PathBuf {
@@ -51,6 +56,10 @@ pub fn installed_app(name: &str) -> Option<PathBuf> {
             folder("ProgramFiles").join("Google\\Chrome\\Application\\chrome.exe"),
             folder("ProgramFiles(x86)").join("Google\\Chrome\\Application\\chrome.exe"),
             local_home().join("Google\\Chrome\\Application\\chrome.exe"),
+        ]),
+        "Microsoft Edge" => found(vec![
+            folder("ProgramFiles(x86)").join("Microsoft\\Edge\\Application\\msedge.exe"),
+            folder("ProgramFiles").join("Microsoft\\Edge\\Application\\msedge.exe"),
         ]),
         "Arc" => arc_sidebar().exists().then(|| local_home().join("Microsoft\\WindowsApps\\Arc.exe")),
         _ => None,

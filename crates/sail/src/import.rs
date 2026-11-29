@@ -1,6 +1,7 @@
-//! Bringing in what Chrome and Arc know: Chrome's history and the links
-//! of its bookmarks bar (as favorites), the tabs saved in Arc's sidebar
-//! (as history). Each says what it brought, for the settings to show.
+//! Bringing in what Chrome, Edge and Arc know: the history and the links of
+//! the bookmarks bar of Chrome and of Edge (the same kind of profile, as
+//! favorites), the tabs saved in Arc's sidebar (as history). Each says what
+//! it brought, for the settings to show.
 
 use gpui::App;
 
@@ -12,12 +13,22 @@ const MOST_FAVORITES: usize = 12;
 
 /// Chrome's history and bookmarks bar.
 pub fn from_chrome(cx: &mut App) -> String {
-    let profile = platform::files::chrome_profile();
+    from_chromium("Chrome", &platform::files::chrome_profile(), cx)
+}
+
+/// Edge's history and bookmarks bar.
+pub fn from_edge(cx: &mut App) -> String {
+    from_chromium("Edge", &platform::files::edge_profile(), cx)
+}
+
+/// The history and bookmarks bar of a browser made on Chromium, from its
+/// profile's folder.
+fn from_chromium(name: &str, profile: &std::path::Path, cx: &mut App) -> String {
     if !profile.is_dir() {
-        return "Chrome non è installato, o non ha un profilo.".into();
+        return format!("{name} non è installato, o non ha un profilo.");
     }
-    // Chrome locks its history while it runs: a copy can be read.
-    let copy = std::env::temp_dir().join("sail-chrome-history");
+    // The browser locks its history while it runs: a copy can be read.
+    let copy = std::env::temp_dir().join("sail-chromium-history");
     let pages = std::fs::copy(profile.join("History"), &copy)
         .ok()
         .and_then(|_| sail_core::import::chrome_history(&copy, 5000).ok())
@@ -34,7 +45,7 @@ pub fn from_chrome(cx: &mut App) -> String {
         favorites += 1;
     }
     cx.refresh_windows();
-    format!("Da Chrome: {imported} pagine nella cronologia, {favorites} preferiti.")
+    format!("Da {name}: {imported} pagine nella cronologia, {favorites} preferiti.")
 }
 
 /// The tabs kept in Arc's sidebar, into the history.

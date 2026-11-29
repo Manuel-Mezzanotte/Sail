@@ -19,6 +19,11 @@ pub fn chrome_profile() -> PathBuf {
     data_home().join("Google/Chrome/Default")
 }
 
+/// Edge's first profile, the same kind as Chrome's.
+pub fn edge_profile() -> PathBuf {
+    data_home().join("Microsoft Edge/Default")
+}
+
 /// The tabs Arc keeps in its sidebar.
 pub fn arc_sidebar() -> PathBuf {
     data_home().join("Arc/StorableSidebar.json")

@@ -785,7 +785,7 @@ impl SettingsView {
                 }))
             });
 
-        let apps: Vec<AnyElement> = [("Google Chrome", "chrome"), ("Arc", "arc")]
+        let apps: Vec<AnyElement> = [("Google Chrome", "chrome"), ("Microsoft Edge", "edge"), ("Arc", "arc")]
             .into_iter()
             .filter(|(name, _)| platform::files::installed_app(name).is_some())
             .map(|(name, which)| {
@@ -807,14 +807,18 @@ impl SettingsView {
                     })
                     .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(name))
                     .child(button(SharedString::from(format!("import-{which}")), "Importa", true, false, cx.listener(move |this, _, _, cx| {
-                        let said = if which == "chrome" { crate::import::from_chrome(cx) } else { crate::import::from_arc(cx) };
+                        let said = match which {
+                            "chrome" => crate::import::from_chrome(cx),
+                            "edge" => crate::import::from_edge(cx),
+                            _ => crate::import::from_arc(cx),
+                        };
                         this.say(said, cx);
                     })))
                     .into_any_element()
             })
             .collect();
         let importing = if apps.is_empty() {
-            quiet_card("Né Chrome né Arc sono installati.")
+            quiet_card("Né Chrome, né Edge, né Arc sono installati.")
         } else {
             div().flex().gap(px(14.)).children(apps).into_any_element()
         };

@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
 use sail_core::MemoryPressure;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MessageBoxW};
@@ -59,15 +59,38 @@ pub fn is_app() -> bool {
     true
 }
 
-/// Whether Sail is Windows' default browser (phase 7).
+/// The name Sail's links are registered under in Windows (by the install
+/// script, `scripts/windows/install.ps1`).
+pub const PROG_ID: &str = "SailHTML";
+
+/// Whether Sail is Windows' default browser: the program the user chose
+/// for https links is Sail's.
 pub fn is_default_browser() -> bool {
-    false
+    let mut chosen = [0u16; 128];
+    let mut size = std::mem::size_of_val(&chosen) as u32;
+    // SAFETY: a string value into a buffer, with its size in bytes.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice"),
+            w!("ProgId"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(chosen.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if read.is_err() {
+        return false;
+    }
+    let length = chosen.iter().position(|&unit| unit == 0).unwrap_or(chosen.len());
+    String::from_utf16_lossy(&chosen[..length]) == PROG_ID
 }
 
-/// Opens Windows' settings for the default apps, where the user chooses:
-/// Windows lets no app choose by itself.
+/// Opens Windows' settings for the default apps on Sail's own page, where
+/// the user chooses: Windows lets no app choose by itself.
 pub fn become_default_browser(done: impl FnOnce(bool) + 'static) {
-    let _ = crate::quiet(crate::system32("..\\explorer.exe")).arg("ms-settings:defaultapps").spawn();
+    let _ = crate::quiet(crate::system32("..\\explorer.exe")).arg("ms-settings:defaultapps?registeredAppUser=Sail").spawn();
     done(false);
 }
 
