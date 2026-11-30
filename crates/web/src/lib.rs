@@ -53,6 +53,9 @@ pub enum WebEvent<Download, NewPage, Asked> {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
+    /// The classes and ids that appeared in the page at `url`, for the
+    /// adblock's rules that hide them (`scripts::GENERIC_HIDE`).
+    HideScan { tab: TabId, url: String, classes: Vec<String>, ids: Vec<String> },
     /// The adblock stopped one of the page's requests, to this site, at
     /// this address.
     Blocked { tab: TabId, host: String, url: String },
@@ -169,6 +172,14 @@ pub fn parse_message<D, N, A>(tab: TabId, body: &str) -> Option<WebEvent<D, N, A
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
         "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
         "install" if rest.len() == 32 => Some(WebEvent::InstallExtension(rest.to_string())),
+        "hide-scan" => {
+            let mut lines = rest.split('\n');
+            let url = lines.next()?.to_string();
+            let words = |line: Option<&str>| line.unwrap_or_default().split(' ').filter(|word| !word.is_empty()).map(str::to_string).collect();
+            let classes = words(lines.next());
+            let ids = words(lines.next());
+            Some(WebEvent::HideScan { tab, url, classes, ids })
+        }
         _ => None,
     }
 }
@@ -309,6 +320,15 @@ mod tests {
         );
         assert_eq!(parse_message(3, "hover"), Some(Event::Hover(3, None)));
         assert_eq!(parse_message(3, "focus"), Some(Event::PageFocused(3)));
+        assert_eq!(
+            parse_message(3, "hide-scan https://a.it/x\nad-top  menu\nbanner"),
+            Some(Event::HideScan {
+                tab: 3,
+                url: "https://a.it/x".into(),
+                classes: vec!["ad-top".into(), "menu".into()],
+                ids: vec!["banner".into()],
+            })
+        );
         assert_eq!(parse_message::<(), (), ()>(3, "other"), None);
     }
 }

@@ -8,11 +8,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, Global};
-use sail_core::adblock::{FILTER_SOURCES, FilterSource, list_fingerprint};
+use sail_core::adblock::{FILTER_SOURCES, FilterSource, GenericHides, list_fingerprint};
 use platform::{RuleList, RuleSource, compile_rules, look_up_rules, prepare_rules, remove_rules};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,9 @@ const LIST_MAX_AGE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 #[derive(Default)]
 pub struct Adblock {
     by_source: HashMap<&'static str, Vec<RuleList>>,
+    /// The ad lists' rules that hide a class or an id on every site, which
+    /// Sail applies to what each page has (`sail_core::adblock`).
+    pub generic: Option<Rc<GenericHides>>,
 }
 
 impl Global for Adblock {}
@@ -104,6 +108,16 @@ async fn run(cx: &mut AsyncApp) {
         }
     }
 
+    // The classes and ids to hide, from the lists already on disk.
+    let mut texts: HashMap<&'static str, String> = HashMap::new();
+    for source in FILTER_SOURCES.iter().filter(|source| !source.annoyance) {
+        if let Ok(text) = std::fs::read_to_string(dir.join(format!("{}.txt", source.name))) {
+            texts.insert(source.name, text);
+        }
+    }
+    publish_generic(&texts, cx).await;
+
+    let mut changed = false;
     for source in FILTER_SOURCES {
         let path = dir.join(format!("{}.txt", source.name));
         let fetched = cx
@@ -114,6 +128,10 @@ async fn run(cx: &mut AsyncApp) {
             })
             .await;
         let Some(text) = fetched else { continue };
+        if !source.annoyance && texts.get(source.name) != Some(&text) {
+            texts.insert(source.name, text.clone());
+            changed = true;
+        }
         let print = list_fingerprint(source, &text);
         if state
             .lists
@@ -157,6 +175,23 @@ async fn run(cx: &mut AsyncApp) {
         }
         state.save(&dir);
     }
+    if changed {
+        publish_generic(&texts, cx).await;
+    }
+}
+
+/// Reads the ad lists' rules that hide a class or an id, away from the
+/// window, and gives them to every window.
+async fn publish_generic(texts: &HashMap<&'static str, String>, cx: &mut AsyncApp) {
+    let texts: Vec<String> = texts.values().cloned().collect();
+    let generic = cx
+        .background_executor()
+        .spawn(async move { GenericHides::from_lists(texts.iter().map(String::as_str)) })
+        .await;
+    if generic.is_empty() {
+        return;
+    }
+    cx.update_global::<Adblock, _>(|adblock, _| adblock.generic = Some(Rc::new(generic)));
 }
 
 /// The list's text, downloaded again if the copy on disk is old or missing.

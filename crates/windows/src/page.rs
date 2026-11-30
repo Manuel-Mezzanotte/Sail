@@ -607,6 +607,18 @@ impl WebView {
         self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));
     }
 
+    /// Hides these classes and ids in the page (the adblock's rules for
+    /// every site, `scripts::GENERIC_HIDE`); `stop` tells the page it need
+    /// not say more.
+    pub fn hide_generic(&self, classes: &[String], ids: &[String], stop: bool) {
+        self.run(&scripts::generic_hide(classes, ids, stop));
+    }
+
+    /// Asks the page again for its classes and ids, after new rules.
+    pub fn hide_generic_again(&self) {
+        self.run(scripts::GENERIC_HIDE_AGAIN);
+    }
+
     /// Shows or hides the page.
     pub fn set_visible(&self, visible: bool) {
         self.inner.visible.set(visible);

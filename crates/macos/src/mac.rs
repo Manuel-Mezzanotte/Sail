@@ -1390,6 +1390,18 @@ impl WebView {
         self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));
     }
 
+    /// Hides these classes and ids in the page (the adblock's rules for
+    /// every site, `scripts::GENERIC_HIDE`); `stop` tells the page it need
+    /// not say more.
+    pub fn hide_generic(&self, classes: &[String], ids: &[String], stop: bool) {
+        self.run(&scripts::generic_hide(classes, ids, stop));
+    }
+
+    /// Asks the page again for its classes and ids, after new rules.
+    pub fn hide_generic_again(&self) {
+        self.run(scripts::GENERIC_HIDE_AGAIN);
+    }
+
     /// Runs one of Sail's scripts in its own world, ignoring the result.
     fn run(&self, script: &str) {
         unsafe {
@@ -2036,6 +2048,14 @@ fn add_user_scripts(
             world,
         );
         content.addUserScript(&page);
+        let hide = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(&bound(scripts::GENERIC_HIDE)),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            true,
+            world,
+        );
+        content.addUserScript(&hide);
         let store = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
             &NSString::from_str(&bound(&scripts::store_button())),

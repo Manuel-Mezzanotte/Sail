@@ -112,6 +112,104 @@ pub const PAGE: &str = r#"
 })();
 "#;
 
+/// The adblock's rules that hide a class or an id on every site, applied to
+/// what the page has (as Brave does): the page tells Sail the classes and
+/// ids that appear in it, the first ones as it is parsed and then each new
+/// one as it changes, in `hide-scan <address>\n<classes>\n<ids>`; Sail
+/// answers with the ones to hide (`__sailHide`), or with `stop` on a page
+/// the lists exempt (Gmail…). Hidden with a style sheet adopted by the
+/// document, which the page's own nodes do not show. Main frame only, in
+/// Sail's world.
+pub const GENERIC_HIDE: &str = r#"
+(() => {
+    if (window.__sailHideOn) return;
+    window.__sailHideOn = true;
+    const sent = new Set();
+    let classes = new Set(), ids = new Set();
+    let stopped = false, queued = 0, first = true;
+    const note = element => {
+        if (!element || element.nodeType !== 1) return;
+        const list = element.classList;
+        if (list) for (const name of list) if (!sent.has('.' + name)) classes.add(name);
+        const id = element.id;
+        if (id && !sent.has('#' + id) && !/\s/.test(id)) ids.add(id);
+    };
+    const look = root => {
+        note(root);
+        if (root.querySelectorAll) for (const element of root.querySelectorAll('[class],[id]')) note(element);
+    };
+    const send = () => {
+        queued = 0;
+        if (stopped || (!classes.size && !ids.size)) return;
+        for (const name of classes) sent.add('.' + name);
+        for (const id of ids) sent.add('#' + id);
+        const message = `hide-scan ${location.href}\n${[...classes].join(' ')}\n${[...ids].join(' ')}`;
+        classes = new Set();
+        ids = new Set();
+        try { __sailPost(message); } catch (_) {}
+        // A page that keeps making new names is not followed for ever.
+        if (sent.size > 30000) stop();
+    };
+    const soon = () => {
+        if (!queued) queued = setTimeout(send, first ? 30 : 250);
+        first = false;
+    };
+    const observer = new MutationObserver(records => {
+        for (const record of records) {
+            if (record.type === 'attributes') note(record.target);
+            else for (const node of record.addedNodes) look(node);
+        }
+        if (classes.size || ids.size) soon();
+    });
+    observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'id'] });
+    const stop = () => {
+        stopped = true;
+        observer.disconnect();
+        if (queued) clearTimeout(queued);
+    };
+    const begin = () => { if (document.documentElement) look(document.documentElement); soon(); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', begin, { once: true });
+    else begin();
+
+    let sheet = null;
+    const hidden = new Set();
+    const escape = window.CSS && CSS.escape ? CSS.escape : name => name;
+    window.__sailHide = (names, done) => {
+        if (done) stop();
+        if (!names) return;
+        if (!sheet) sheet = new CSSStyleSheet();
+        for (const name of names) {
+            if (hidden.has(name)) continue;
+            hidden.add(name);
+            const selector = name[0] === '.' ? '.' + escape(name.slice(1)) : '#' + escape(name.slice(1));
+            try { sheet.insertRule(`${selector}{display:none!important}`, sheet.cssRules.length); } catch (_) {}
+        }
+        // A page that sets its own adopted sheets may drop Sail's: put back.
+        if (!document.adoptedStyleSheets.includes(sheet)) {
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        }
+    };
+    // New rules arrived: every name seen so far is asked about again.
+    window.__sailHideAgain = () => {
+        if (stopped) return;
+        for (const name of sent) (name[0] === '.' ? classes : ids).add(name.slice(1));
+        sent.clear();
+        soon();
+    };
+})();
+"#;
+
+/// The answer to `hide-scan`: the classes and ids to hide, and whether the
+/// page may stop asking.
+pub fn generic_hide(classes: &[String], ids: &[String], stop: bool) -> String {
+    let names: Vec<String> = classes.iter().map(|class| format!(".{class}")).chain(ids.iter().map(|id| format!("#{id}"))).collect();
+    let names = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+    format!("window.__sailHide && window.__sailHide({names}, {stop}); true")
+}
+
+/// Asks the page for its classes and ids again, after new rules.
+pub const GENERIC_HIDE_AGAIN: &str = "window.__sailHideAgain && window.__sailHideAgain(); true";
+
 /// YouTube's ads, which content blockers cannot stop: they come with the
 /// video's own data. Runs in the page's world, at the start of every
 /// youtube.com document, as uBlock's scriptlets do:

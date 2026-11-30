@@ -743,6 +743,8 @@ pub struct Browser {
     /// Whether adblock, and the annoyances' lists, were on when the rules
     /// were last applied.
     adblock_on: (bool, bool),
+    /// The adblock's class and id rules the pages were last asked about.
+    generic_rules: Option<*const sail_core::adblock::GenericHides>,
     /// The downloads panel at the bottom of the sidebar is open.
     pub downloads_open: bool,
     /// The tab whose video plays docked at the bottom of the sidebar.
@@ -900,6 +902,7 @@ impl Browser {
             split: None,
             peek: None,
             adblock_on: (cx.global::<Settings>().adblock, cx.global::<Settings>().block_annoyances),
+            generic_rules: cx.global::<Adblock>().generic.as_ref().map(Rc::as_ptr),
             downloads_open: false,
             docked: None,
             dock_press: None,
@@ -1978,11 +1981,35 @@ impl Browser {
     /// page gets the rules its site should have, from its next request on.
     fn apply_rules(&mut self, cx: &mut Context<Self>) {
         let lists = adblock_lists(cx);
+        let generic = cx.global::<Adblock>().generic.as_ref().map(Rc::as_ptr);
+        let new_generic = generic != self.generic_rules;
+        self.generic_rules = generic;
         for tab in &mut self.tabs {
             let Some(web) = &tab.web else { continue };
             let blocking = blocks_ads(cx, &tab.url);
             web.set_blocking(if blocking { &lists } else { &[] }, blocking);
             tab.blocking = Some(blocking);
+            // New rules for classes and ids: the page says again what it has.
+            if new_generic && blocking {
+                web.hide_generic_again();
+            }
+        }
+    }
+
+    /// A page said which classes and ids appeared in it: the adblock hides
+    /// those its rules name, unless the site is exempt or not blocked.
+    fn hide_generic(&mut self, id: TabId, url: &str, classes: &[String], ids: &[String], cx: &mut Context<Self>) {
+        let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) else { return };
+        if !blocks_ads(cx, url) {
+            web.hide_generic(&[], &[], true);
+            return;
+        }
+        // Not read yet: the page is asked again when the rules arrive.
+        let Some(generic) = cx.global::<Adblock>().generic.clone() else { return };
+        match generic.matching(url, classes.iter().map(String::as_str), ids.iter().map(String::as_str)) {
+            None => web.hide_generic(&[], &[], true),
+            Some((classes, ids)) if !classes.is_empty() || !ids.is_empty() => web.hide_generic(&classes, &ids, false),
+            Some(_) => {}
         }
     }
 
@@ -2294,6 +2321,7 @@ impl Browser {
             WebEvent::Inspect { tab, x, y } => self.inspect_at(tab, x, y, window, cx),
             WebEvent::Resource(tab, event) => self.devtools_resource(tab, event, cx),
             WebEvent::Devtools(id, batch) => self.devtools_batch(id, &batch, cx),
+            WebEvent::HideScan { tab, url, classes, ids } => self.hide_generic(tab, &url, &classes, &ids, cx),
             WebEvent::Blocked { tab, host, url } => {
                 crate::stats::blocked(cx);
                 self.devtools_blocked(tab, &url, cx);
