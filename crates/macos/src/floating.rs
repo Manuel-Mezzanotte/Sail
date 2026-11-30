@@ -727,8 +727,13 @@ pub(crate) fn open(holder: Holder, near: Option<&NSWindow>) -> bool {
         }
     }
     panel.setLevel(FLOATING_LEVEL);
+    // On every desktop, over the apps in full screen and with every app in
+    // Stage Manager, out of ⌘`; and still, as Apple advises for such a
+    // panel, instead of sliding away and back with each change of desktop.
     panel.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::CanJoinAllApplications
+            | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::FullScreenAuxiliary
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
