@@ -1380,8 +1380,10 @@ impl Inner {
             self.send(WebEvent::Media(self.tab, page));
         } else if text.starts_with("login") {
             // The site, as WebView2 knows it, never as the page says.
-            let host = url::Url::parse(source).ok().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
-            if let Some(event) = parse_login(self.tab, &host, text) {
+            let address = url::Url::parse(source).ok();
+            let host = address.as_ref().and_then(|url| url.host_str().map(str::to_string)).unwrap_or_default();
+            let scheme = address.as_ref().map(|url| url.scheme().to_string()).unwrap_or_default();
+            if let Some(event) = parse_login(self.tab, &scheme, &host, text) {
                 self.send(event);
             }
         } else if let Some(event) = parse_message(self.tab, text) {

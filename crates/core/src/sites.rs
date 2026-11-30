@@ -179,9 +179,29 @@ pub fn zoom_label(zoom: f64) -> String {
     format!("{}%", (zoom * 100.).round() as i64)
 }
 
+/// Whether Sail saves and offers passwords on a page of this scheme and
+/// host: only over https, where nobody on the way can read or change the
+/// page; over plain http only on this Mac's own pages (for trials).
+pub fn keeps_passwords(scheme: &str, host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let local = host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".localhost");
+    scheme == "https" || (scheme == "http" && local)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passwords_only_over_https_or_on_this_mac() {
+        assert!(keeps_passwords("https", "accounts.google.com"));
+        assert!(!keeps_passwords("http", "accounts.google.com"));
+        assert!(keeps_passwords("http", "localhost"));
+        assert!(keeps_passwords("http", "[::1]"));
+        assert!(keeps_passwords("http", "app.localhost"));
+        assert!(!keeps_passwords("http", "192.168.1.20"));
+        assert!(!keeps_passwords("file", ""));
+    }
 
     #[test]
     fn a_site_is_its_host_without_www() {

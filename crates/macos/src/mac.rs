@@ -539,8 +539,10 @@ define_class!(
             } else if text.starts_with("login") {
                 // The site, as WebKit knows it, never as the page says.
                 let info = unsafe { message.frameInfo() };
-                let host = unsafe { info.securityOrigin().host() }.to_string();
-                if let Some(event) = parse_login(self.ivars().tab, &host, &text) {
+                let origin = unsafe { info.securityOrigin() };
+                let host = unsafe { origin.host() }.to_string();
+                let scheme = unsafe { origin.protocol() }.to_string();
+                if let Some(event) = parse_login(self.ivars().tab, &scheme, &host, &text) {
                     self.send(event);
                 }
             } else if let Some(event) = parse_message(self.ivars().tab, &text) {

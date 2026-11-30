@@ -202,10 +202,11 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// The page's `login <user>\t<password>` and `login-field x y w h`, for
-/// `host`.
-pub fn parse_login<D, N, A>(tab: TabId, host: &str, body: &str) -> Option<WebEvent<D, N, A>> {
-    if host.is_empty() {
+/// The page's `login <user>\t<password>` and `login-field x y w h`, for a
+/// page of `scheme` and `host` as the engine knows them (never as the page
+/// says). Nothing over plain http (`sail_core::sites::keeps_passwords`).
+pub fn parse_login<D, N, A>(tab: TabId, scheme: &str, host: &str, body: &str) -> Option<WebEvent<D, N, A>> {
+    if host.is_empty() || !sail_core::sites::keeps_passwords(scheme, host) {
         return None;
     }
     if let Some(rest) = body.strip_prefix("login ") {
@@ -276,16 +277,18 @@ mod tests {
 
     #[test]
     fn logins_carry_the_site_webkit_gives() {
-        match parse_login::<(), (), ()>(3, "accounts.example.com", "login anna@example.com\tsegreta") {
+        match parse_login::<(), (), ()>(3, "https", "accounts.example.com", "login anna@example.com\tsegreta") {
             Some(WebEvent::LoginSent { tab, host, user, password }) => {
                 assert_eq!((tab, host.as_str(), user.as_str(), password.0.as_str()), (3, "accounts.example.com", "anna@example.com", "segreta"));
                 assert_eq!(format!("{:?}", Secret("x".into())), "«nascosta»");
             }
             other => panic!("{other:?}"),
         }
-        assert!(parse_login::<(), (), ()>(3, "a.it", "login anna\t").is_none());
-        assert!(parse_login::<(), (), ()>(3, "", "login a\tb").is_none());
-        assert!(matches!(parse_login::<(), (), ()>(1, "a.it", "login-field 10 20 200 30"), Some(WebEvent::LoginField { rect: [10., 20., 200., 30.], .. })));
+        assert!(parse_login::<(), (), ()>(3, "https", "a.it", "login anna\t").is_none());
+        // Over plain http nothing is offered or kept.
+        assert!(parse_login::<(), (), ()>(3, "http", "a.it", "login anna\tsegreta").is_none());
+        assert!(parse_login::<(), (), ()>(3, "https", "", "login a\tb").is_none());
+        assert!(matches!(parse_login::<(), (), ()>(1, "https", "a.it", "login-field 10 20 200 30"), Some(WebEvent::LoginField { rect: [10., 20., 200., 30.], .. })));
     }
 
     #[test]
