@@ -199,6 +199,14 @@ pub fn enlarge_pip_windows() {
                 if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(setPreferredMaximumSize:)) {
                     let _: () = objc2::msg_send![&*controller, setPreferredMaximumSize: largest];
                 }
+                // The limit macOS follows is the PiP agent's (PIPAgent, its
+                // own process): it learns the preferred size with the
+                // controller's next update to it, which a change of the
+                // playback state sends. An empty change sends it now.
+                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(updatePlaybackStateUsingBlock:)) {
+                    let unchanged = RcBlock::new(|_state: *mut objc2::runtime::AnyObject| {});
+                    let _: () = objc2::msg_send![&*controller, updatePlaybackStateUsingBlock: &*unchanged];
+                }
             }
         }
         if std::env::var_os("SAIL_DEBUG").is_some() {
@@ -249,6 +257,24 @@ pub fn describe_pip() {
                 (objc2::msg_send![&*controller, maxSize], objc2::msg_send![&*controller, preferredMaximumSize], objc2::msg_send![&*controller, minSize])
             };
             eprintln!("sail: pip-dump controller sizes max {max:?} preferred max {preferred:?} min {min:?}");
+            let describe = |constraint: *mut AnyObject| {
+                let Some(constraint) = (unsafe { constraint.as_ref() }) else { return "none".to_string() };
+                let description: Retained<objc2_foundation::NSString> = unsafe { objc2::msg_send![constraint, description] };
+                let constant: f64 = unsafe { objc2::msg_send![constraint, constant] };
+                let active: bool = unsafe { objc2::msg_send![constraint, isActive] };
+                format!("{description} constant {constant} active {active}")
+            };
+            let width: *mut AnyObject = unsafe { objc2::msg_send![&*controller, widthConstraint] };
+            let height: *mut AnyObject = unsafe { objc2::msg_send![&*controller, heightConstraint] };
+            eprintln!("sail: pip-dump width constraint {}", describe(width));
+            eprintln!("sail: pip-dump height constraint {}", describe(height));
+            eprintln!("sail: pip-dump style mask {:?} resizable {}", window.styleMask(), window.styleMask().contains(objc2_app_kit::NSWindowStyleMask::Resizable));
+            if let Some(content) = window.contentView() {
+                for constraint in content.constraints().iter() {
+                    let constraint: &AnyObject = &constraint;
+                    eprintln!("sail: pip-dump content constraint {}", describe(constraint as *const AnyObject as *mut AnyObject));
+                }
+            }
             eprintln!("sail: pip-dump controller {} methods {:?}", controller_class.name().to_string_lossy(), methods(controller_class));
             let delegate: *mut AnyObject = unsafe { objc2::msg_send![&*controller, delegate] };
             if let Some(delegate) = unsafe { delegate.as_ref() } {
