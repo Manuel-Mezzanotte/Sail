@@ -66,11 +66,18 @@ sail-web = { path = "crates/web" }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Full debug info made every debug build weigh several GB, and target/ filled
+# the disk in a few days. Line tables keep file:line in backtraces and panics;
+# variables in a debugger are lost. Run `cargo clean` now and then: Cargo
+# never removes the builds it no longer needs.
 [profile.dev]
 split-debuginfo = "unpacked"
+debug = "line-tables-only"
 
+# Dependencies are optimized even in debug builds, and carry no debug info.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 lto = "thin"
