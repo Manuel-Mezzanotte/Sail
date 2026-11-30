@@ -56,11 +56,11 @@ const FLOATING_LEVEL: isize = 3;
 /// How often the window follows the pointer while resized from an edge.
 const RESIZE_STEP: Duration = Duration::from_millis(8);
 /// The controls hide this long after the pointer last moved over the video.
-const IDLE: Duration = Duration::from_millis(2500);
+const IDLE: Duration = Duration::from_millis(1800);
 /// Within this distance of the window's edge, the pointer resizes it.
 const EDGE: f64 = 6.;
 /// The tracks' knob, at the scale of 1.
-const KNOB: f64 = 13.;
+const KNOB: f64 = 11.;
 /// The page's longer side while it is in the window (see [`base`]).
 const BASE: f64 = 1280.;
 
@@ -434,8 +434,8 @@ define_class!(
                     );
                 }
             };
-            fade(0., height * 0.32, 0.45);
-            fade(height, height * 0.5, 0.6);
+            fade(0., height * 0.3, 0.4);
+            fade(height, height * 0.7, 0.45);
         }
     }
 );
@@ -610,7 +610,7 @@ impl Track {
         let scale = ivars.scale.get();
         let size = self.bounds().size;
         let active = ivars.hovered.get() || ivars.held.get();
-        let thick = if active { 6. } else { 4. } * scale;
+        let thick = if active { 5. } else { 3. } * scale;
         let inset = self.inset();
         let bar = |rect: NSRect, white: f64, alpha: f64| {
             NSColor::colorWithWhite_alpha(white, alpha).setFill();
@@ -1133,7 +1133,7 @@ fn seek_pointer(at: Option<f64>) {
             reveal(&parts.tip_glass, false);
             return;
         };
-        let scale = floating.scale.get();
+        let scale = floating.scale.get().clamp(0.7, 1.1);
         parts.tip.setStringValue(&NSString::from_str(&clock(fraction * video.duration)));
         parts.tip.sizeToFit();
         let label = parts.tip.frame().size;
@@ -1324,18 +1324,23 @@ fn lay_out(floating: &Floating) {
         return;
     }
     // Everything grows and shrinks with the window, from a 560 × 315 one.
-    let scale = (width / 560.).min(height / 315.).clamp(0.62, 1.6);
-    // The first time the scale is NaN: always a new size.
+    // The window against a 560 × 315 one. The middle grows with it; the
+    // bar and the buttons at the edges only a little, so that over a large
+    // video they stay small and leave the subtitles in sight.
+    let ratio = (width / 560.).min(height / 315.);
+    // The first time it is NaN: always a new size.
     let previous = floating.scale.get();
-    let rescaled = previous.is_nan() || (scale - previous).abs() >= 0.01;
-    floating.scale.set(scale);
+    let rescaled = previous.is_nan() || (ratio - previous).abs() >= 0.01;
+    floating.scale.set(ratio);
+    let scale = ratio.clamp(0.62, 1.5);
+    let small = ratio.clamp(0.7, 1.1);
     let parts = &floating.parts;
     let video = floating.video.get();
     let rect = |x: f64, y: f64, w: f64, h: f64| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
-    let margin = 10. * scale;
+    let margin = 8. * small;
 
     // The two round buttons at the top.
-    let round_size = 30. * scale;
+    let round_size = 28. * small;
     let close = rect(margin, margin, round_size, round_size);
     let back = rect(width - margin - round_size, margin, round_size, round_size);
     parts.close_glass.setFrame(close);
@@ -1355,11 +1360,11 @@ fn lay_out(floating: &Floating) {
     parts.backward.setHidden(short || narrow);
     parts.forward.setHidden(short || narrow);
 
-    // The bar: time, line, time left (or live), speaker.
-    let bar_height = 34. * scale;
+    // The bar: time, line, time left (or live), speaker; thin.
+    let bar_height = 26. * small;
     let bar = rect(margin, height - margin - bar_height, width - 2. * margin, bar_height);
     parts.bar.setFrame(bar);
-    let font = NSFont::monospacedDigitSystemFontOfSize_weight(11.5 * scale, unsafe { NSFontWeightSemibold });
+    let font = NSFont::monospacedDigitSystemFontOfSize_weight(10.5 * small, unsafe { NSFontWeightSemibold });
     for label in [&parts.now, &parts.left, &parts.live, &parts.tip] {
         label.setFont(Some(&font));
     }
@@ -1370,34 +1375,34 @@ fn lay_out(floating: &Floating) {
     }
     let center_y = bar.origin.y + bar_height / 2.;
     let label_height = parts.now.frame().size.height;
-    let (pad, space) = (14. * scale, 9. * scale);
-    let sound_size = 28. * scale;
-    let sound_x = bar.origin.x + bar.size.width - 5. * scale - sound_size;
+    let (pad, space) = (11. * small, 8. * small);
+    let sound_size = 22. * small;
+    let sound_x = bar.origin.x + bar.size.width - 4. * small - sound_size;
     parts.sound.setFrame(rect(sound_x, center_y - sound_size / 2., sound_size, sound_size));
     let now_width = parts.now.frame().size.width;
     let start = bar.origin.x + pad;
     parts.now.setFrame(rect(start, center_y - label_height / 2., now_width, label_height));
     let left_width = parts.left.frame().size.width;
-    let left_x = sound_x - 4. * scale - left_width;
+    let left_x = sound_x - 3. * small - left_width;
     parts.left.setFrame(rect(left_x, center_y - label_height / 2., left_width, label_height));
     let live = video.live();
     parts.left.setHidden(live || narrow);
     let line_start = start + now_width + space;
     let line_end = if live || narrow { sound_x - space } else { left_x - space };
-    let line_height = 24. * scale;
+    let line_height = 18. * small;
     parts.seek.setFrame(rect(line_start, center_y - line_height / 2., (line_end - line_start).max(0.), line_height));
     parts.seek.setHidden(live);
     parts.live.setHidden(!live);
     let live_width = parts.live.frame().size.width;
     parts.live.setFrame(rect(line_start, center_y - label_height / 2., live_width, label_height));
-    parts.seek.ivars().scale.set(scale);
-    parts.level.ivars().scale.set(scale);
+    parts.seek.ivars().scale.set(small);
+    parts.level.ivars().scale.set(small);
 
     // The volume's line, above the speaker.
-    let (pop_width, pop_height) = (30. * scale, 118. * scale);
-    let pop = rect(sound_x + sound_size / 2. - pop_width / 2., bar.origin.y - 8. * scale - pop_height, pop_width, pop_height);
+    let (pop_width, pop_height) = (26. * small, 104. * small);
+    let pop = rect(sound_x + sound_size / 2. - pop_width / 2., bar.origin.y - 6. * small - pop_height, pop_width, pop_height);
     parts.pop.setFrame(pop);
-    parts.level.setFrame(rect(pop.origin.x, pop.origin.y + 6. * scale, pop.size.width, pop.size.height - 12. * scale));
+    parts.level.setFrame(rect(pop.origin.x, pop.origin.y + 5. * small, pop.size.width, pop.size.height - 10. * small));
 
     // The symbols: at each new size, and the two that change with the video.
     let play_symbol = if video.paused { "play.fill" } else { "pause.fill" };
@@ -1413,8 +1418,8 @@ fn lay_out(floating: &Floating) {
         round(&parts.bar, bar_height / 2.);
         round(&parts.pop, pop_width / 2.);
         let (bold, medium, regular) = unsafe { (NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular) };
-        set_symbol(&parts.close, "xmark", 12. * scale, bold);
-        set_symbol(&parts.back, "pip.exit", 13. * scale, medium);
+        set_symbol(&parts.close, "xmark", 11. * small, bold);
+        set_symbol(&parts.back, "pip.exit", 12. * small, medium);
         set_symbol(&parts.backward, "gobackward.10", 27. * scale, regular);
         set_symbol(&parts.forward, "goforward.10", 27. * scale, regular);
     }
@@ -1424,7 +1429,7 @@ fn lay_out(floating: &Floating) {
     }
     if rescaled || floating.sound_symbol.get() != sound_symbol {
         floating.sound_symbol.set(sound_symbol);
-        set_symbol(&parts.sound, sound_symbol, 14. * scale, unsafe { NSFontWeightMedium });
+        set_symbol(&parts.sound, sound_symbol, 12. * small, unsafe { NSFontWeightMedium });
     }
 }
 
