@@ -775,48 +775,54 @@ pub const TOGGLE_PLAYBACK: &str = r#"
 })()
 "#;
 
-/// Makes the playing video fill the page (`on`), or undoes it. Ancestors'
-/// transforms and filters are lifted too, since they would trap a fixed
-/// element; every style touched is restored as it was.
+/// Makes the playing video fill the page (`on`), or undoes it. Only the
+/// video is seen: everything else in the page turns invisible, so its bars
+/// and stacked layers (YouTube's) cannot cover it. The rules are in a sheet
+/// of their own, on marked elements, so a player rewriting the video's
+/// size in its style (YouTube's does, at every resize) cannot undo them;
+/// the video's ancestors lose what would trap a fixed element (transforms,
+/// filters, containment). Undoing takes the sheet and the marks away.
 pub fn isolate_video(on: bool) -> String {
     format!(
         r#"
 (() => {{
     const dock = window.__sailDock || (window.__sailDock = {{}});
     if (!{on}) {{
-        if (!dock.saved) return false;
-        for (const [element, style] of dock.saved.reverse()) {{
-            if (style === null) element.removeAttribute('style');
-            else element.setAttribute('style', style);
-        }}
+        if (!dock.sheet) return false;
         dock.sheet.remove();
-        dock.saved = dock.sheet = dock.video = null;
+        for (const element of document.querySelectorAll('[data-sail-dock],[data-sail-dock-up]')) {{
+            element.removeAttribute('data-sail-dock');
+            element.removeAttribute('data-sail-dock-up');
+        }}
+        dock.sheet = dock.video = null;
         return true;
     }}
-    if (dock.saved) return true;
+    if (dock.sheet && dock.sheet.isConnected) return true;
     const playing = v => !v.paused && !v.ended && v.readyState >= 2;
     const area = v => {{ const r = v.getBoundingClientRect(); return r.width * r.height; }};
     const videos = [...document.querySelectorAll('video')].sort((a, b) => area(b) - area(a));
     const video = videos.find(playing) || videos[0];
     if (!video) return false;
-    const saved = [];
-    const add = (element, css) => {{
-        saved.push([element, element.getAttribute('style')]);
-        element.style.cssText += css;
-    }};
+    video.setAttribute('data-sail-dock', '');
     for (let element = video.parentElement; element && element !== document.documentElement;
          element = element.parentElement) {{
-        add(element, ';transform:none !important;filter:none !important;' +
-            'contain:none !important;will-change:auto !important;');
+        element.setAttribute('data-sail-dock-up', '');
     }}
-    add(video, ';position:fixed !important;inset:0 !important;width:100vw !important;' +
-        'height:100vh !important;max-width:none !important;max-height:none !important;' +
-        'margin:0 !important;transform:none !important;object-fit:contain !important;' +
-        'background:#000 !important;z-index:2147483647 !important;');
     const sheet = document.createElement('style');
-    sheet.textContent = 'html, body {{ overflow: hidden !important; background: #000 !important; }}';
+    sheet.textContent = `
+        html, body {{ overflow: hidden !important; background: #000 !important; }}
+        body * {{ visibility: hidden !important; }}
+        [data-sail-dock-up] {{ transform: none !important; filter: none !important; backdrop-filter: none !important;
+            perspective: none !important; contain: none !important; will-change: auto !important;
+            clip-path: none !important; mask: none !important; opacity: 1 !important; }}
+        video[data-sail-dock] {{ position: fixed !important; inset: 0 !important; width: 100vw !important;
+            height: 100vh !important; min-width: 0 !important; min-height: 0 !important; max-width: none !important;
+            max-height: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important;
+            transform: none !important; translate: none !important; scale: none !important; rotate: none !important;
+            clip-path: none !important; object-fit: contain !important; background: #000 !important;
+            visibility: visible !important; opacity: 1 !important; z-index: 2147483647 !important; }}`;
     document.documentElement.appendChild(sheet);
-    Object.assign(dock, {{ saved, sheet, video }});
+    Object.assign(dock, {{ sheet, video }});
     return true;
 }})()
 "#
