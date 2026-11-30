@@ -538,6 +538,7 @@ L'autore usa la Sail installata, quindi **una prova non deve mai toccare i suoi 
   - **barra dei comandi:** `palette`, `close-palette`, `launcher`;
   - **nuova scheda:** `backdrop sky|painting|none|image|<percorso>`, `sky`, `home-page <n>`, `fav-edit <n>`;
   - **temi:** `theme-panel`, `theme-ready <n>`, `theme-knob <n> <valore>`;
+  - **PiP:** `pip`, `pip-dump` (le finestre del PiP, i loro limiti e i metodi delle classi private, nel log);
   - **finestre e impostazioni:** `vault extensions|passwords`, `settings aspetto|nuova|generale|schede|privacy|password|estensioni|info`, `ext-options <id>`;
   - **password:** `password-offer <sito> <nome> <password>` (il riquadro «Salvare la password?»), `password-answer save|later|never`, `passwords-open` (apre le password senza Touch ID, solo in una prova);
   - **giornata:** `activity <testo>`, `compose <testo>`, `note [file.md]`, `note-edit <n>`, `time-week on|off`, `focus <minuti>`;
@@ -803,7 +804,19 @@ Le regole stanno in `core/src/pip.rs` (`AutoPip`) e sono testate:
 
 La finestra sa di essere «in vista» con `observe_window_visibility` di GPUI, che segue `windowDidChangeOcclusionState` di AppKit: basta che una parte della finestra si veda. Il primo piano conta solo per nascondere la bolla del link.
 
-Quando il PiP si apre, Sail cerca le finestre del PiP nel suo processo (classi con «PIP» nel nome) e alza la loro misura massima al 90% dello schermo (`system::enlarge_pip_windows`): macOS le fermava piccole. Da verificare a mano se macOS rispetta il nuovo limite trascinando l'angolo.
+Quando il PiP si apre, Sail cerca le finestre del PiP nel suo processo (`PIPPanel`) e alza il loro limite a tutta l'area dello schermo (`system::enlarge_pip_windows`). **Dal 30 novembre** lo fa anche per il PiP aperto dal pulsante del sito (quello di YouTube, per esempio: Sail lo vede da `MediaState::pip` che si accende), e non solo per quello che apre lei.
+
+Alzare il limite della finestra non bastava: l'autore restava fermo a circa metà schermo. Il comando di prova `pip-dump` (`system::describe_pip`, nel log: finestre, viste, metodi delle classi private) ha mostrato perché:
+- il controllore privato `PIPViewController` ha un suo limite (`maxSize`, `preferredMaximumSize`), 0 × 0 di serie, cioè «decide macOS»;
+- ora Sail gli dà l'area dello schermo, con `msg_send` e solo se macOS ha ancora quei metodi.
+
+Il trascinamento dell'angolo con il limite nuovo va provato dall'autore.
+
+**La barra del tempo nel PiP non si può cliccare, e non dipende da Sail.** `pip-dump` e un programmino che legge il framework privato `PIP.framework` dicono che:
+- la finestra del PiP contiene solo il video (`WebVideoViewContainer`): play, ±10 secondi e la barra li disegna macOS fuori dal processo;
+- il protocollo con cui il PiP parla a WebKit (`PIPViewControllerDelegate`) ha play, pausa, chiudi, torna, salta l'anteprima, vai alla diretta e `pipAction:skipInterval:` (i ±10, che WebKit gestisce), ma **nessun messaggio per andare a un punto**.
+
+Per una barra cliccabile servirebbe un PiP di Sail: una finestra sua, sempre davanti, con la vista della scheda e controlli suoi, come il video agganciato nella barra laterale.
 
 Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode('picture-in-picture')` sul video in riproduzione più grande. Va lanciato con `evaluateJavaScript`, che per WebKit vale come gesto dell'utente. **La pagina deve essere ancora visibile** quando WebKit avvia il PiP. Per questo, cambiando scheda, la pagina vecchia diventa trasparente (`fade_out`), non nascosta, e viene nascosta solo 700 ms dopo (`PIP_SETTLE`), lasciando a WebKit l'animazione. Il pulsante del PiP che riporta il video nella pagina chiama il metodo privato del delegato `_webViewFullscreenMayReturnToInline:`: Sail riapre quella scheda e porta avanti l'app.
 
