@@ -14,6 +14,13 @@
 //! panel that cannot become key. Dragging the video moves it (the system's
 //! window drag), its edges and corners resize it keeping the video's
 //! proportions, a double click goes back to the tab.
+//!
+//! The page keeps one size while it is in the window ([`base`], 1280
+//! points on its longer side), and the window shows it scaled to its own
+//! (`stage`, a view whose bounds are that size): resizing then only scales
+//! what is already drawn, at once, as macOS's own picture-in-picture. If
+//! the page followed the window, WebKit would lay it out again at each
+//! step and draw it a moment later, with bare edges in between.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
@@ -54,6 +61,8 @@ const IDLE: Duration = Duration::from_millis(2500);
 const EDGE: f64 = 6.;
 /// The tracks' knob, at the scale of 1.
 const KNOB: f64 = 13.;
+/// The page's longer side while it is in the window (see [`base`]).
+const BASE: f64 = 1280.;
 
 /// What the window's buttons ask of the browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +234,12 @@ struct Parts {
 
 struct Floating {
     panel: Retained<Panel>,
+    /// Holds the page's frame at [`Floating::base`], its bounds that size:
+    /// what it holds is drawn scaled to the window.
+    stage: Retained<NSView>,
+    frame_view: Retained<NSView>,
+    /// The size the page is laid out at, from the video's proportions.
+    base: Cell<NSSize>,
     overlay: Retained<Overlay>,
     parts: Parts,
     _target: Retained<Target>,
@@ -734,15 +749,23 @@ pub(crate) fn open(holder: Holder, near: Option<&NSWindow>) -> bool {
     let Some(content) = panel.contentView() else { return false };
     let bounds = content.bounds();
     let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    // The page at its own size on the stage, which the window scales.
+    let base = base(content_rect.size.width / content_rect.size.height);
+    let stage = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+    stage.setAutoresizingMask(fill);
+    stage.setWantsLayer(true);
+    content.addSubview(&stage);
     let frame_view = &holder.frame_view;
     frame_view.removeFromSuperview();
-    content.addSubview(frame_view);
-    frame_view.setFrame(bounds);
-    frame_view.setAutoresizingMask(fill);
-    holder.page.setFrame(NSRect::new(NSPoint::new(0., 0.), bounds.size));
+    stage.addSubview(frame_view);
+    frame_view.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+    frame_view.setFrame(NSRect::new(NSPoint::new(0., 0.), base));
+    holder.page.setFrame(NSRect::new(NSPoint::new(0., 0.), base));
     holder.page.setAutoresizingMask(fill);
     frame_view.setHidden(false);
     frame_view.setAlphaValue(1.);
+    stage.setBoundsOrigin(NSPoint::new(0., 0.));
+    stage.setBoundsSize(base);
 
     let overlay: Retained<Overlay> = unsafe { msg_send![Overlay::alloc(mtm), initWithFrame: bounds] };
     overlay.setAutoresizingMask(fill);
@@ -761,6 +784,9 @@ pub(crate) fn open(holder: Holder, near: Option<&NSWindow>) -> bool {
     FLOATING.with_borrow_mut(|floating| {
         *floating = Some(Floating {
             panel,
+            stage,
+            frame_view: holder.frame_view,
+            base: Cell::new(base),
             overlay,
             parts,
             _target: target,
@@ -938,6 +964,33 @@ fn set_symbol(button: &Button, name: &str, size: f64, weight: NSFontWeight) {
     }
 }
 
+/// The size the page is laid out at in the window: [`BASE`] points on its
+/// longer side, at the video's proportions (`aspect`, width over height).
+/// Large enough for a sharp video (the site picks its quality from it),
+/// fixed so that resizing the window only scales it.
+fn base(aspect: f64) -> NSSize {
+    let aspect = if aspect.is_finite() && aspect > 0. { aspect } else { 16. / 9. };
+    if aspect >= 1. {
+        NSSize::new(BASE, (BASE / aspect).round())
+    } else {
+        NSSize::new((BASE * aspect).round(), BASE)
+    }
+}
+
+/// The stage's bounds back to the page's size after the window changed
+/// size: what it holds fills the window again, scaled.
+fn fit_stage(floating: &Floating) {
+    let base = floating.base.get();
+    let stage = &floating.stage;
+    let bounds = stage.bounds().size;
+    // AppKit keeps the scale when the window resizes the stage, with a
+    // rounding error: only a real difference counts.
+    if (bounds.width - base.width).abs() > 0.01 || (bounds.height - base.height).abs() > 0.01 {
+        stage.setBoundsOrigin(NSPoint::new(0., 0.));
+        stage.setBoundsSize(base);
+    }
+}
+
 /// Whether most of `rect` is on one of the screens.
 fn on_a_screen(rect: NSRect, mtm: MainThreadMarker) -> bool {
     let center = NSPoint::new(rect.origin.x + rect.size.width / 2., rect.origin.y + rect.size.height / 2.);
@@ -978,6 +1031,14 @@ pub(crate) fn set_aspect(width: f64, height: f64) {
     }
     let Some(panel) = with(|floating| floating.panel.clone()) else { return };
     panel.setContentAspectRatio(NSSize::new(width, height));
+    // The page laid out once more, at these proportions.
+    with(|floating| {
+        let base = base(width / height);
+        if floating.base.replace(base) != base {
+            floating.frame_view.setFrame(NSRect::new(NSPoint::new(0., 0.), base));
+            fit_stage(floating);
+        }
+    });
     let content = panel.contentRectForFrameRect(panel.frame());
     let new_height = (content.size.width * height / width).round();
     if (new_height - content.size.height).abs() < 1. {
@@ -1251,6 +1312,7 @@ fn layout() {
 }
 
 fn lay_out(floating: &Floating) {
+    fit_stage(floating);
     let size = floating.overlay.bounds().size;
     let (width, height) = (size.width, size.height);
     if width < 1. || height < 1. {
@@ -1503,6 +1565,36 @@ pub(crate) fn debug(line: &str) {
             ask(Ask::Close);
         }
         "state" => eprintln!("sail: picture-in-picture {:?}", with(|floating| floating.video.get())),
+        // Where the page is drawn: the stage's frame and bounds, the page in
+        // the window, and their layers (the scale is the layers').
+        "geometry" => {
+            with(|floating| {
+                let layer = |view: &NSView| -> String {
+                    let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
+                    let Some(layer) = (unsafe { layer.as_ref() }) else { return "no layer".into() };
+                    let frame: NSRect = unsafe { msg_send![layer, frame] };
+                    let bounds: NSRect = unsafe { msg_send![layer, bounds] };
+                    let transform: Transform = unsafe { msg_send![layer, transform] };
+                    let sublayers: Transform = unsafe { msg_send![layer, sublayerTransform] };
+                    format!(
+                        "layer frame {:?} bounds {:?} scale {} sublayers {}",
+                        frame.size, bounds.size, transform.0[0], sublayers.0[0]
+                    )
+                };
+                let page_in_window = floating.page.convertRect_toView(floating.page.bounds(), None);
+                eprintln!(
+                    "sail: geometry stage frame {:?} bounds {:?}; {}; frame view {:?}, {}; page {:?} in window {:?}, {}",
+                    floating.stage.frame().size,
+                    floating.stage.bounds().size,
+                    layer(&floating.stage),
+                    floating.frame_view.frame().size,
+                    layer(&floating.frame_view),
+                    floating.page.frame().size,
+                    page_in_window,
+                    layer(&floating.page),
+                );
+            });
+        }
         // The controls drawn into a picture, for trials where photos of the
         // windows are not allowed: AppKit's drawing only, so the glass and
         // the video come out empty.
@@ -1525,6 +1617,16 @@ pub(crate) fn debug(line: &str) {
         }
         _ => {}
     }
+}
+
+/// Core Animation's `CATransform3D`, read for `debug geometry`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Transform([f64; 16]);
+
+// SAFETY: sixteen doubles, as `CATransform3D` is.
+unsafe impl objc2::encode::Encode for Transform {
+    const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct("CATransform3D", &[const { objc2::encode::Encoding::Double }; 16]);
 }
 
 /// A mouse event of `kind` at `point` of the window (from its top left).
@@ -1707,6 +1809,14 @@ mod tests {
         let unknown = Video::parse("0.00 nan 0.00 1 1.000 0").unwrap();
         assert_eq!(unknown.remaining(), "--:--");
         assert_eq!(Video::parse("1 2 3"), None);
+    }
+
+    #[test]
+    fn the_page_keeps_one_size_at_the_video_proportions() {
+        assert_eq!(base(16. / 9.), NSSize::new(1280., 720.));
+        assert_eq!(base(9. / 16.), NSSize::new(720., 1280.));
+        assert_eq!(base(4. / 3.), NSSize::new(1280., 960.));
+        assert_eq!(base(f64::NAN), NSSize::new(1280., 720.));
     }
 
     #[test]
