@@ -30,7 +30,7 @@ use crate::services::{Favicons, HistoryStore};
 use crate::settings::{self, AWAKE_CHOICES, CustomTheme, SLEEP_CHOICES, Settings};
 use crate::sites::{self, SiteStore};
 use crate::widgets::{icon, site_icon, sized_icon};
-use crate::{paths, style};
+use crate::{passwords, paths, style};
 
 /// A choice from one of the window's menus: `engine:google`, `sleep:15`,
 /// `awake:none`, `archive:24`, `ext-button:<id>`, `ext-remove:<id>`…
@@ -110,17 +110,19 @@ enum Section {
     General,
     Tabs,
     Privacy,
+    Passwords,
     Extensions,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 7] = [
+    const ALL: [Section; 8] = [
         Section::Appearance,
         Section::NewTab,
         Section::General,
         Section::Tabs,
         Section::Privacy,
+        Section::Passwords,
         Section::Extensions,
         Section::About,
     ];
@@ -132,6 +134,7 @@ impl Section {
             Section::General => "Generale",
             Section::Tabs => "Schede e memoria",
             Section::Privacy => "Privacy e siti",
+            Section::Passwords => "Password",
             Section::Extensions => "Estensioni",
             Section::About => "Informazioni",
         }
@@ -145,6 +148,7 @@ impl Section {
             Section::General => "Ricerca, download, importare, il browser predefinito.",
             Section::Tabs => "Quando le schede dormono, e la memoria.",
             Section::Privacy => "Pubblicità, tracciamento, i dati dei siti.",
+            Section::Passwords => "Quelle che Sail tiene per i siti, protette dal tuo Mac.",
             Section::Extensions => "Quelle installate, da accendere, spegnere o togliere.",
             Section::About => "",
         }
@@ -157,6 +161,7 @@ impl Section {
             Section::General => "icons/settings.svg",
             Section::Tabs => "icons/layers.svg",
             Section::Privacy => "icons/shield.svg",
+            Section::Passwords => "icons/key-round.svg",
             Section::Extensions => "icons/puzzle.svg",
             Section::About => "icons/info.svg",
         }
@@ -171,6 +176,7 @@ impl Section {
             Section::General => (220., 0.10, 0.50),
             Section::Tabs => (150., 0.55, 0.42),
             Section::Privacy => (215., 0.75, 0.55),
+            Section::Passwords => (38., 0.82, 0.50),
             Section::Extensions => (28., 0.85, 0.55),
             Section::About => (220., 0.10, 0.45),
         };
@@ -192,6 +198,12 @@ struct SettingsView {
     site_url: Entity<InputState>,
     /// The window's background as last set: glass or plain.
     background: Option<gpui::WindowBackgroundAppearance>,
+    /// A password shown (site, name, password), and one asked to be
+    /// forgotten (a second press does).
+    password_shown: Option<(String, String, String)>,
+    password_forgetting: Option<(String, String)>,
+    /// When the open passwords close again, already watched.
+    password_watch: Option<std::time::Instant>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -227,6 +239,9 @@ impl SettingsView {
             site_name,
             site_url,
             background: None,
+            password_shown: None,
+            password_forgetting: None,
+            password_watch: None,
             _subscriptions: subscriptions,
         }
     }
@@ -959,6 +974,239 @@ impl SettingsView {
         ]
     }
 
+    // MARK: Password
+
+    /// The passwords: whether Sail offers to keep them, the ones kept (behind
+    /// Touch ID or the Mac's password, as Chrome and Safari), and the sites
+    /// where it never asks.
+    fn render_passwords(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = cx.global::<Settings>().clone();
+        let open = passwords::is_open(cx);
+        // When they close again, the page goes back to the lock.
+        if let Some(until) = passwords::closes_at(cx)
+            && self.password_watch != Some(until)
+        {
+            self.password_watch = Some(until);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(until.saturating_duration_since(std::time::Instant::now())).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.password_shown = None;
+                    this.password_forgetting = None;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if !open {
+            self.password_shown = None;
+            self.password_forgetting = None;
+        }
+        let kept = passwords::all();
+        let view = cx.entity().downgrade();
+
+        let saving = group(
+            "Salvataggio",
+            vec![setting_toggle(
+                "Offri di salvare le password",
+                Some("Solo sui siti https, mai nelle finestre private."),
+                "save-passwords",
+                settings.save_passwords,
+                |settings| settings.save_passwords = !settings.save_passwords,
+                cx,
+            )],
+        );
+
+        let list = if kept.is_empty() {
+            quiet_card("Nessuna password salvata. Quando entri in un sito, Sail ti chiede se tenerla.")
+        } else if !open {
+            let count = kept.len();
+            panel(
+                div()
+                    .px(px(24.))
+                    .py(px(28.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(52.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(style::accent().opacity(0.16))
+                            .child(sized_icon("icons/lock.svg", style::accent(), 22.)),
+                    )
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Le password sono protette"))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(style::faint_text())
+                            .child(SharedString::from(format!(
+                                "{} · per vederle serve Touch ID o la password del Mac",
+                                if count == 1 { "1 salvata".to_string() } else { format!("{count} salvate") }
+                            ))),
+                    )
+                    .child(div().mt(px(6.)).child(primary_button("passwords-open", "Mostra le password", |_, _, cx| {
+                        passwords::open(cx, |_| {});
+                    })))
+                    .into_any_element(),
+            )
+        } else {
+            let mut rows: Vec<AnyElement> = vec![
+                div()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(sized_icon("icons/lock-open.svg", style::accent(), 15.))
+                    .child(div().flex_1().text_size(px(12.5)).text_color(style::faint_text()).child("Aperte: si richiudono da sole dopo 5 minuti."))
+                    .child(button("passwords-close", "Blocca", true, false, |_, _, cx| passwords::close(cx)))
+                    .into_any_element(),
+            ];
+            rows.extend(kept.iter().enumerate().map(|(index, (site, user))| {
+                let shown = self
+                    .password_shown
+                    .as_ref()
+                    .filter(|(shown_site, shown_user, _)| shown_site == site && shown_user == user)
+                    .map(|(_, _, password)| password.clone());
+                let forgetting = self.password_forgetting.as_ref().is_some_and(|(at_site, at_user)| at_site == site && at_user == user);
+                let (reveal, copy, forget) = ((site.clone(), user.clone()), (site.clone(), user.clone()), (site.clone(), user.clone()));
+                let (reveal_view, copy_view) = (view.clone(), view.clone());
+                div()
+                    .px(px(18.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(9.))
+                            .bg(style::veil(0.06))
+                            .child(site_icon(Favicons::for_page(cx, &format!("https://{site}/")), style::muted())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).child(SharedString::from(site.clone())))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(style::faint_text())
+                                    .child(SharedString::from(if user.is_empty() { "senza nome utente".to_string() } else { user.clone() })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_none()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.5))
+                            .when(shown.is_some(), |text| text.font_family("Menlo"))
+                            .text_color(if shown.is_some() { style::text() } else { style::faint_text() })
+                            .child(SharedString::from(shown.clone().unwrap_or_else(|| "••••••••••".into()))),
+                    )
+                    .child(
+                        round_button(("password-eye", index), if shown.is_some() { "icons/eye-off.svg" } else { "icons/eye.svg" }).on_click(move |_, _, cx| {
+                            let (site, user) = reveal.clone();
+                            let view = reveal_view.clone();
+                            passwords::open(cx, move |cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    let same = this.password_shown.as_ref().is_some_and(|(at_site, at_user, _)| *at_site == site && *at_user == user);
+                                    this.password_shown = if same { None } else { passwords::password(&site, &user).map(|password| (site, user, password)) };
+                                    cx.notify();
+                                });
+                            });
+                        }),
+                    )
+                    .child(round_button(("password-copy", index), "icons/copy.svg").on_click(move |_, _, cx| {
+                        let (site, user) = copy.clone();
+                        let view = copy_view.clone();
+                        passwords::open(cx, move |cx| {
+                            if let Some(password) = passwords::password(&site, &user) {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(password));
+                                let _ = view.update(cx, |this, cx| this.say("Password copiata.", cx));
+                            }
+                        });
+                    }))
+                    .child(
+                        div()
+                            .id(("password-forget", index))
+                            .h(px(28.))
+                            .min_w(px(28.))
+                            .px(px(if forgetting { 10. } else { 0. }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .when(forgetting, |button| button.bg(style::danger().opacity(0.18)).text_size(px(11.5)).text_color(style::danger()).child("Elimina"))
+                            .when(!forgetting, |button| button.hover(|button| button.bg(style::veil(0.10))).child(sized_icon("icons/trash.svg", style::muted(), 13.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // A second press forgets it.
+                                let (site, user) = forget.clone();
+                                if this.password_forgetting.as_ref() == Some(&(site.clone(), user.clone())) {
+                                    passwords::forget(&site, &user);
+                                    this.password_forgetting = None;
+                                    this.password_shown = None;
+                                    this.say("Password eliminata.", cx);
+                                } else {
+                                    this.password_forgetting = Some((site, user));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }));
+            list_card(rows)
+        };
+
+        let never: Vec<AnyElement> = settings
+            .never_save_passwords
+            .iter()
+            .map(|site| {
+                let removed = site.clone();
+                site_row(
+                    site,
+                    Vec::new(),
+                    button(
+                        SharedString::from(format!("never-{site}")),
+                        "Togli",
+                        true,
+                        false,
+                        cx.listener(move |_, _, _, cx| {
+                            let removed = removed.clone();
+                            settings::update(cx, move |settings| settings.never_save_passwords.retain(|site| *site != removed));
+                        }),
+                    )
+                    .into_any_element(),
+                )
+            })
+            .collect();
+
+        vec![
+            saving,
+            section("Le tue password", Some(platform::system::PASSWORDS_PLACE), list),
+            group("Mai salvate", vec![list_row("Siti dove Sail non chiede", "«Mai per questo sito» li mette qui.", never, "Nessun sito")]),
+        ]
+    }
+
     fn render_privacy(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>().clone();
         let sites: Vec<(String, sail_core::sites::Site)> = cx
@@ -1084,14 +1332,6 @@ impl SettingsView {
                         "upgrade-https",
                         settings.upgrade_https,
                         |settings| settings.upgrade_https = !settings.upgrade_https,
-                        cx,
-                    ),
-                    setting_toggle(
-                        "Offri di salvare le password",
-                        Some(platform::system::PASSWORDS_PLACE),
-                        "save-passwords",
-                        settings.save_passwords,
-                        |settings| settings.save_passwords = !settings.save_passwords,
                         cx,
                     ),
                 ],
@@ -1408,6 +1648,7 @@ impl Render for SettingsView {
             Section::General => self.render_general(cx),
             Section::Tabs => self.render_tabs(cx),
             Section::Privacy => self.render_privacy(cx),
+            Section::Passwords => self.render_passwords(cx),
             Section::Extensions => self.render_extensions(cx),
             Section::About => self.render_about(cx),
         };
@@ -1918,6 +2159,21 @@ fn button(
         .when(enabled, |button| button.text_color(color).cursor_pointer().hover(|button| button.bg(style::veil(0.13))).on_click(on_click))
         .when(!enabled, |button| button.text_color(style::faint_text()))
         .child(label)
+}
+
+/// A round button with an icon, for a row's small actions.
+fn round_button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|button| button.bg(style::veil(0.10)))
+        .child(sized_icon(icon, style::muted(), 13.))
 }
 
 /// The button that does the page's main thing, in the accent.

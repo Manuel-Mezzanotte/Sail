@@ -225,44 +225,13 @@ impl Browser {
 }
 
 impl Browser {
-    /// A login form was sent: Sail offers to keep the password, unless it
-    /// already has it, the window is private, or the user said never.
-    pub(super) fn offer_to_keep(&mut self, host: String, user: String, password: String, cx: &mut Context<Self>) {
-        let settings = cx.global::<crate::settings::Settings>();
-        if !settings.save_passwords || self.is_private() || settings.never_save_passwords.contains(&host) {
-            return;
-        }
-        if platform::passwords::password(&host, &user).as_deref() == Some(password.as_str()) {
-            return;
-        }
-        let Some(window) = platform::dialogs::host_window(self.host) else { return };
-        let title = format!("Salvare la password per {host}?");
-        let message = if user.is_empty() {
-            format!("Sail la tiene {} e te la propone la prossima volta.", platform::system::PASSWORDS_KEPT)
-        } else {
-            format!("Per «{user}». Sail la tiene {} e te la propone la prossima volta.", platform::system::PASSWORDS_KEPT)
-        };
-        let app = cx.to_async();
-        platform::dialogs::choose_among(&window, &title, &message, &["Salva", "Non ora", "Mai per questo sito"], move |chosen| {
-            match chosen {
-                Some(0) => {
-                    platform::passwords::save(&host, &user, &password);
-                }
-                Some(2) => app.update(|cx| {
-                    crate::settings::update(cx, |settings| settings.never_save_passwords.push(host));
-                }),
-                _ => {}
-            }
-        });
-    }
-
     /// A login field took the keyboard: the names kept for the site, in a
     /// menu below it.
     pub(super) fn offer_logins(&mut self, tab: TabId, host: String, rect: [f64; 4], window: &mut Window, cx: &mut Context<Self>) {
         if self.active != Some(tab) {
             return;
         }
-        let accounts = platform::passwords::accounts(&host);
+        let accounts = crate::passwords::accounts(&host);
         if accounts.is_empty() {
             return;
         }
@@ -282,7 +251,7 @@ impl Browser {
 
     pub(super) fn on_fill_login(&mut self, action: &super::FillLogin, window: &mut Window, cx: &mut Context<Self>) {
         let super::FillLogin(tab, host, user) = action;
-        let Some(password) = platform::passwords::password(host, user) else { return };
+        let Some(password) = crate::passwords::password(host, user) else { return };
         if let Some(web) = self.tab(*tab).and_then(|tab| tab.web.clone()) {
             web.fill_login(user, &password);
             web.focus();

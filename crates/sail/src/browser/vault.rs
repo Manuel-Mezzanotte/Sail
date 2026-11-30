@@ -6,17 +6,15 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, AnyWindowHandle, AppContext, Bounds, ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    AnyElement, AnyWindowHandle, AppContext, Bounds, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, hsla,
     img, point, prelude::*, px,
 };
 
 use super::Browser;
-use crate::services::Favicons;
 use crate::style;
-use crate::widgets::{site_icon, sized_icon};
+use crate::widgets::sized_icon;
 use crate::{extensions, overlay};
-use platform::passwords;
 
 const WIDTH: f32 = 440.;
 const HEIGHT: f32 = 520.;
@@ -40,11 +38,6 @@ pub struct VaultWindow {
     parent: AnyWindowHandle,
     focus: FocusHandle,
     shelf: Shelf,
-    /// The passwords kept (site, name), read when the list is shown.
-    kept: Vec<(String, String)>,
-    /// A password shown, and one asked to be forgotten (a second press does).
-    shown: Option<(usize, String)>,
-    forgetting: Option<usize>,
     frosted: Option<bool>,
     was_active: bool,
     closed: bool,
@@ -68,15 +61,11 @@ impl VaultWindow {
                 this.close(true, window, cx);
             }
         })];
-        let kept = if shelf == Shelf::Passwords { passwords::all() } else { Vec::new() };
         Self {
             browser,
             parent,
             focus,
             shelf,
-            kept,
-            shown: None,
-            forgetting: None,
             frosted: None,
             was_active: false,
             closed: false,
@@ -102,11 +91,6 @@ impl VaultWindow {
 
     fn show_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
         self.shelf = shelf;
-        self.shown = None;
-        self.forgetting = None;
-        if shelf == Shelf::Passwords {
-            self.kept = passwords::all();
-        }
         cx.notify();
     }
 
@@ -156,88 +140,48 @@ impl VaultWindow {
             .collect()
     }
 
+    /// The passwords are not shown here any more: they live in the
+    /// settings, behind Touch ID or the Mac's password.
     fn render_passwords(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.kept.is_empty() {
-            return vec![quiet(format!("Nessuna password. Quando scrivi una password in un sito, Sail ti offre di tenerla {}.", platform::system::PASSWORDS_KEPT))];
-        }
-        self.kept
-            .iter()
-            .enumerate()
-            .map(|(index, (site, user))| {
-                let shown = self.shown.as_ref().filter(|(at, _)| *at == index).map(|(_, password)| password.clone());
-                let forgetting = self.forgetting == Some(index);
-                let (reveal_site, reveal_user) = (site.clone(), user.clone());
-                let (copy_site, copy_user) = (site.clone(), user.clone());
-                let (forget_site, forget_user) = (site.clone(), user.clone());
-                row(index)
-                    .child(div().size(px(28.)).flex_none().flex().items_center().justify_center().child(site_icon(Favicons::for_page(cx, &format!("https://{site}/")), style::muted())))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13.5)).child(SharedString::from(site.clone())))
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(11.5))
-                                    .text_color(style::faint_text())
-                                    .font_family(if shown.is_some() { "Menlo" } else { ".SystemUIFont" })
-                                    .child(SharedString::from(match &shown {
-                                        Some(password) => format!("{user} · {password}"),
-                                        None => format!("{user} · ••••••••"),
-                                    })),
-                            ),
-                    )
-                    .child(
-                        icon_button(("password-show", index), if shown.is_some() { "icons/eye-off.svg" } else { "icons/eye.svg" }).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.shown = if this.shown.as_ref().is_some_and(|(at, _)| *at == index) {
-                                    None
-                                } else {
-                                    passwords::password(&reveal_site, &reveal_user).map(|password| (index, password))
-                                };
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(icon_button(("password-copy", index), "icons/copy.svg").on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(password) = passwords::password(&copy_site, &copy_user) {
-                            cx.write_to_clipboard(ClipboardItem::new_string(password));
-                        }
-                    })))
-                    .child(
-                        div()
-                            .id(("password-forget", index))
-                            .h(px(28.))
-                            .px(px(if forgetting { 10. } else { 0. }))
-                            .min_w(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .when(forgetting, |button| button.bg(style::danger().opacity(0.22)).text_size(px(11.5)).text_color(style::danger()).child("Elimina"))
-                            .when(!forgetting, |button| button.hover(|button| button.bg(style::veil(0.10))).child(sized_icon("icons/trash.svg", style::muted(), 13.)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                // A second press forgets it.
-                                if this.forgetting == Some(index) {
-                                    passwords::forget(&forget_site, &forget_user);
-                                    this.kept = passwords::all();
-                                    this.forgetting = None;
-                                    this.shown = None;
-                                } else {
-                                    this.forgetting = Some(index);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect()
+        vec![
+            div()
+                .p(px(24.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .size(px(46.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(style::accent().opacity(0.16))
+                        .child(sized_icon("icons/lock.svg", style::accent(), 20.)),
+                )
+                .child(div().text_size(px(14.5)).font_weight(gpui::FontWeight::SEMIBOLD).child("Le password sono protette"))
+                .child(div().text_size(px(12.)).text_color(style::faint_text()).child(format!("{} salvate, nelle impostazioni.", crate::passwords::all().len())))
+                .child(
+                    div()
+                        .id("vault-open-passwords")
+                        .mt(px(4.))
+                        .h(px(32.))
+                        .px(px(16.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(style::accent())
+                        .cursor_pointer()
+                        .hover(|button| button.opacity(0.9))
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(gpui::white())
+                        .on_click(cx.listener(|_, _, _, cx| crate::settings_window::open_page("password", cx)))
+                        .child("Apri le password"),
+                )
+                .into_any_element(),
+        ]
     }
 }
 
@@ -268,20 +212,6 @@ fn switch(id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful<gpui::Div>
         .cursor_pointer()
         .bg(if on { style::accent() } else { style::veil(0.18) })
         .child(div().size(px(20.)).rounded_full().bg(gpui::white()).shadow_sm())
-}
-
-fn icon_button(id: impl Into<gpui::ElementId>, icon: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .size(px(28.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .cursor_pointer()
-        .hover(|button| button.bg(style::veil(0.10)))
-        .child(sized_icon(icon, style::muted(), 13.))
 }
 
 fn quiet(text: impl Into<gpui::SharedString>) -> AnyElement {
@@ -396,7 +326,7 @@ impl Render for VaultWindow {
                     )
                     .child(div().px(px(6.)).text_size(px(11.)).text_color(style::faint_text()).child(match shelf {
                         Shelf::Extensions => "Spenta, un'estensione resta installata ma non entra nelle pagine.".to_string(),
-                        Shelf::Passwords => format!("{}, dove Sail le riempie da sé.", platform::system::PASSWORDS_PLACE.trim_end_matches('.')),
+                        Shelf::Passwords => "Per vederle serve Touch ID o la password del Mac.".to_string(),
                     })),
             )
     }

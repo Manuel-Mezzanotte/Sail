@@ -14,6 +14,12 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+/// A trial run, with its own data folder (`SAIL_DATA_DIR`): it never
+/// touches the user's real data, passwords included.
+pub fn is_trial() -> bool {
+    std::env::var_os("SAIL_DATA_DIR").is_some()
+}
+
 /// A folder inside the data folder, created if missing.
 pub fn data_subdir(name: &str) -> PathBuf {
     let dir = data_dir().join(name);

@@ -13,6 +13,13 @@ use windows::core::{HSTRING, PWSTR};
 
 const PREFIX: &str = "Sail: ";
 
+/// Asks the PC's owner to confirm it is them before a password shows. Not
+/// yet on Windows (Windows Hello will ask here): until then the answer is
+/// yes, as before.
+pub fn confirm_owner(_reason: &str, done: impl FnOnce(bool) + 'static) {
+    done(true);
+}
+
 fn site(host: &str) -> &str {
     host.trim_start_matches("www.")
 }

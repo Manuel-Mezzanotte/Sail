@@ -21,6 +21,7 @@ mod start_cards;
 mod start_favorites;
 mod theme_panel;
 pub use theme_panel::{ThemeWindow, theme_sample};
+mod save_password;
 mod vault;
 mod tools;
 mod view;
@@ -692,6 +693,9 @@ pub struct Browser {
     /// The extensions and passwords, open, and when they last closed.
     vault: Option<Overlay>,
     vault_closed: Option<Instant>,
+    /// «Salvare la password?», open at the page's top right.
+    save_password: Option<Overlay>,
+    save_password_view: Option<gpui::WeakEntity<save_password::SavePasswordWindow>>,
     /// The small window adding a favorite, open, and when it last closed.
     add_site: Option<Overlay>,
     add_site_closed: Option<Instant>,
@@ -866,6 +870,8 @@ impl Browser {
             theme_panel_closed: None,
             vault: None,
             vault_closed: None,
+            save_password: None,
+            save_password_view: None,
             add_site: None,
             add_site_closed: None,
             home_page: 0,
@@ -1044,6 +1050,24 @@ impl Browser {
             "note-edit" => self.debug_edit_block(argument.parse().unwrap_or(0), window, cx),
             // The settings on a page: `aspetto`, `nuova`, `generale`…
             "settings" => crate::settings_window::open_page(&argument, cx),
+            // «Salvare la password?» for `<host> <name> <password>`, and its
+            // answer (`save`, `later`, `never`), without a mouse.
+            "password-offer" => {
+                let mut words = argument.splitn(3, ' ').map(str::to_string);
+                if let (Some(host), Some(user), Some(password)) = (words.next(), words.next(), words.next()) {
+                    self.offer_to_keep(host, user, password, window, cx);
+                }
+            }
+            "password-answer" => {
+                if let Some(choice) = save_password::Choice::named(&argument) {
+                    self.answer_save_password(choice, cx);
+                }
+            }
+            // Opens the passwords without Touch ID: only in a trial run,
+            // whose passwords are fake and in its own file.
+            "passwords-open" => {
+                crate::passwords::open_for_trial(cx);
+            }
             // An extension's page of settings, over this window.
             "ext-options" => crate::extensions::open_options(&argument, Some(self.host)),
             // The window that changes the favorite n (from 0).
@@ -2293,7 +2317,7 @@ impl Browser {
             }
             WebEvent::Peek(url) => self.open_peek(url, window, cx),
             WebEvent::InstallExtension(id) => crate::extensions::install_from_store(&id, cx),
-            WebEvent::LoginSent { host, user, password, .. } => self.offer_to_keep(host, user, password.0, cx),
+            WebEvent::LoginSent { host, user, password, .. } => self.offer_to_keep(host, user, password.0, window, cx),
             WebEvent::LoginField { tab, host, rect } => self.offer_logins(tab, host, rect, window, cx),
             WebEvent::OpenTab { url, background } => {
                 if background {

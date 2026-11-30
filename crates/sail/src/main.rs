@@ -35,6 +35,7 @@ mod motion;
 mod overlay;
 mod notes;
 mod palette;
+mod passwords;
 mod popover;
 mod paths;
 mod peek;
@@ -87,6 +88,7 @@ fn main() {
         settings::init(cx);
         settings::apply_theme(cx);
         sites::init(cx);
+        passwords::init(cx);
         extensions::init(cx);
         menus::init(cx);
         adblock::init(cx);
