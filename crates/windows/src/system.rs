@@ -107,6 +107,10 @@ pub fn clear_site_data(profile: Option<&str>, site: &str, done: impl FnOnce() + 
 /// The picture-in-picture windows are Chromium's own on Windows.
 pub fn enlarge_pip_windows() {}
 
+/// For trials on the Mac (`pip-dump`); Windows' picture-in-picture is
+/// Chromium's own window.
+pub fn describe_pip() {}
+
 /// Windows' sharing comes later, if it is wanted.
 pub fn share(_host: NonNull<c_void>, _rect: [f64; 4], _address: &str) {}
 

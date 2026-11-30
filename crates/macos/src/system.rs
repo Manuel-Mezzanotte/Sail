@@ -173,9 +173,11 @@ pub fn clear_site_data(profile: Option<&str>, site: &str, done: impl FnOnce() + 
     unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &fetched) };
 }
 
-/// Lets the picture-in-picture windows grow to most of their screen: by
-/// default macOS stops them at a small size. They belong to Sail's own
-/// process, as `PIPPanel` windows.
+/// Lets the picture-in-picture windows grow to the whole of their screen:
+/// by default macOS stops them at about half of it. They belong to Sail's
+/// own process, as `PIPPanel` windows; their controller (`PIPViewController`,
+/// private) has a limit of its own, which is the one macOS follows while
+/// the user drags a corner: its 0 × 0 means «macOS decides».
 pub fn enlarge_pip_windows() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
@@ -185,12 +187,73 @@ pub fn enlarge_pip_windows() {
             continue;
         }
         let Some(screen) = window.screen() else { continue };
-        let area = screen.visibleFrame().size;
-        let largest = objc2_foundation::NSSize::new(area.width * 0.9, area.height * 0.9);
+        let largest = screen.visibleFrame().size;
         window.setMaxSize(largest);
         window.setContentMaxSize(largest);
+        if let Some(controller) = window.contentViewController() {
+            // Private: only where this macOS still has them.
+            unsafe {
+                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(setMaxSize:)) {
+                    let _: () = objc2::msg_send![&*controller, setMaxSize: largest];
+                }
+                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(setPreferredMaximumSize:)) {
+                    let _: () = objc2::msg_send![&*controller, setPreferredMaximumSize: largest];
+                }
+            }
+        }
         if std::env::var_os("SAIL_DEBUG").is_some() {
             eprintln!("sail: {class} may grow to {largest:?}");
+        }
+    }
+}
+
+/// For trials: what the picture-in-picture windows are and what their
+/// classes can do, in the log (`pip-dump`).
+pub fn describe_pip() {
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let methods = |class: &AnyClass| -> Vec<String> {
+        let mut names: Vec<String> = class.instance_methods().iter().map(|method| method.name().to_string()).collect();
+        names.sort();
+        names
+    };
+    for window in app.windows().iter() {
+        let class = window.class().name().to_string_lossy().to_string();
+        let frame = window.frame();
+        eprintln!(
+            "sail: pip-dump window {class} frame {:?} max {:?} content max {:?} aspect {:?} visible {}",
+            frame.size,
+            window.maxSize(),
+            window.contentMaxSize(),
+            window.contentAspectRatio(),
+            window.isVisible()
+        );
+        if !class.contains("PIP") {
+            continue;
+        }
+        eprintln!("sail: pip-dump {class} methods {:?}", methods(window.class()));
+        fn views(view: &objc2_app_kit::NSView, depth: usize) {
+            let class = view.class().name().to_string_lossy().to_string();
+            eprintln!("sail: pip-dump {}{class} {:?} hidden {}", "  ".repeat(depth), view.frame().size, view.isHidden());
+            for child in view.subviews().iter() {
+                views(&child, depth + 1);
+            }
+        }
+        if let Some(content) = window.contentView() {
+            views(&content, 0);
+        }
+        if let Some(controller) = window.contentViewController() {
+            let controller_class = controller.class();
+            let (max, preferred, min): (objc2_foundation::NSSize, objc2_foundation::NSSize, objc2_foundation::NSSize) = unsafe {
+                (objc2::msg_send![&*controller, maxSize], objc2::msg_send![&*controller, preferredMaximumSize], objc2::msg_send![&*controller, minSize])
+            };
+            eprintln!("sail: pip-dump controller sizes max {max:?} preferred max {preferred:?} min {min:?}");
+            eprintln!("sail: pip-dump controller {} methods {:?}", controller_class.name().to_string_lossy(), methods(controller_class));
+            let delegate: *mut AnyObject = unsafe { objc2::msg_send![&*controller, delegate] };
+            if let Some(delegate) = unsafe { delegate.as_ref() } {
+                eprintln!("sail: pip-dump delegate {} methods {:?}", delegate.class().name().to_string_lossy(), methods(delegate.class()));
+            }
         }
     }
 }
