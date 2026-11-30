@@ -837,6 +837,23 @@ Il meccanismo: lo script `picture_in_picture` chiama `webkitSetPresentationMode(
 - **Le liste «fastidi» (banner dei cookie e Fanboy Annoyance) senza le regole generiche:** dal 27 novembre per queste due liste si tengono solo le regole che bloccano richieste e quelle che nascondono elementi **su siti precisi** (`if-domain`). Le circa 42.000 regole «nascondi su qualunque sito» sono escluse (`hides_everywhere`). WebKit le trasformava in un foglio di stile enorme in ogni pagina: misurato su YouTube con il banco di misura, la pagina costava circa 160 MB in più (613 MB contro 450 senza quelle liste, 433 senza adblock, 487 in una `WKWebView` nuda); dopo la correzione circa 120 MB in meno per pagina (prima 738 e 663 MB in totale, dopo 614 e 543). EasyList generica invece costa poco (circa 17 MB per pagina) e resta intera. Qualche banner dei cookie coperto solo da regole generiche può tornare a vedersi.
 - **La versione della conversione** (`CONVERSION`) entra nell'impronta delle liste (`list_fingerprint`): quando la conversione cambia, le liste già compilate vengono ricompilate al primo avvio anche se il testo non è cambiato. Va aumentata a ogni cambio di `to_webkit_rules`.
 
+#### Le regole che nascondono su tutti i siti (dal 30 novembre)
+
+- **Il difetto trovato dall'autore:** su Gmail, aprendo un'email, il corpo restava tutto bianco; spento l'adblock si vedeva. La causa sta nella conversione di Brave (`into_content_blocking`):
+  - **scarta** le eccezioni `$generichide` (`NetworkGenerichideUnsupported`). EasyList ne ha 169: Gmail, Calendar, Amazon, Apple, Bing, Atlassian, le pagine locali e altre. Sono i siti dove le sue regole generiche (`##.classe`) rompono le pagine, e Sail le applicava lo stesso. Nelle newsletter ogni immagine è dentro un link di tracciamento che quelle regole nascondono;
+  - **sbaglia** le eccezioni `sito#@#selettore` (340): le trasforma in un'altra regola che nasconde quel selettore su tutti gli altri siti.
+- **Come funziona adesso** (`core/src/adblock.rs`, `CONVERSION` = 3), per le liste delle pubblicità (le liste dei fastidi tengono la vecchia strada, senza le regole generiche):
+  - **le regole semplici** (`##.classe`, `###id`: 13.077 su 13.636 in EasyList, più 383 di EasyList Italia) non vanno più a WebKit. Le tiene Sail (`GenericHides`, in `Adblock::generic`, letto dai file delle liste all'avvio e quando cambiano). Lo script `scripts::GENERIC_HIDE`, nel frame principale e nel mondo di Sail, dice quali classi e id compaiono nella pagina: subito mentre si costruisce, poi ogni nuovo nome, osservando la pagina (`hide-scan <indirizzo>\n<classi>\n<id>`). Sail risponde con quelli da nascondere (`WebView::hide_generic`), che lo script mette in un foglio di stile adottato dal documento (`adoptedStyleSheets`, invisibile ai nodi della pagina). Su una pagina esentata da `$generichide`, o con l'adblock spento per il sito, Sail risponde «basta» e lo script smette. Quando arrivano regole nuove, le pagine aperte ridicono tutti i nomi (`hide_generic_again`);
+  - **le regole complesse** (`a[href^=…]` e simili) vanno a WebKit in **una lista loro**, l'ultima della lista di partenza (`generic_rules`). Ognuna ha i siti dove non deve valere (`unless-domain`, da `~sito##` e `sito#@#`). In fondo c'è una regola `ignore-previous-rules` per le pagine di `$generichide`: `if-domain` per `||sito^`, oppure un pezzo di indirizzo (`://localhost:`). Deve stare in una lista a parte, perché ignora tutte le regole prima di lei nella sua lista: nella lista principale spegnerebbe anche il blocco delle richieste;
+  - **le eccezioni `#@#`** non passano più dalla conversione di Brave.
+- **Il guadagno:** WebKit non mette più in ogni pagina un foglio di stile di 13.000 selettori, e una pagina ne riceve poche decine. EasyList passa da 74.253 a 62.357 regole per WebKit. Misurato con `scripts/memory-bench.sh` sulla stessa pagina sveglia (repubblica.it), contro la build di prima: il processo della pagina da 192 a 164 MB e da 219 a 184 MB, circa 30 MB in meno per pagina. YouTube varia troppo da un caricamento all'altro per dire qualcosa.
+- **Provato** in una Sail di prova con una pagina locale (una classe, un id, un link complesso, una classe con eccezione solo su un altro sito, un elemento aggiunto dopo due secondi):
+  - da `[::1]` tutto nascosto tranne l'elemento normale;
+  - da `localhost`, esentato come Gmail, tutto visibile, sia con l'esenzione `://localhost:` sia con `||localhost^` (la stessa forma di `||mail.google.com^`).
+  
+  Non provato su Gmail vero, che nelle prove non ha l'accesso: lo prova l'autore. Su YouTube, in un profilo nuovo, lo script ha mandato un solo messaggio in 40 secondi.
+- **Su Windows** non cambia niente: lì blocca il motore di Brave, che conosce `$generichide`. La vista ha gli stessi due metodi (`hide_generic`, `hide_generic_again`), ma lo script non viene messo nelle pagine. Le regole per classi e id su Windows sarebbero un passo in più. Il 30 novembre la macchina virtuale era spenta: la versione Windows non è stata ricompilata dopo questa modifica.
+
 #### Le pubblicità di YouTube e Twitch
 
 - **Le pubblicità di YouTube:** i content blocker non le fermano, perché arrivano con i dati del video. Uno script nel mondo della pagina, solo su youtube.com e all'inizio di ogni documento (`scripts::YOUTUBE_ADS`), fa come gli scriptlet di uBlock:
@@ -1329,6 +1346,7 @@ Le prove dei primi giorni, nel dettaglio:
 ### Subito: le prove a mano
 
 Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza toccare i dati veri. Vanno chieste all'autore, o provate con lui. Le più recenti prima:
+- **del 30 novembre, l'adblock:** un'email di Gmail con l'adblock acceso (il corpo deve vedersi), qualche sito con molte pubblicità (i riquadri vuoti devono restare nascosti); la versione Windows ricompilata nella macchina virtuale, che era spenta;
 - **Windows, sul PC dell'autore, dopo il comando d'installazione** (la macchina virtuale disegna in software e non ha l'audio):
   - il comando d'installazione dalla release (`irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex`, mai provato da GitHub: la macchina virtuale non rispondeva) e il secondo lancio, che aggiorna; Sail fra le App predefinite e un link da un'altra app;
   - l'accesso con Google su `accounts.google.com` e «Accedi con Google» su un sito;
