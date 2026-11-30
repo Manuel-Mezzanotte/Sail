@@ -173,11 +173,12 @@ pub fn clear_site_data(profile: Option<&str>, site: &str, done: impl FnOnce() + 
     unsafe { store.fetchDataRecordsOfTypes_completionHandler(&types, &fetched) };
 }
 
-/// Lets the picture-in-picture windows grow to the whole of their screen:
-/// by default macOS stops them at about half of it. They belong to Sail's
-/// own process, as `PIPPanel` windows; their controller (`PIPViewController`,
-/// private) has a limit of its own, which is the one macOS follows while
-/// the user drags a corner: its 0 × 0 means «macOS decides».
+/// Lets the picture-in-picture windows grow to most of their screen. They
+/// belong to Sail's own process, as `PIPPanel` windows; but the window on
+/// screen is the system agent's (PIPAgent), which keeps it to half the
+/// screen's width whatever an app asks (30 November 2026: this limit, the
+/// controller's own and its preferred maximum size sent to the agent made
+/// no difference).
 pub fn enlarge_pip_windows() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
@@ -187,28 +188,10 @@ pub fn enlarge_pip_windows() {
             continue;
         }
         let Some(screen) = window.screen() else { continue };
-        let largest = screen.visibleFrame().size;
+        let area = screen.visibleFrame().size;
+        let largest = objc2_foundation::NSSize::new(area.width * 0.9, area.height * 0.9);
         window.setMaxSize(largest);
         window.setContentMaxSize(largest);
-        if let Some(controller) = window.contentViewController() {
-            // Private: only where this macOS still has them.
-            unsafe {
-                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(setMaxSize:)) {
-                    let _: () = objc2::msg_send![&*controller, setMaxSize: largest];
-                }
-                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(setPreferredMaximumSize:)) {
-                    let _: () = objc2::msg_send![&*controller, setPreferredMaximumSize: largest];
-                }
-                // The limit macOS follows is the PiP agent's (PIPAgent, its
-                // own process): it learns the preferred size with the
-                // controller's next update to it, which a change of the
-                // playback state sends. An empty change sends it now.
-                if objc2::runtime::NSObjectProtocol::respondsToSelector(&*controller, objc2::sel!(updatePlaybackStateUsingBlock:)) {
-                    let unchanged = RcBlock::new(|_state: *mut objc2::runtime::AnyObject| {});
-                    let _: () = objc2::msg_send![&*controller, updatePlaybackStateUsingBlock: &*unchanged];
-                }
-            }
-        }
         if std::env::var_os("SAIL_DEBUG").is_some() {
             eprintln!("sail: {class} may grow to {largest:?}");
         }

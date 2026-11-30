@@ -2288,17 +2288,6 @@ impl Browser {
             }
             WebEvent::Media(id, media) => {
                 if let Some(tab) = self.tab_mut(id) {
-                    // A picture-in-picture the page opened itself (its own
-                    // button) may grow too.
-                    if media.pip && !tab.media.pip {
-                        cx.spawn(async move |_, cx| {
-                            for wait in [300, 900] {
-                                cx.background_executor().timer(Duration::from_millis(wait)).await;
-                                cx.update(|_| platform::system::enlarge_pip_windows());
-                            }
-                        })
-                        .detach();
-                    }
                     tab.media = media;
                 }
                 self.auto_pip.on_state(id, media);

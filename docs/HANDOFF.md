@@ -804,13 +804,22 @@ Le regole stanno in `core/src/pip.rs` (`AutoPip`) e sono testate:
 
 La finestra sa di essere «in vista» con `observe_window_visibility` di GPUI, che segue `windowDidChangeOcclusionState` di AppKit: basta che una parte della finestra si veda. Il primo piano conta solo per nascondere la bolla del link.
 
-Quando il PiP si apre, Sail cerca le finestre del PiP nel suo processo (`PIPPanel`) e alza il loro limite a tutta l'area dello schermo (`system::enlarge_pip_windows`). **Dal 30 novembre** lo fa anche per il PiP aperto dal pulsante del sito (quello di YouTube, per esempio: Sail lo vede da `MediaState::pip` che si accende), e non solo per quello che apre lei.
+Quando il PiP si apre, Sail cerca le finestre del PiP nel suo processo (`PIPPanel`) e alza il loro limite al 90% dello schermo (`system::enlarge_pip_windows`). **Non serve a niente**, e il 30 novembre si è capito perché.
 
-Alzare il limite della finestra non bastava: l'autore restava fermo a circa metà schermo. Il comando di prova `pip-dump` (`system::describe_pip`, nel log: finestre, viste, metodi delle classi private) ha mostrato perché:
-- il controllore privato `PIPViewController` ha un suo limite (`maxSize`, `preferredMaximumSize`), 0 × 0 di serie, cioè «decide macOS»;
-- ora Sail gli dà l'area dello schermo, con `msg_send` e solo se macOS ha ancora quei metodi.
+**La misura massima del PiP la decide macOS: metà larghezza dello schermo.** L'autore voleva un PiP più grande. Il comando di prova `pip-dump` (`system::describe_pip`: finestre, viste, vincoli e metodi delle classi private, nel log) e la lettura di `PIP.framework` e di `PIPAgent` hanno mostrato:
+- la finestra visibile del PiP è del servizio di sistema `PIPAgent` (processo «PiP»). La `PIPPanel` di Sail gli passa solo il contenuto e non è nemmeno ridimensionabile per AppKit; è il servizio che ridimensiona e rimanda la misura al controllore (`_pipSetWindowContentRect:completion:`);
+- il servizio ha i suoi limiti (`SizeConstraints`) e si ricorda l'ultima misura in proporzione allo schermo: `defaults read com.apple.PIPAgent` dà `Size = {0.5, 0.447}`.
 
-Non è bastato neanche questo: l'autore restava fermo a metà schermo. Il ridimensionamento non lo fa Sail. La finestra visibile del PiP è del servizio di sistema `PIPAgent` (processo «PiP»), che riceve il contenuto di Sail. La `PIPPanel` di Sail non è nemmeno ridimensionabile per AppKit (niente `Resizable` nella `styleMask`), e il servizio rimanda la misura al controllore con `_pipSetWindowContentRect:completion:`. I limiti stanno nel servizio (`SizeConstraints`, `maximumSize`), che si ricorda l'ultima misura in proporzione allo schermo: `defaults read com.apple.PIPAgent` dava `Size = {0.5, 0.447}`, cioè metà larghezza. L'unica leva per un'app è `preferredMaximumSize`, che il controllore manda al servizio negli aggiornamenti (`PIPAgentProxy agentUpdatePIP:…preferredMaximumSize:…`): dal 30 novembre Sail, dopo averlo impostato, ne forza uno con un cambio vuoto dello stato (`updatePlaybackStateUsingBlock:`). **Da provare dall'autore.** Se resta a metà, è il limite fisso di macOS, e si supera solo con un PiP di Sail (sotto). Cambiare le preferenze del servizio non va fatto: sono di sistema.
+Sono stati provati, uno dopo l'altro, con la build installata e il trascinamento dell'autore:
+1. il limite della finestra;
+2. quello del controllore privato `PIPViewController` (`maxSize`, `preferredMaximumSize`);
+3. un aggiornamento forzato verso il servizio con la misura preferita (`updatePlaybackStateUsingBlock:`).
+
+Nessuno ha cambiato niente, e `Size` è rimasto a 0,5. Il codice di quei tentativi è stato tolto; resta solo `pip-dump`. Le preferenze del servizio non si toccano: sono di sistema.
+
+**La barra del tempo nel PiP non si può cliccare**, per lo stesso motivo. Play, ±10 secondi e la barra li disegna il servizio. Il protocollo con cui il PiP parla a WebKit (`PIPViewControllerDelegate`) ha play, pausa, chiudi, torna, salta l'anteprima, vai alla diretta e `pipAction:skipInterval:` (i ±10, che WebKit gestisce), ma nessun messaggio per andare a un punto.
+
+**Per un PiP più grande, o con la barra cliccabile, servirebbe un PiP di Sail:** una finestra sua, sempre davanti, con la vista della scheda e controlli suoi, come il video agganciato nella barra laterale. Proposto all'autore il 30 novembre.
 
 **La barra del tempo nel PiP non si può cliccare, e non dipende da Sail.** `pip-dump` e un programmino che legge il framework privato `PIP.framework` dicono che:
 - la finestra del PiP contiene solo il video (`WebVideoViewContainer`): play, ±10 secondi e la barra li disegna macOS fuori dal processo;
