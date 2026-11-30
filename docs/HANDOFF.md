@@ -626,7 +626,7 @@ Ogni scheda ha un oggetto delegato (`Delegate` in `mac.rs`, classe Objective‑C
 - **messaggi dello script** della pagina: `media …`, `icon …`, `focus`.
 
 Lo script (`scripts::PAGE`) gira all'inizio di ogni documento del frame principale, in un **content world chiamato «Sail»**: la pagina condivide il DOM ma non vede le funzioni di Sail e non può mandare messaggi al suo gestore. Riferisce:
-- `media <guardato> <pip> <audio> <in riproduzione>`, solo quando cambia. «Guardato» vuol dire un video in riproduzione, con audio, più largo che alto e non in loop: i feed muti, i reel e gli sfondi animati non contano;
+- `media <guardato> <pip> <audio> <in riproduzione>`, quando cambia e, mentre qualcosa va, ogni 4 secondi; un documento che se ne va dice «niente» (`pagehide`). «Guardato» vuol dire un video in riproduzione, con audio, più largo che alto e non in loop: i feed muti, i reel e gli sfondi animati non contano;
 - `icon <url>`: l'icona più grande dichiarata dalla pagina (escluse le SVG), altrimenti `/favicon.ico`;
 - `focus` a ogni clic.
 
@@ -801,7 +801,15 @@ Misurato il 27 novembre con 6 schede leggere e il tetto di 4: dopo un minuto le 
 Le regole stanno in `core/src/pip.rs` (`AutoPip`) e sono testate:
 - un video va in PiP (quello di Sail, sotto) da solo quando la sua scheda **esce dalla vista** mentre qualcuno lo guarda: cambio scheda, oppure finestra che non si vede più (coperta da altre, altra scrivania, ridotta a icona). Passare a un'altra app o cliccare sull'altro schermo non basta: se la finestra si vede ancora, il video resta nella pagina (richiesta dell'autore del 24 novembre, con due schermi);
 - torna nella pagina quando la scheda torna in vista, **solo se ce l'ha mandato Sail**; un PiP aperto a mano (⌘⇧P) è dell'utente;
-- un solo video alla volta.
+- un solo video alla volta;
+- **chiuso con la sua ×, non si riapre da solo** per quella scheda finché il suo video non riparte (`pip_dismissed`, tolto dal primo `Media` che passa da fermo a in riproduzione). Vale anche quando la finestra si chiude perché non c'è un video (`pip-lost`): niente giri a vuoto.
+
+**Il video guardato si decide sullo stato di adesso.** Ogni frame della pagina dice dei suoi video (`media <frame> …`, punto 4.1) e il delegato li somma. Fino al 30 novembre un frame che spariva mentre il suo video andava (il lettore di un sito di anime che cambia episodio, una pubblicità tolta) lasciava per sempre il suo ultimo «in riproduzione»: la pagina restava «guardata» anche con il video in pausa, e a ogni cambio di scrivania partiva il PiP. Anche chiudendolo con la ×, ripartiva (segnalato dall'autore). Ora:
+- mentre qualcosa va, il frame ridice il suo stato ogni 4 secondi (`scripts::PAGE`);
+- un documento che se ne va lo dice (`pagehide`: niente in riproduzione);
+- un frame che tace da più di 10 secondi (`PLAYING_HOLDS`) non conta più (`MediaState::combine_fresh`, con i test);
+- uscendo da una scheda o dalla vista, Sail ricalcola lo stato in quel momento (`WebView::media_now`), non si fida dell'ultimo arrivato;
+- una pagina nascosta non può chiedere il PiP da sola, nemmeno subito dopo un clic: alcuni lettori lo chiedono quando si lascia la scheda (`sail-pip-request` ignorato con `visibilityState` «hidden»).
 
 La finestra sa di essere «in vista» con `observe_window_visibility` di GPUI, che segue `windowDidChangeOcclusionState` di AppKit: basta che una parte della finestra si veda. Il primo piano conta solo per nascondere la bolla del link.
 
