@@ -340,7 +340,7 @@ Ogni file comincia con un commento `//!` che dice cosa fa. Qui c'è l'elenco com
 | `downloads.rs` | 204 | I `WKDownload`: dove vanno, avanzamento, pausa e ripresa, cartella scelta |
 | `dialogs.rs` | 253 | I fogli nativi: `alert`, `confirm`, `prompt`, file da caricare, nome e password, permessi, conferme di Sail |
 | `overlays.rs` | 416 | Le finestre sopra la pagina: agganciate alla finestra madre, il vetro di macOS sotto GPUI (`frost`), la bolla del link, l'anteprima delle schede |
-| `floating.rs` | 243 | Il PiP di Sail: la finestra sempre davanti che tiene la pagina della scheda, il suo trascinamento e il puntatore sopra |
+| `floating.rs` | 1.719 | Il PiP di Sail: la finestra sempre davanti che tiene la pagina della scheda, i controlli di AppKit (simboli di Apple, vetro, linee del tempo e del volume), il puntatore e il ridimensionamento dai bordi, le prove senza mouse (`pip-do`) |
 | `system.rs` | 265 | Quello che Sail chiede a macOS: browser predefinito, dati dei siti, pressione sulla memoria, Cestino, condivisione, finestre del PiP, la piccola app per il Dock |
 | `files.rs` | 88 | File e cartelle: dove le app tengono i dati, i dati di Chrome e Arc, le app installate, aprire, mostrare nel Finder, aprire nell'editor di testo, scaricare con `curl`, scompattare con `ditto`, marcare i download (quarantena) |
 | `images.rs` | 77 | Le immagini con `sips`: PNG e JPEG ridotti, l'icona di un'app, l'icona `.icns` dell'app per il Dock |
@@ -539,7 +539,7 @@ L'autore usa la Sail installata, quindi **una prova non deve mai toccare i suoi 
   - **barra dei comandi:** `palette`, `close-palette`, `launcher`;
   - **nuova scheda:** `backdrop sky|painting|none|image|<percorso>`, `sky`, `home-page <n>`, `fav-edit <n>`;
   - **temi:** `theme-panel`, `theme-ready <n>`, `theme-knob <n> <valore>`;
-  - **PiP:** `pip` (come ⌘⇧P), `float-back` e `float-close` (i pulsanti della finestra del PiP di Sail), `tab <n>` (la scheda n della barra, da 0), `pip-dump` (le finestre del PiP di sistema, i loro limiti e i metodi delle classi private, nel log);
+  - **PiP:** `pip` (come ⌘⇧P), `pip-do …` (la finestra del PiP di Sail: pulsanti, linee, clic e trascinamenti finti, misura, disegno; punto 4.3), `float-back` e `float-close` (i messaggi dei suoi pulsanti), `tab <n>` (la scheda n della barra, da 0), `js <codice>` (codice nella pagina in vista, risultato nel log), `pip-dump` (le finestre del PiP di sistema, i loro limiti e i metodi delle classi private, nel log);
   - **finestre e impostazioni:** `vault extensions|passwords`, `settings aspetto|nuova|generale|schede|privacy|password|estensioni|info`, `ext-options <id>`;
   - **password:** `password-offer <sito> <nome> <password>` (il riquadro «Salvare la password?»), `password-answer save|later|never`, `passwords-open` (apre le password senza Touch ID, solo in una prova);
   - **giornata:** `activity <testo>`, `compose <testo>`, `note [file.md]`, `note-edit <n>`, `time-week on|off`, `focus <minuti>`;
@@ -799,60 +799,78 @@ Misurato il 27 novembre con 6 schede leggere e il tetto di 4: dopo un minuto le 
 #### Il PiP automatico
 
 Le regole stanno in `core/src/pip.rs` (`AutoPip`) e sono testate:
-- un video va in PiP da solo quando la sua scheda **esce dalla vista** mentre qualcuno lo guarda: cambio scheda, oppure finestra che non si vede più (coperta da altre, altra scrivania, ridotta a icona). Passare a un'altra app o cliccare sull'altro schermo non basta: se la finestra si vede ancora, il video resta nella pagina (richiesta dell'autore del 24 novembre, con due schermi);
+- un video va in PiP (quello di Sail, sotto) da solo quando la sua scheda **esce dalla vista** mentre qualcuno lo guarda: cambio scheda, oppure finestra che non si vede più (coperta da altre, altra scrivania, ridotta a icona). Passare a un'altra app o cliccare sull'altro schermo non basta: se la finestra si vede ancora, il video resta nella pagina (richiesta dell'autore del 24 novembre, con due schermi);
 - torna nella pagina quando la scheda torna in vista, **solo se ce l'ha mandato Sail**; un PiP aperto a mano (⌘⇧P) è dell'utente;
 - un solo video alla volta.
 
 La finestra sa di essere «in vista» con `observe_window_visibility` di GPUI, che segue `windowDidChangeOcclusionState` di AppKit: basta che una parte della finestra si veda. Il primo piano conta solo per nascondere la bolla del link.
 
-#### Il PiP di Sail (dal 30 novembre)
+#### Il PiP di Sail (dal 30 novembre, rifatto lo stesso giorno)
 
-Su macOS il video non va più nel PiP di sistema ma in **una finestra di Sail** (`macos/src/floating.rs`): grande quanto si vuole, con la barra del tempo che si clicca e si trascina. L'autore lo ha chiesto il 30 novembre, dopo aver visto che il PiP di macOS non si allarga oltre metà schermo e non ha una barra cliccabile (i due limiti sono spiegati sotto).
+Su macOS **c'è solo il PiP di Sail** (`macos/src/floating.rs`): una finestra sua, grande quanto si vuole, con la barra del tempo che si clicca e si trascina. Il PiP di sistema è spento (`allowsPictureInPictureMediaPlayback` a `false` in `configure`), perché si ferma a metà schermo e la sua barra non si clicca (sotto, «I limiti del PiP di sistema»).
 
-**La finestra** è un `NSPanel` che non porta Sail davanti (`NonactivatingPanel`):
-- con barra del titolo, per ridimensionarla dai bordi e avere gli angoli arrotondati, ma senza titolo né pulsanti, e il contenuto sotto la barra (`FullSizeContentView`);
-- sempre davanti (livello `NSFloatingWindowLevel`), su tutte le scrivanie e sopra le app a tutto schermo, fuori da ⌘`;
-- tiene le proporzioni del video (la pagina le manda con `pip-aspect`), larga almeno 256 punti;
-- la prima volta si apre 480 × 270 in basso a destra dello schermo della finestra di Sail, poi dove era l'ultima volta (solo finché Sail resta aperta).
+La prima versione (controlli in HTML dentro la pagina) l'autore l'ha bocciata il 30 novembre, con ragione:
+- su YouTube vero la finestra mostrava la pagina, con il video chiuso nel riquadro del lettore;
+- sugli altri siti partiva ancora il PiP di macOS (video in un riquadro di un altro sito, pulsanti PiP delle pagine);
+- i ±10 erano brutti, mancavano il volume e le misure adatte alla finestra, il cursore sui bordi non cambiava.
 
-**La pagina** è la stessa della scheda: il suo `PageFrame` si sposta nella finestra (`WebView::float`) e torna indietro (`unfloat`). Dentro:
-- `isolate_video(true)`, come per il video agganciato: si vede solo il video, a tutta finestra (sotto, «Il video da solo»);
-- i controlli di `scripts::pip_controls`, nel mondo di Sail e in una radice d'ombra chiusa (la pagina non li vede né li stila), in vetro scuro come quelli di Zephium:
-  - in alto «Torna alla scheda» e chiudi;
-  - al centro −10 s, riproduci/pausa, +10 s, come sui lettori di Apple: frecce tonde col numero dentro, bianche e senza sfondo;
-  - in basso il tempo passato, la barra (caricato, visto, pallino, bolla col tempo sotto il puntatore), il tempo che manca («IN DIRETTA» per le dirette) e il volume: un clic toglie o rimette l'audio, passandoci sopra sale una linea verticale da trascinare;
-- tutto cresce e cala con la finestra (`--k`, da 0,62 a 1,7, rispetto a 560 × 315); sotto i 330 punti spariscono ±10 e il tempo che manca, sotto i 170 di altezza i tasti al centro;
-- i controlli del video stesso si spengono mentre è nella finestra (sarebbero doppi) e si riaccendono dopo.
+Rifatta così: **la pagina mostra solo il video, i controlli sono di AppKit.**
 
-**Puntatore e movimento:**
-- i controlli si vedono mentre il puntatore è sulla finestra, anche con Sail dietro: un `NSTrackingArea` sempre attivo chiama `__sailPipHover`. Spariscono 2,4 s dopo l'ultimo movimento;
-- la barra usa il «pointer capture»: si clicca o si trascina, anche uscendo dalla barra;
-- trascinare il video sposta la finestra: la pagina manda `pip-drag` e la finestra segue il puntatore (ogni 8 ms) finché il tasto resta premuto. Il doppio clic torna alla scheda;
-- **bordi e angoli:** la pagina copre i bordi della finestra e WebKit decide il cursore, quindi quello di macOS per ridimensionare non compariva. Ora i controlli hanno strisce di 6 punti sui bordi e quadrati di 14 negli angoli, con i cursori di ridimensionamento del CSS; premendoli la pagina manda `pip-resize <bordi>` e la finestra segue il puntatore tenendo le proporzioni, con il lato o l'angolo opposto fermo (`floating::resized`, con i test), fra 256 punti e lo schermo.
+**La finestra** (`Panel`, un `NSPanel`):
+- non prende mai la tastiera (`canBecomeKeyWindow` falso) e non porta Sail davanti (`NonactivatingPanel`): l'app in primo piano resta quella;
+- con barra del titolo, per ridimensionarla dai bordi e avere gli angoli arrotondati, ma senza titolo né pulsanti, e il contenuto sotto la barra;
+- sempre davanti, su tutte le scrivanie e sopra le app a tutto schermo, fuori da ⌘`;
+- tiene le proporzioni del video (`pip-aspect`), larga almeno 256 punti;
+- la prima volta 480 × 270 in basso a destra dello schermo della finestra di Sail, poi dove era l'ultima volta (finché Sail resta aperta);
+- **niente animazione di apertura e chiusura** (`NSWindowAnimationBehavior::None`): con i livelli della pagina dentro, l'animazione di macOS si fermava a metà e la finestra chiusa restava sullo schermo (visto il 30 novembre: AppKit la dava per nascosta, il window server la mostrava ancora);
+- una per Sail: se un'altra finestra di Sail ci manda un video, quella di prima riporta il suo nella scheda (`Holder::give_back`, cioè `Lander::land` di `mac.rs`, più `FloatClose` al suo browser).
 
-**I messaggi della pagina:** `pip-drag`, `pip-resize` e `pip-aspect` li gestisce `mac.rs`; `pip-back` diventa `WebEvent::FloatBack`; `pip-close` (il video è già in pausa) e `pip-lost` (nessun video da tenere) diventano `WebEvent::FloatClose`. Se nella scheda si apre un'altra pagina, `float_again` (`scripts::pip_again`) rimette video e controlli.
+**Il video da solo** (`scripts::isolate_video`, sotto) e **l'agente** (`scripts::pip_agent`, nel frame del video):
+- l'agente riferisce lo stato del video: `pip-state <tempo> <durata> <caricato> <pausa> <volume> <muto>` (durata `inf` in diretta, `nan` se non si sa), al più quattro volte al secondo mentre va e subito a ogni cambio; `pip-aspect <larghezza> <altezza>`; `pip-lost` se non trova un video (la finestra allora si chiude e la pagina torna nella scheda);
+- esegue quello che chiedono i controlli con `__sailPipDo(comando, valore)`: `toggle`, `pause`, `skip`, `seek`, `volume`, `mute`;
+- spegne i controlli del video stesso finché è nella finestra;
+- `pip_on` mette video e agente, e non fa niente se ci sono già: per questo gira a ogni cambio della pagina (`float_again`) e li rimette dopo un documento nuovo. `pip_off` li toglie.
 
-**Le regole** (`browser/mod.rs`, `float`, `unfloat`, `FloatingTab`):
-- quando un video va in PiP lo decide sempre `AutoPip`: cambia solo la finestra;
-- quello che ci manda Sail (`by_sail`) torna quando la scheda torna in vista; quello mandato a mano (⌘⇧P, il pulsante nella barra degli indirizzi, «stacca» del video agganciato) resta finché non lo si riporta. Se la sua scheda è quella in vista, al posto della pagina c'è solo il pulsante «Riporta qui»;
-- uno solo per Sail: il video di un'altra finestra va nel PiP di sistema;
-- vanno nel PiP di sistema anche i video nei frame di altri siti (`MediaState::framed`), perché l'isolamento lavora sulla pagina, e quelli su Windows (`float` lì dice `false`);
-- la scheda del video nella finestra non dorme mai (`in_sight`); chiusa o addormentata, la finestra si chiude;
-- un video agganciato che va nella finestra perché Sail esce dalla vista rientra nell'aggancio al ritorno.
-- il pulsante del PiP della pagina stessa (per esempio quello del lettore di YouTube) apre ancora il PiP di sistema: lo chiede la pagina a WebKit, e Sail non lo intercetta.
+**I controlli** (sopra la pagina, `Overlay`, che prende tutti i clic: la pagina non ne riceve):
+- in alto a sinistra chiudi (`xmark`, mette in pausa), in alto a destra torna alla scheda (`pip.exit`), su vetro tondo;
+- al centro `gobackward.10`, `play.fill`/`pause.fill`, `goforward.10`: i simboli di Apple, bianchi con un'ombra, senza sfondo;
+- in basso, su una capsula di vetro: tempo passato, la linea del tempo (`Track`, disegnata da Sail: si ingrossa sotto il puntatore, mostra il pallino e una bolla col tempo, si clicca e si trascina), tempo che manca («IN DIRETTA» per le dirette), l'altoparlante (`speaker.slash`/`wave.1`/`wave.2`/`wave.3`): un clic toglie o rimette l'audio, passandoci sopra sale una linea verticale per il volume;
+- il vetro è `NSGlassEffectView` (macOS 26), scurito un poco perché il bianco si legga su un video chiaro; prima di macOS 26 `NSVisualEffectView` scuro;
+- tutto cresce e cala con la finestra (`lay_out`: scala da 0,62 a 1,6 rispetto a 560 × 315); sotto i 330 punti spariscono ±10 e il tempo che manca, sotto i 170 di altezza i tasti al centro;
+- compaiono quando il puntatore è sulla finestra, anche con Sail dietro (un `NSTrackingArea` sempre attivo); spariscono 2,5 s dopo che il puntatore si è fermato sul video, o appena esce. Restano finché il puntatore è su un controllo o un tasto è premuto. A controlli nascosti un clic non preme niente: li mostra e trascina la finestra;
+- trascinare il video sposta la finestra (`performWindowDragWithEvent`, del sistema); il doppio clic torna alla scheda;
+- **bordi e angoli**: entro 6 punti dal bordo il puntatore diventa quello di macOS per ridimensionare (`NSCursor::frameResizeCursorFromPosition…`), e premendo la finestra segue il puntatore tenendo le proporzioni e il lato opposto fermo (`resized`, con i test). Perché il puntatore cambi anche con un'altra app davanti, mentre è sulla finestra Sail accende l'interruttore privato del window server `SetsCursorInBackground` (`cursor_in_background`, cercato quando serve: se non c'è, niente).
+
+**I video in un riquadro di un altro sito** (`isolate_frame`): il frame del video lo dice alla pagina con `postMessage` (`{ __sailPipFrame: true }`). La pagina trova quale dei suoi riquadri lo contiene, a qualunque profondità, scorrendo i `frames` delle finestre, e mette quel riquadro sopra tutto come il video. Il frame del video viene da `Delegate::video_frame`:
+- quello che ha chiesto il PiP da 5 secondi;
+- altrimenti la pagina stessa, se ha un video che va;
+- altrimenti il frame guardato, o uno che riproduce.
+
+Se la pagina cambia documento, la finestra si chiude (`didCommitNavigation`).
+
+**I pulsanti PiP delle pagine** (YouTube, i lettori dei siti): `scripts::PIP_REDIRECT`, nel mondo della pagina e in ogni frame, sostituisce `requestPictureInPicture` e `webkitSetPresentationMode('picture-in-picture')` con un evento `sail-pip-request` sul video, e dice alla pagina che il PiP c'è (`pictureInPictureEnabled`), così mostra il suo pulsante. Lo script di Sail (`PAGE`) lo accetta solo subito dopo un clic o un tasto dell'utente (`navigator.userActivation`) e chiede il PiP di Sail (`pip-request` → `WebEvent::FloatRequest`): apre, o riporta nella scheda se c'è già.
+
+**Prove senza mouse** (con `SAIL_DEBUG`):
+- `pip-do` (`floating::debug`): `show [volume|tip]` (controlli sempre in vista), `hide`, `toggle`, `skip <s>`, `seek <frazione>`, `volume <livello>`, `mute`, `back`, `close`, `size <larghezza>`, `state` (nel log), `click x y`, `double x y`, `drag x1 y1 x2 y2` (eventi del mouse mandati alla finestra, in punti dal suo angolo in alto a sinistra), `snapshot <file.png>` (il disegno di AppKit: il vetro e il video escono vuoti o sbagliati) e `shot <file.png>` (la finestra com'è sullo schermo, dove macOS lo permette);
+- `js <codice>`: il codice nella pagina in vista, il risultato nel log. Con questo si verifica che il video riempia la finestra, per esempio `getBoundingClientRect()` e `matches(':popover-open')`.
+
+Il 30 novembre, nella sessione, le foto delle finestre erano negate da macOS (anche `shot`, che dava un'immagine vuota). L'aspetto si è controllato con `snapshot`, il resto con `js`, `state` e i clic finti, che passano dallo stesso percorso di quelli veri. I trascinamenti finti a volte perdono gli ultimi eventi, quelli veri no; per sicurezza una linea che crede di essere tenuta, con il tasto su, si libera da sola (`set_state`).
 
 #### Il video da solo
 
-`scripts::isolate_video`, per il PiP di Sail e per il video agganciato. **Dal 30 novembre lavora con un foglio di stile**, perché su YouTube la finestra del PiP mostrava la pagina (barra in alto, titolo, video correlati) e non il video:
-- il lettore di YouTube riscrive a ogni ridimensionamento le misure del video nel suo `style`, cancellando quelle di Sail;
-- la barra in alto e gli strati di YouTube hanno i loro `z-index`, e il video stava sotto.
+`scripts::isolate_video`, per il PiP di Sail e per il video agganciato nella barra laterale. Il video è quello che la pagina ha chiesto di mettere in PiP, altrimenti il più grande che va, altrimenti il più grande, anche dentro le radici d'ombra aperte.
 
-Ora il video prende `data-sail-dock` e i suoi antenati `data-sail-dock-up`, e un foglio di Sail dice:
-- `body *` invisibile (`visibility: hidden`), il video visibile: niente lo può coprire, e quello che è invisibile non prende i clic;
-- il video fisso a tutta finestra, con `object-fit: contain`, con regole `!important` del foglio, che vincono sullo stile scritto dal lettore;
-- agli antenati niente `transform`, `filter`, `backdrop-filter`, `perspective`, `contain`, `clip-path`, maschere e trasparenza, che intrappolerebbero o taglierebbero un elemento fisso.
+Il video viene **tenuto sopra la pagina** (`HOLD`, `take` e `release`):
+- **nello strato superiore** (top layer), come popover (`popover="manual"`, `showPopover()`): lì nessun antenato lo può tagliare, intrappolare o coprire. Su YouTube vero il riquadro del lettore teneva prigioniero il video anche con `position: fixed` e le trappole tolte (visto il 30 novembre);
+- con la sua posizione e misura scritte nel suo stile come importanti, di nuovo ogni volta che la pagina riscrive lo stile (un `MutationObserver`): il lettore di YouTube le riscrive a ogni ridimensionamento;
+- **rimesso nello strato superiore ogni 200 ms se ne esce**: YouTube, quando la finestra cambia misura, sposta il suo lettore nella pagina, e lo spostamento lo fa uscire senza dire niente.
 
-Disfare toglie il foglio e i segni; la pagina torna com'era, anche lo scorrimento. I controlli del PiP stanno sotto `<html>`, non sotto `<body>`, quindi restano visibili. Provato con una pagina che imita YouTube (barra fissa con `z-index` alto, lettore con `transform` e misure riscritte ogni 200 ms).
+Se il popover non c'è, si torna al modo di prima: il resto della pagina invisibile (`body *`) e gli antenati senza trappole. Disfare rimette lo stile com'era, toglie il popover e il foglio, e riporta la pagina dov'era scorsa.
+
+Provato il 30 novembre:
+- su YouTube vero: video nello strato superiore, 480 × 270 su 480 × 270, al centro c'è solo il video, ancora così dopo alcuni secondi; tornando alla scheda il lettore torna com'era;
+- su una pagina che ne imita i trucchi;
+- su un video in un riquadro `localhost` dentro una pagina `127.0.0.1`.
 
 #### I limiti del PiP di sistema
 
@@ -871,23 +889,23 @@ Nessuno ha cambiato niente, e `Size` è rimasto a 0,5. Il codice di quei tentati
 
 **La barra del tempo del PiP di sistema non si può cliccare.** La finestra contiene solo il video (`WebVideoViewContainer`): play, ±10 secondi e la barra li disegna il servizio, fuori dal processo. Il protocollo con cui il PiP parla a WebKit (`PIPViewControllerDelegate`) ha play, pausa, chiudi, torna, salta l'anteprima, vai alla diretta e `pipAction:skipInterval:` (i ±10, che WebKit gestisce), ma **nessun messaggio per andare a un punto**.
 
-Il PiP di sistema, dove resta: lo script `picture_in_picture` chiama `webkitSetPresentationMode('picture-in-picture')` sul video in riproduzione più grande. Va lanciato con `evaluateJavaScript`, che per WebKit vale come gesto dell'utente. **La pagina deve essere ancora visibile** quando WebKit avvia il PiP. Per questo, cambiando scheda, la pagina vecchia diventa trasparente (`fade_out`), non nascosta, e viene nascosta solo 700 ms dopo (`PIP_SETTLE`), lasciando a WebKit l'animazione. Il pulsante del PiP che riporta il video nella pagina chiama il metodo privato del delegato `_webViewFullscreenMayReturnToInline:`: Sail riapre quella scheda e porta avanti l'app.
+Il PiP di sistema, com'era (oggi spento su macOS, il codice resta per Windows e per il ritorno indietro): lo script `picture_in_picture` chiama `webkitSetPresentationMode('picture-in-picture')` sul video in riproduzione più grande. Va lanciato con `evaluateJavaScript`, che per WebKit vale come gesto dell'utente. **La pagina deve essere ancora visibile** quando WebKit avvia il PiP. Per questo, cambiando scheda, la pagina vecchia diventa trasparente (`fade_out`), non nascosta, e viene nascosta solo 700 ms dopo (`PIP_SETTLE`), lasciando a WebKit l'animazione. Il pulsante del PiP che riporta il video nella pagina chiama il metodo privato del delegato `_webViewFullscreenMayReturnToInline:`: Sail riapre quella scheda e porta avanti l'app.
 
 #### Il video agganciato nella barra laterale
 
 È il comportamento predefinito al **cambio scheda**, e si spegne dal menu Vista → «Picture in picture nella barra laterale» (salvato in `settings.json`). Quando si lascia la scheda di un video guardato:
 - **la stessa `WKWebView` della scheda** viene messa nello spazio in basso nella barra laterale (16:9, largo quanto la barra meno i margini);
-- lo script `isolate_video(true)` fa riempire la pagina al video: lo mette `position: fixed` a tutta pagina e toglie `transform`, `filter` e `contain` agli antenati, che altrimenti lo intrappolerebbero. Ogni stile toccato viene salvato e rimesso com'era con `isolate_video(false)`;
+- lo script `isolate_video(true)` fa riempire la pagina al video, tenendolo nello strato superiore (sopra, «Il video da solo»); `isolate_video(false)` rimette tutto com'era;
 - la pagina viene **rimpicciolita con lo zoom di WebKit**: `set_dock_scale` = larghezza dello spazio / larghezza del pannello, moltiplicato per lo zoom del sito. Così mantiene la larghezza in pixel CSS e non si reimpagina;
-- la vista lascia passare i clic (`set_passthrough`): li riceve GPUI. Un clic senza trascinare torna alla scheda. Un trascinamento oltre il bordo della barra laterale (`SIDEBAR_WIDTH + 8`) manda il video nel **PiP di Sail** (nel PiP di sistema dove quello non c'è, con le animazioni di Apple, e dopo 700 ms la pagina viene rimessa a posto e nascosta);
+- la vista lascia passare i clic (`set_passthrough`): li riceve GPUI. Un clic senza trascinare torna alla scheda. Un trascinamento oltre il bordo della barra laterale (`SIDEBAR_WIDTH + 8`) manda il video nel **PiP di Sail**;
 - sotto il video ci sono titolo, pausa/riproduzione, stacca (PiP di Sail), torna alla scheda e chiudi (mette in pausa e sgancia);
 - se la finestra esce dalla vista con un video agganciato, il video va nel PiP di Sail e rientra nell'aggancio al ritorno. Se è in vista anche il video della scheda attiva, il PiP va a quello: ce n'è uno solo.
 
 #### I video nei frame incorporati
 
 - **I video nei frame incorporati:** lo script di Sail ora gira in ogni frame, e ognuno riferisce i suoi video con un suo identificativo (`media <frame> …`). Il delegato li somma (`MediaState::combine`) e ricorda il frame che riproduce il video guardato.
-  - Il PiP prova prima nella pagina, poi in quel frame.
-  - Un video in un frame non si aggancia nella barra laterale e non va nel PiP di Sail (`MediaState::framed`), perché l'isolamento del video lavora sulla pagina: va nel PiP di sistema.
+  - Il PiP di Sail prende il video da quel frame e la pagina tiene il riquadro sopra tutto (sopra, «Il PiP di Sail»).
+  - Un video in un frame non si aggancia nella barra laterale (`MediaState::framed`), perché l'aggancio isola il video solo nella pagina.
   - Le icone vengono solo dalla pagina.
 
 ### 4.4 Pubblicità e privacy
@@ -1436,7 +1454,7 @@ Le prove dei primi giorni, nel dettaglio:
 ### Subito: le prove a mano
 
 Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza toccare i dati veri. Vanno chieste all'autore, o provate con lui. Le più recenti prima:
-- **del 30 novembre, il PiP di Sail:** con il mouse vero, su YouTube e su un video qualsiasi: solo il video nella finestra su YouTube vero, i controlli che compaiono passando sopra con Sail dietro, la barra cliccata e trascinata, ±10, il volume (clic e linea verticale), il trascinamento della finestra, il ridimensionamento dai bordi e dagli angoli con il cursore giusto anche con Sail dietro, «Torna alla scheda», il doppio clic, la chiusura (il video si ferma), su un'altra scrivania e sopra un'app a tutto schermo. Senza mouse sono stati provati l'apertura (a mano, dall'aggancio, al cambio scheda), il ritorno, la chiusura, «Riporta qui» e i controlli dopo una pagina nuova;
+- **del 30 novembre, il PiP di Sail rifatto:** l'aspetto (il vetro, la sfumatura, i simboli sul video vero: nella sessione le foto delle finestre erano negate), il mouse vero (i controlli che compaiono passando sopra con Sail dietro, il primo clic con un'altra app davanti, la linea del tempo trascinata, il volume, il trascinamento della finestra, i bordi e gli angoli con il loro cursore), un sito di streaming con il lettore in un riquadro, il pulsante PiP di YouTube, un'altra scrivania e un'app a tutto schermo. Senza mouse sono stati provati su YouTube vero, su una pagina che lo imita e su un riquadro di un altro sito: il video da solo nello strato superiore, i comandi, i clic e i trascinamenti finti, il ritorno della pagina com'era, il pulsante PiP della pagina, il cambio scheda;
 - **del 30 novembre, l'adblock:** un'email di Gmail con l'adblock acceso (il corpo deve vedersi), qualche sito con molte pubblicità (i riquadri vuoti devono restare nascosti); la versione Windows ricompilata nella macchina virtuale, che era spenta;
 - **Windows, sul PC dell'autore, dopo il comando d'installazione** (la macchina virtuale disegna in software e non ha l'audio):
   - il comando d'installazione dalla release (`irm https://github.com/Manuel-Mezzanotte/Sail/releases/latest/download/install.ps1 | iex`, mai provato da GitHub: la macchina virtuale non rispondeva) e il secondo lancio, che aggiorna; Sail fra le App predefinite e un link da un'altra app;
