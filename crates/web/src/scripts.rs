@@ -50,7 +50,7 @@ pub const PAGE: &str = r#"
         && v.videoWidth >= v.videoHeight;
     const inPip = v => v.webkitPresentationMode === 'picture-in-picture';
     const audible = m => playing(m) && !m.muted && m.volume > 0;
-    let last = '';
+    let last = '', beat = 0;
     const report = () => {
         const videos = [...document.querySelectorAll('video')];
         const watching = videos.some(watched);
@@ -63,7 +63,18 @@ pub const PAGE: &str = r#"
             last = message;
             post(message);
         }
+        // While something plays, the same word again every few seconds:
+        // Sail stops trusting a frame that falls silent (one removed, or a
+        // document left, says nothing more).
+        if (any && !beat) beat = setInterval(() => post(last), 4000);
+        if (!any && beat) { clearInterval(beat); beat = 0; }
     };
+    // A document leaving says its videos are gone.
+    addEventListener('pagehide', () => {
+        if (beat) { clearInterval(beat); beat = 0; }
+        last = `media ${frame} 0 0 0 0`;
+        post(last);
+    });
     // Media events do not bubble; capturing on the document sees every
     // video, including the ones added later.
     for (const type of ['play', 'playing', 'pause', 'ended', 'volumechange', 'emptied',
@@ -78,6 +89,9 @@ pub const PAGE: &str = r#"
     // window instead, only right after the user's click or key.
     document.addEventListener('sail-pip-request', event => {
         if (navigator.userActivation && !navigator.userActivation.isActive) return;
+        // A page out of sight asking (some players do as the tab is left)
+        // is not the user.
+        if (document.visibilityState === 'hidden') return;
         window.__sailPipWanted = event.composedPath()[0];
         post('pip-request');
     }, true);

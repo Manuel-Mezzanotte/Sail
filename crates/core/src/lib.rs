@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use address::{SEARCH_ENGINES, SEARCH_URL, SearchEngine, resolve, resolve_with, search_engine};
-pub use pip::{AutoPip, MediaState};
+pub use pip::{AutoPip, MediaState, PLAYING_HOLDS};
 
 /// A tab left alone this long is put to sleep: its page is closed and its
 /// memory freed, and it reopens where it was when selected.

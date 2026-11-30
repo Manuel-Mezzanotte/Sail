@@ -157,7 +157,7 @@ pub struct DelegateIvars {
     committed: Cell<bool>,
     /// What each frame of the page reports of its videos, by the frame's
     /// id, with whether it is the page itself.
-    frames: RefCell<HashMap<String, (bool, MediaState)>>,
+    frames: RefCell<HashMap<String, (bool, MediaState, Instant)>>,
     /// The embedded frame whose video is being watched, for
     /// picture-in-picture.
     watched_frame: RefCell<Option<Retained<WKFrameInfo>>>,
@@ -572,8 +572,8 @@ define_class!(
                 }
                 let page = {
                     let mut frames = self.ivars().frames.borrow_mut();
-                    frames.insert(frame, (main, media));
-                    MediaState::combine(frames.values().map(|(main, media)| (*main, media)))
+                    frames.insert(frame, (main, media, Instant::now()));
+                    Self::fresh(&frames)
                 };
                 self.send(WebEvent::Media(self.ivars().tab, page));
             } else if text.starts_with("login") {
@@ -746,6 +746,12 @@ impl Delegate {
         (self.ivars().sink)(event);
     }
 
+    /// The page's videos from its frames' reports, the stale ones aside
+    /// (`MediaState::combine_fresh`).
+    fn fresh(frames: &HashMap<String, (bool, MediaState, Instant)>) -> MediaState {
+        MediaState::combine_fresh(frames.values().map(|(main, media, at)| (*main, media, at.elapsed())))
+    }
+
     /// Where the video for Sail's picture-in-picture plays: the frame that
     /// asked for it a moment ago; else the page itself, if it plays one;
     /// else the embedded frame watched. None is the page itself.
@@ -756,7 +762,9 @@ impl Delegate {
         {
             return frame.clone();
         }
-        let page_plays = ivars.frames.borrow().values().any(|(main, media)| *main && (media.watching || media.playing));
+        let page_plays = ivars.frames.borrow().values().any(|(main, media, at)| {
+            *main && (media.watching || media.playing) && at.elapsed() <= sail_core::PLAYING_HOLDS
+        });
         if page_plays {
             return None;
         }
@@ -1690,6 +1698,13 @@ impl WebView {
 
     pub fn is_floating(&self) -> bool {
         self.floating.get()
+    }
+
+    /// What the page's videos are doing now, as its frames last said and
+    /// still say (a frame silent too long no longer counts): for deciding
+    /// at once, rather than from the last report.
+    pub fn media_now(&self) -> Option<MediaState> {
+        Some(Delegate::fresh(&self.delegate.ivars().frames.borrow()))
     }
 
     /// An element of the page is in full screen (WebKit's window), or on

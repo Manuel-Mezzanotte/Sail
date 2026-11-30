@@ -625,6 +625,12 @@ impl WebView {
         false
     }
 
+    /// Only the page itself reports here, never a frame gone: its last
+    /// report holds (see the Mac's).
+    pub fn media_now(&self) -> Option<sail_core::MediaState> {
+        None
+    }
+
     pub fn store_answer(&self, id: &str, installed: bool) {
         let id = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
         self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));

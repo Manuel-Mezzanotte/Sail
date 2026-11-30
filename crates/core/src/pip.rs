@@ -5,7 +5,20 @@
 //! someone is watching it. It comes back only if Sail sent it there: a
 //! picture-in-picture the user opened is theirs to close.
 
+use std::time::Duration;
+
 use crate::TabId;
+
+/// How long a frame's word that something plays holds unless it says it
+/// again: a frame says it again every few seconds while it plays
+/// (`scripts::PAGE`), so a frame removed, or a document left, while its
+/// video played stops counting. Without this a player's frame gone with
+/// its video playing kept the page «watching» for good, and the paused
+/// video went to picture-in-picture at each change of desktop.
+pub const PLAYING_HOLDS: Duration = Duration::from_secs(10);
+
+/// Nothing playing.
+const QUIET: MediaState = MediaState { watching: false, pip: false, audible: false, playing: false, framed: false };
 
 /// What a page's videos are doing, as its script reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,6 +39,15 @@ pub struct MediaState {
 }
 
 impl MediaState {
+    /// The page from its frames' last reports with their age: a report that
+    /// something plays, older than [`PLAYING_HOLDS`], no longer counts.
+    pub fn combine_fresh<'a>(frames: impl IntoIterator<Item = (bool, &'a MediaState, Duration)>) -> MediaState {
+        MediaState::combine(frames.into_iter().map(|(main, media, age)| {
+            let stale = (media.playing || media.watching || media.audible) && age > PLAYING_HOLDS;
+            (main, if stale { &QUIET } else { media })
+        }))
+    }
+
     /// The page as a whole, from what each of its frames reports with
     /// whether it is the page itself: anything playing anywhere counts,
     /// and the video is `framed` when only an embedded frame watches one.
@@ -119,6 +141,22 @@ mod tests {
         assert!(page.watching && !page.framed);
         assert_eq!(MediaState::combine([(true, &quiet)]), quiet);
         assert_eq!(MediaState::combine(std::iter::empty()), quiet);
+    }
+
+    #[test]
+    fn a_frame_that_stopped_saying_it_plays_no_longer_counts() {
+        let quiet = MediaState::default();
+        let fresh = Duration::from_secs(3);
+        let old = Duration::from_secs(30);
+        // The page's own video paused, a gone frame's word that it played.
+        let page = MediaState::combine_fresh([(true, &quiet, fresh), (false, &WATCHING, old)]);
+        assert_eq!(page, quiet);
+        // Said again a moment ago: it still plays.
+        let page = MediaState::combine_fresh([(true, &quiet, fresh), (false, &WATCHING, fresh)]);
+        assert!(page.watching && page.framed);
+        // Nothing playing holds whatever its age.
+        let paused = MediaState::combine_fresh([(true, &quiet, old)]);
+        assert_eq!(paused, quiet);
     }
 
     #[test]

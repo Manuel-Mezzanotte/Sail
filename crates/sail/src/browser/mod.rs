@@ -771,6 +771,9 @@ pub struct Browser {
     auto_pip: AutoPip,
     /// The tab whose video is in Sail's own picture-in-picture window.
     floating: Option<FloatingTab>,
+    /// The tab whose Sail's window the user closed: it does not open by
+    /// itself again until its video plays again.
+    pip_dismissed: Option<TabId>,
     /// The window is shown and in front: the active page is in view.
     in_view: bool,
     visible: bool,
@@ -928,6 +931,7 @@ impl Browser {
             focus: cx.focus_handle(),
             auto_pip: AutoPip::default(),
             floating: None,
+            pip_dismissed: None,
             in_view: true,
             visible: true,
             events,
@@ -1946,9 +1950,15 @@ impl Browser {
             return;
         }
         let other_pip = self.floating.is_some() || self.tabs.iter().any(|other| other.id != id && other.media.pip);
-        let Some(tab) = self.tab(id) else { return };
+        let Some(tab) = self.tab_mut(id) else { return };
         let Some(web) = tab.web.clone() else { return };
+        // What the page does now, not what it last said: a frame gone
+        // while its video played no longer counts (`media_now`).
+        if let Some(now) = web.media_now() {
+            tab.media = now;
+        }
         let media = tab.media;
+        let dismissed = self.pip_dismissed == Some(id);
         // Leaving for another tab, the video can stay in sight in the
         // sidebar instead of the system's window.
         if hide
@@ -1966,7 +1976,7 @@ impl Browser {
             self.dock(id);
             return;
         }
-        if self.auto_pip.on_leave(id, media, other_pip) {
+        if !dismissed && self.auto_pip.on_leave(id, media, other_pip) {
             // Sail's own window, where there is one; else the system's.
             if self.float(id, true) {
                 self.auto_pip.cancel(id);
@@ -2443,7 +2453,12 @@ impl Browser {
             }
             WebEvent::Media(id, media) => {
                 if let Some(tab) = self.tab_mut(id) {
+                    let was_playing = tab.media.playing;
                     tab.media = media;
+                    // Playing again: the window may open by itself again.
+                    if !was_playing && media.playing && self.pip_dismissed == Some(id) {
+                        self.pip_dismissed = None;
+                    }
                 }
                 self.auto_pip.on_state(id, media);
             }
@@ -2479,6 +2494,11 @@ impl Browser {
                 self.focus_page(window, cx);
             }
             WebEvent::FloatClose(id) => {
+                // Closed (its ×, no video found, or taken by another
+                // window): not again by itself until the video plays.
+                if self.floating_tab() == Some(id) {
+                    self.pip_dismissed = Some(id);
+                }
                 self.unfloat(id, false);
                 cx.notify();
             }
