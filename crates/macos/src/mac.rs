@@ -530,6 +530,10 @@ define_class!(
                 crate::floating::start_drag();
                 return;
             }
+            if let Some(edges) = text.strip_prefix("pip-resize ") {
+                crate::floating::start_resize(edges);
+                return;
+            }
             if let Some(rest) = text.strip_prefix("pip-aspect ") {
                 let mut numbers = rest.split(' ').filter_map(|number| number.parse::<f64>().ok());
                 if let (Some(width), Some(height)) = (numbers.next(), numbers.next()) {

@@ -40,6 +40,18 @@ const DRAG_STEP: Duration = Duration::from_millis(8);
 /// The pointer moving tells the page at most this often.
 const HOVER_EVERY: Duration = Duration::from_millis(250);
 
+/// A resize from the page's edges in progress: the pointer and the window's
+/// frame as it began, and the edges that move.
+#[derive(Clone, Copy)]
+struct Resize {
+    start: NSPoint,
+    frame: NSRect,
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
+}
+
 struct Floating {
     panel: Retained<NSPanel>,
     page: Retained<WKWebView>,
@@ -54,6 +66,7 @@ thread_local! {
     static LAST: Cell<Option<NSRect>> = const { Cell::new(None) };
     /// A drag in progress: the pointer and the window's origin as it began.
     static DRAG: Cell<Option<(NSPoint, NSPoint)>> = const { Cell::new(None) };
+    static RESIZE: Cell<Option<Resize>> = const { Cell::new(None) };
     static LAST_HOVER: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -188,6 +201,7 @@ pub(crate) fn close(page: &WKWebView) {
         return;
     };
     DRAG.set(None);
+    RESIZE.set(None);
     if let Some(content) = floating.panel.contentView() {
         content.removeTrackingArea(&floating.area);
         LAST.set(Some(floating.panel.contentRectForFrameRect(floating.panel.frame())));
@@ -240,4 +254,125 @@ fn drag_step() {
     });
     let when = DispatchTime::try_from(DRAG_STEP).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, drag_step);
+}
+
+/// The page's edge or corner was pressed (`edges`: `top`, `bottom`,
+/// `left`, `right`, or two of them): the window grows or shrinks with the
+/// pointer until the button is let go, keeping the video's proportions,
+/// with the opposite side or corner staying where it is.
+pub(crate) fn start_resize(edges: &str) {
+    let Some(frame) = FLOATING.with_borrow(|floating| floating.as_ref().map(|floating| floating.panel.frame())) else { return };
+    let has = |name: &str| edges.split(' ').any(|edge| edge == name);
+    let resize = Resize {
+        start: NSEvent::mouseLocation(),
+        frame,
+        left: has("left"),
+        right: has("right"),
+        top: has("top"),
+        bottom: has("bottom"),
+    };
+    if !(resize.left || resize.right || resize.top || resize.bottom) {
+        return;
+    }
+    DRAG.set(None);
+    RESIZE.set(Some(resize));
+    resize_step();
+}
+
+fn resize_step() {
+    let Some(resize) = RESIZE.get() else { return };
+    if NSEvent::pressedMouseButtons() & 1 == 0 {
+        RESIZE.set(None);
+        return;
+    }
+    let pointer = NSEvent::mouseLocation();
+    FLOATING.with_borrow(|floating| {
+        if let Some(floating) = floating {
+            let panel = &floating.panel;
+            let screen = panel.screen().map(|screen| screen.visibleFrame());
+            panel.setFrame_display(resized(resize, pointer, panel.contentAspectRatio(), screen), true);
+        }
+    });
+    let when = DispatchTime::try_from(DRAG_STEP).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, resize_step);
+}
+
+/// The window's frame for the pointer at `pointer` (both in screen points,
+/// y up), at the proportions of `aspect`, no larger than `screen`.
+fn resized(resize: Resize, pointer: NSPoint, aspect: NSSize, screen: Option<NSRect>) -> NSRect {
+    let frame = resize.frame;
+    let ratio = if aspect.width > 0. && aspect.height > 0. {
+        aspect.width / aspect.height
+    } else {
+        frame.size.width / frame.size.height.max(1.)
+    };
+    let (dx, dy) = (pointer.x - resize.start.x, pointer.y - resize.start.y);
+    let sideways = resize.left || resize.right;
+    let upright = resize.top || resize.bottom;
+    let by_width = frame.size.width + if resize.right { dx } else if resize.left { -dx } else { 0. };
+    let by_height = (frame.size.height + if resize.top { dy } else if resize.bottom { -dy } else { 0. }) * ratio;
+    let width = match (sideways, upright) {
+        (true, true) => by_width.max(by_height),
+        (true, false) => by_width,
+        _ => by_height,
+    };
+    let most = screen.map_or(f64::MAX, |screen| screen.size.width.min(screen.size.height * ratio));
+    let width = width.clamp(LEAST_WIDTH, most.max(LEAST_WIDTH)).round();
+    let height = (width / ratio).round();
+    // The side that does not move stays; an edge alone keeps the top, or
+    // the left.
+    let x = if resize.left { frame.origin.x + frame.size.width - width } else { frame.origin.x };
+    let y = if resize.bottom || !upright { frame.origin.y + frame.size.height - height } else { frame.origin.y };
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resize(edges: [bool; 4]) -> Resize {
+        let [left, right, top, bottom] = edges;
+        Resize {
+            start: NSPoint::new(0., 0.),
+            frame: NSRect::new(NSPoint::new(100., 100.), NSSize::new(480., 270.)),
+            left,
+            right,
+            top,
+            bottom,
+        }
+    }
+
+    const WIDE: NSSize = NSSize::new(16., 9.);
+
+    #[test]
+    fn the_bottom_right_corner_grows_keeping_the_top_left() {
+        let frame = resized(resize([false, true, false, true]), NSPoint::new(160., -40.), WIDE, None);
+        assert_eq!((frame.size.width, frame.size.height), (640., 360.));
+        assert_eq!(frame.origin.x, 100.);
+        assert_eq!(frame.origin.y + frame.size.height, 370.);
+    }
+
+    #[test]
+    fn the_left_edge_keeps_the_right_side_and_the_top() {
+        let frame = resized(resize([true, false, false, false]), NSPoint::new(-160., 0.), WIDE, None);
+        assert_eq!((frame.size.width, frame.size.height), (640., 360.));
+        assert_eq!(frame.origin.x + frame.size.width, 580.);
+        assert_eq!(frame.origin.y + frame.size.height, 370.);
+    }
+
+    #[test]
+    fn the_top_edge_keeps_the_bottom() {
+        let frame = resized(resize([false, false, true, false]), NSPoint::new(0., 90.), WIDE, None);
+        assert_eq!((frame.size.width, frame.size.height), (640., 360.));
+        assert_eq!(frame.origin.y, 100.);
+    }
+
+    #[test]
+    fn it_stays_between_the_least_and_the_screen() {
+        let small = resized(resize([false, true, false, false]), NSPoint::new(-400., 0.), WIDE, None);
+        assert_eq!(small.size.width, LEAST_WIDTH);
+        let screen = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1512., 900.));
+        let large = resized(resize([false, true, false, false]), NSPoint::new(5000., 0.), WIDE, Some(screen));
+        assert_eq!((large.size.width, large.size.height), (1512., 851.));
+    }
 }
