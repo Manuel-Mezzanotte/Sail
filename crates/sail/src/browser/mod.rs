@@ -983,6 +983,14 @@ impl Browser {
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
             "pip-dump" => platform::system::describe_pip(),
+            // The picture-in-picture window's buttons and lines.
+            "pip-do" => platform::system::pip_debug(&argument),
+            // Code in the page in view, its result in the log.
+            "js" => {
+                if let Some(web) = self.active_tab().and_then(|tab| tab.web.clone()) {
+                    web.debug_js(&argument);
+                }
+            }
             // The buttons of Sail's picture-in-picture window.
             "float-back" | "float-close" => {
                 if let Some(id) = self.floating_tab() {
@@ -2072,7 +2080,7 @@ impl Browser {
     fn float(&mut self, id: TabId, by_sail: bool) -> bool {
         let Some(tab) = self.tab(id) else { return false };
         let Some(web) = tab.web.clone() else { return false };
-        if tab.media.framed || tab.media.pip {
+        if tab.media.pip {
             return false;
         }
         if let Some(other) = self.floating_tab()
@@ -2462,6 +2470,17 @@ impl Browser {
             }
             WebEvent::FloatClose(id) => {
                 self.unfloat(id, false);
+                cx.notify();
+            }
+            // The page's own button: Sail's window, or back from it.
+            WebEvent::FloatRequest(id) => {
+                if self.floating_tab() == Some(id) {
+                    self.unfloat(id, false);
+                } else if !self.float(id, false)
+                    && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
+                {
+                    web.set_picture_in_picture(true);
+                }
                 cx.notify();
             }
             WebEvent::Peek(url) => self.open_peek(url, window, cx),

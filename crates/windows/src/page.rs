@@ -612,6 +612,9 @@ impl WebView {
 
     pub fn float_again(&self) {}
 
+    /// For trials on the Mac (`js`).
+    pub fn debug_js(&self, _code: &str) {}
+
     pub fn is_floating(&self) -> bool {
         false
     }

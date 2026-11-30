@@ -111,6 +111,9 @@ pub fn enlarge_pip_windows() {}
 /// Chromium's own window.
 pub fn describe_pip() {}
 
+/// Sail's own picture-in-picture is the Mac's (`pip-do`).
+pub fn pip_debug(_line: &str) {}
+
 /// Windows' sharing comes later, if it is wanted.
 pub fn share(_host: NonNull<c_void>, _rect: [f64; 4], _address: &str) {}
 

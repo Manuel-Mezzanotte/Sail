@@ -16,6 +16,7 @@ use std::ffi::{CString, c_void};
 use std::fmt;
 use std::ptr::{NonNull, null_mut};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -160,6 +161,13 @@ pub struct DelegateIvars {
     /// The embedded frame whose video is being watched, for
     /// picture-in-picture.
     watched_frame: RefCell<Option<Retained<WKFrameInfo>>>,
+    /// The frame that asked for picture-in-picture (its own button), none
+    /// for the page itself, and when.
+    pip_request: RefCell<Option<(Option<Retained<WKFrameInfo>>, Instant)>>,
+    /// The page is in Sail's picture-in-picture window, and the embedded
+    /// frame whose video it shows (`WebView`'s, shared).
+    floating: Rc<Cell<bool>>,
+    video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
     /// Sail's page for a load that failed, and the address it stands for:
     /// WebKit keeps the last page's address, the address bar shows this.
     error_page: RefCell<Option<(Retained<WKNavigation>, String)>>,
@@ -248,6 +256,10 @@ define_class!(
             // A new page: its frames report afresh.
             self.ivars().frames.borrow_mut().clear();
             self.ivars().watched_frame.replace(None);
+            // Its picture-in-picture showed a frame of the page left.
+            if self.ivars().floating.get() && self.ivars().video_frame.borrow().is_some() {
+                self.send(WebEvent::FloatClose(self.ivars().tab));
+            }
             self.changed();
         }
 
@@ -524,17 +536,26 @@ define_class!(
                 }
                 return;
             }
-            // Sail's own picture-in-picture: moving its window, and the
-            // video's proportions for it.
-            if text == "pip-drag" {
-                crate::floating::start_drag();
+            // Sail's own picture-in-picture: what its video does, and its
+            // proportions.
+            if let Some(state) = text.strip_prefix("pip-state ") {
+                if self.ivars().floating.get() {
+                    crate::floating::set_state(state);
+                }
                 return;
             }
-            if let Some(edges) = text.strip_prefix("pip-resize ") {
-                crate::floating::start_resize(edges);
+            // The page's own button asked for picture-in-picture.
+            if text == "pip-request" {
+                let info = unsafe { message.frameInfo() };
+                let frame = (!unsafe { info.isMainFrame() }).then_some(info);
+                self.ivars().pip_request.replace(Some((frame, Instant::now())));
+                self.send(WebEvent::FloatRequest(self.ivars().tab));
                 return;
             }
             if let Some(rest) = text.strip_prefix("pip-aspect ") {
+                if !self.ivars().floating.get() {
+                    return;
+                }
                 let mut numbers = rest.split(' ').filter_map(|number| number.parse::<f64>().ok());
                 if let (Some(width), Some(height)) = (numbers.next(), numbers.next()) {
                     crate::floating::set_aspect(width, height);
@@ -544,7 +565,9 @@ define_class!(
             if let Some((frame, media)) = parse_media(&text) {
                 let info = unsafe { message.frameInfo() };
                 let main = unsafe { info.isMainFrame() };
-                if media.watching && !main {
+                // The embedded frame watched, else one that plays.
+                let watched = self.ivars().watched_frame.borrow().is_some();
+                if !main && (media.watching || (media.playing && !watched)) {
                     self.ivars().watched_frame.replace(Some(info));
                 }
                 let page = {
@@ -696,7 +719,14 @@ define_class!(
 );
 
 impl Delegate {
-    fn new(tab: TabId, sink: Sink, host: Retained<NSView>, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(
+        tab: TabId,
+        sink: Sink,
+        host: Retained<NSView>,
+        floating: Rc<Cell<bool>>,
+        video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars {
             tab,
             sink,
@@ -704,6 +734,9 @@ impl Delegate {
             committed: Cell::new(false),
             frames: RefCell::default(),
             watched_frame: RefCell::default(),
+            pip_request: RefCell::default(),
+            floating,
+            video_frame,
             error_page: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
@@ -711,6 +744,23 @@ impl Delegate {
 
     fn send(&self, event: WebEvent) {
         (self.ivars().sink)(event);
+    }
+
+    /// Where the video for Sail's picture-in-picture plays: the frame that
+    /// asked for it a moment ago; else the page itself, if it plays one;
+    /// else the embedded frame watched. None is the page itself.
+    fn video_frame(&self) -> Option<Retained<WKFrameInfo>> {
+        let ivars = self.ivars();
+        if let Some((frame, at)) = ivars.pip_request.borrow().as_ref()
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return frame.clone();
+        }
+        let page_plays = ivars.frames.borrow().values().any(|(main, media)| *main && (media.watching || media.playing));
+        if page_plays {
+            return None;
+        }
+        ivars.watched_frame.borrow().clone()
     }
 
     /// Makes the view of a page this one opens, and hands it to Sail.
@@ -1093,7 +1143,7 @@ pub struct WebView {
     world: Retained<WKContentWorld>,
     host: Retained<NSView>,
     /// The last frame set, with the host's height it was computed for.
-    frame: Cell<Option<[f64; 5]>>,
+    frame: Rc<Cell<Option<[f64; 5]>>>,
     /// The zoom chosen for the page's site.
     site_zoom: Cell<f64>,
     /// How much smaller the page is drawn while docked in the sidebar.
@@ -1108,7 +1158,56 @@ pub struct WebView {
     extension: Cell<bool>,
     /// In Sail's own picture-in-picture window, out of the browser window:
     /// nothing else moves or hides it until it comes back.
-    floating: Cell<bool>,
+    floating: Rc<Cell<bool>>,
+    /// The embedded frame whose video the window shows, if not the page's.
+    video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+}
+
+/// Brings a page back from Sail's picture-in-picture into its browser
+/// window, hidden until it is placed and shown again. The window keeps one,
+/// so that another page taking it gives this one back first.
+#[derive(Clone)]
+struct Lander {
+    view: Retained<PageView>,
+    frame_view: Retained<PageFrame>,
+    host: Retained<NSView>,
+    world: Retained<WKContentWorld>,
+    floating: Rc<Cell<bool>>,
+    video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+    placed: Rc<Cell<Option<[f64; 5]>>>,
+}
+
+impl Lander {
+    fn land(&self) {
+        if !self.floating.replace(false) {
+            return;
+        }
+        let frame = self.video_frame.borrow_mut().take();
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&bound(&scripts::pip_off())),
+                frame.as_deref(),
+                &self.world,
+                None,
+            );
+            if frame.is_some() {
+                self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(&scripts::isolate_frame(false)),
+                    None,
+                    &self.world,
+                    None,
+                );
+            }
+            self.frame_view.removeFromSuperview();
+            self.frame_view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
+            self.view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
+            self.frame_view.setHidden(true);
+            self.host.addSubview(&self.frame_view);
+        }
+        self.placed.set(None);
+        crate::floating::close(&self.view);
+        pages_moved(&self.host);
+    }
 }
 
 impl WebView {
@@ -1182,7 +1281,9 @@ impl WebView {
         mtm: MainThreadMarker,
     ) -> Self {
         keep_cursor_rects_off_pages();
-        let delegate = Delegate::new(tab, sink.clone(), host.clone(), mtm);
+        let floating = Rc::new(Cell::new(false));
+        let video_frame = Rc::new(RefCell::new(None));
+        let delegate = Delegate::new(tab, sink.clone(), host.clone(), floating.clone(), video_frame.clone(), mtm);
         unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
             // A page opened by another comes with its opener's
@@ -1239,14 +1340,15 @@ impl WebView {
                 content,
                 world,
                 host,
-                frame: Cell::new(None),
+                frame: Rc::new(Cell::new(None)),
                 site_zoom: Cell::new(1.0),
                 dock_scale: Cell::new(None),
                 applied_zoom: Cell::new(1.0),
                 scriptlets: Cell::new(true),
                 devtools: Cell::new(false),
                 extension: Cell::new(false),
-                floating: Cell::new(false),
+                floating,
+                video_frame,
             }
         }
     }
@@ -1462,23 +1564,63 @@ impl WebView {
     }
 
     /// Moves the page into Sail's own picture-in-picture window (see
-    /// `floating`), its video filling it and Sail's controls over it.
-    /// False if the window could not open.
+    /// `floating`), with only its video seen, and the window's controls
+    /// talking to it. A video in an embedded frame: the top page holds that
+    /// frame over itself, the frame holds its video. False if the window
+    /// could not open.
     pub fn float(&self) -> bool {
         if self.floating.get() {
             return true;
         }
+        let frame = self.delegate.video_frame();
+        let tab = self.tab;
+        let sink = self.delegate.ivars().sink.clone();
+        let asking = sink.clone();
+        let ask: Rc<dyn Fn(crate::floating::Ask)> = Rc::new(move |what| {
+            asking(match what {
+                crate::floating::Ask::Back => WebEvent::FloatBack(tab),
+                crate::floating::Ask::Close => WebEvent::FloatClose(tab),
+            });
+        });
+        let lander = self.lander();
+        let give_back: Rc<dyn Fn()> = Rc::new(move || {
+            lander.land();
+            sink(WebEvent::FloatClose(tab));
+        });
+        let holder = crate::floating::Holder {
+            frame_view: Retained::into_super(self.frame_view.clone()),
+            page: Retained::into_super(self.view.clone()),
+            world: self.world.clone(),
+            frame: frame.clone(),
+            ask,
+            give_back,
+        };
         let near = self.host.window();
-        if !crate::floating::open(&self.frame_view, &self.view, &self.world, near.as_deref()) {
+        if !crate::floating::open(holder, near.as_deref()) {
             return false;
         }
         self.floating.set(true);
-        unsafe {
-            self.frame_view.setAlphaValue(1.0);
-            self.frame_view.setHidden(false);
+        self.video_frame.replace(frame.clone());
+        match frame {
+            None => self.run(&bound(&scripts::pip_on(false))),
+            Some(frame) => {
+                // The top page listens for the frame first, then the frame
+                // takes its video and says so.
+                let (view, world) = (self.view.clone(), self.world.clone());
+                let script = NSString::from_str(&bound(&scripts::pip_on(true)));
+                let then = RcBlock::new(move |_result: *mut AnyObject, _error: *mut NSError| unsafe {
+                    view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&script, Some(&frame), &world, None);
+                });
+                unsafe {
+                    self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                        &NSString::from_str(&scripts::isolate_frame(true)),
+                        None,
+                        &self.world,
+                        Some(&then),
+                    );
+                }
+            }
         }
-        self.isolate_video(true);
-        self.run(&bound(&scripts::pip_controls(true)));
         pages_moved(&self.host);
         true
     }
@@ -1486,28 +1628,56 @@ impl WebView {
     /// Brings the page back from Sail's picture-in-picture into the browser
     /// window, hidden until it is placed and shown again.
     pub fn unfloat(&self) {
-        if !self.floating.replace(false) {
-            return;
-        }
-        self.run(&bound(&scripts::pip_controls(false)));
-        self.isolate_video(false);
-        unsafe {
-            self.frame_view.removeFromSuperview();
-            self.frame_view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
-            self.view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
-            self.frame_view.setHidden(true);
-            self.host.addSubview(&self.frame_view);
-        }
-        self.frame.set(None);
-        crate::floating::close(&self.view);
-        pages_moved(&self.host);
+        self.lander().land();
     }
 
     /// The floating page changed: a new document gets the video's place
-    /// and the controls again.
+    /// and the agent again (nothing happens on a page that has them).
     pub fn float_again(&self) {
-        if self.floating.get() {
-            self.run(&bound(&scripts::pip_again()));
+        if !self.floating.get() {
+            return;
+        }
+        let frame = self.video_frame.borrow().clone();
+        match frame {
+            None => self.run(&bound(&scripts::pip_on(false))),
+            Some(frame) => {
+                self.run(&scripts::isolate_frame(true));
+                let script = NSString::from_str(&bound(&scripts::pip_on(true)));
+                unsafe { self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(&script, Some(&frame), &self.world, None) };
+            }
+        }
+    }
+
+    fn lander(&self) -> Lander {
+        Lander {
+            view: self.view.clone(),
+            frame_view: self.frame_view.clone(),
+            host: self.host.clone(),
+            world: self.world.clone(),
+            floating: self.floating.clone(),
+            video_frame: self.video_frame.clone(),
+            placed: self.frame.clone(),
+        }
+    }
+
+    /// Runs `code` in the page's own world and writes what it gives in the
+    /// log: for trying pages without a mouse (`SAIL_DEBUG`'s `js`).
+    pub fn debug_js(&self, code: &str) {
+        let done = RcBlock::new(|result: *mut AnyObject, error: *mut NSError| {
+            let result = unsafe { result.as_ref() }.map(|result| {
+                let text: Retained<NSString> = unsafe { msg_send![result, description] };
+                text.to_string()
+            });
+            let error = unsafe { error.as_ref() }.map(|error| unsafe { error.localizedDescription() }.to_string());
+            eprintln!("sail: js → {result:?} {error:?}");
+        });
+        unsafe {
+            self.view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(code),
+                None,
+                &WKContentWorld::pageWorld(MainThreadMarker::from(&*self.view)),
+                Some(&done),
+            );
         }
     }
 
@@ -2137,6 +2307,14 @@ fn add_user_scripts(
             world,
         );
         content.addUserScript(&page);
+        let redirect = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(scripts::PIP_REDIRECT),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+            &WKContentWorld::pageWorld(mtm),
+        );
+        content.addUserScript(&redirect);
         let hide = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             WKUserScript::alloc(mtm),
             &NSString::from_str(&bound(scripts::GENERIC_HIDE)),
@@ -2578,8 +2756,10 @@ fn contains(rect: NSRect, point: NSPoint) -> bool {
 /// private switches on macOS, set through key-value coding only where this
 /// WebKit still has them: a missing key would throw.
 fn configure(preferences: &WKPreferences) {
-    set_private_preference(preferences, "allowsPictureInPictureMediaPlayback");
-    set_private_preference(preferences, "developerExtrasEnabled");
+    // Picture-in-picture is Sail's own (`floating`): the system's is off,
+    // and the pages' buttons ask for Sail's (`scripts::PIP_REDIRECT`).
+    set_private_preference(preferences, "allowsPictureInPictureMediaPlayback", false);
+    set_private_preference(preferences, "developerExtrasEnabled", true);
     let element_fullscreen = sel!(setElementFullscreenEnabled:);
     let available: bool = unsafe { msg_send![preferences, respondsToSelector: element_fullscreen] };
     if available {
@@ -2587,7 +2767,7 @@ fn configure(preferences: &WKPreferences) {
     }
 }
 
-fn set_private_preference(preferences: &WKPreferences, key: &str) {
+fn set_private_preference(preferences: &WKPreferences, key: &str, on: bool) {
     let mut chars = key.chars();
     let Some(first) = chars.next() else { return };
     let setter = format!("_set{}{}:", first.to_ascii_uppercase(), chars.as_str());
@@ -2597,7 +2777,7 @@ fn set_private_preference(preferences: &WKPreferences, key: &str) {
     if !available {
         return;
     }
-    let value = NSNumber::new_bool(true);
+    let value = NSNumber::new_bool(on);
     let key = NSString::from_str(key);
     let _: () = unsafe { msg_send![preferences, setValue: &*value, forKey: &*key] };
 }

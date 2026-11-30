@@ -198,6 +198,13 @@ pub fn enlarge_pip_windows() {
     }
 }
 
+/// For trials without a mouse: Sail's picture-in-picture window's buttons
+/// and lines, and its controls kept in sight (`pip-do`; see
+/// `floating::debug`).
+pub fn pip_debug(line: &str) {
+    crate::floating::debug(line);
+}
+
 /// For trials: what the picture-in-picture windows are and what their
 /// classes can do, in the log (`pip-dump`).
 pub fn describe_pip() {
