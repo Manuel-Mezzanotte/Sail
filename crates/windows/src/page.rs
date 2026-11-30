@@ -619,6 +619,12 @@ impl WebView {
         false
     }
 
+    /// Sail's picture-in-picture is the Mac's; here nothing waits on full
+    /// screen.
+    pub fn is_fullscreen(&self) -> bool {
+        false
+    }
+
     pub fn store_answer(&self, id: &str, installed: bool) {
         let id = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
         self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));

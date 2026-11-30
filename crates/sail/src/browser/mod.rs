@@ -1941,6 +1941,10 @@ impl Browser {
         if self.floating_tab() == Some(id) {
             return;
         }
+        // In full screen the page is in WebKit's window, not in the tab.
+        if self.tab(id).and_then(|tab| tab.web.as_ref()).is_some_and(|web| web.is_fullscreen()) {
+            return;
+        }
         let other_pip = self.floating.is_some() || self.tabs.iter().any(|other| other.id != id && other.media.pip);
         let Some(tab) = self.tab(id) else { return };
         let Some(web) = tab.web.clone() else { return };
@@ -2352,8 +2356,14 @@ impl Browser {
         {
             self.unfloat(floating.id, true);
         }
+        // A page of this window gone to full screen took the window out of
+        // view: the user watches it there, nothing leaves for a window.
+        let fullscreen = self.tabs.iter().any(|tab| tab.web.as_ref().is_some_and(|web| web.is_fullscreen()));
         let watched: Vec<TabId> = self.active.into_iter().chain(self.docked).collect();
         for id in watched {
+            if !in_view && fullscreen {
+                continue;
+            }
             if in_view {
                 if self.auto_pip.on_return(id)
                     && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())

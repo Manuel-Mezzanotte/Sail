@@ -1572,6 +1572,13 @@ impl WebView {
         if self.floating.get() {
             return true;
         }
+        // In full screen WebKit has moved the page to its own window and
+        // left a placeholder («click to exit full screen») in the tab:
+        // taking the page would show that, and size the page wrongly in the
+        // full screen window.
+        if self.is_fullscreen() {
+            return false;
+        }
         let frame = self.delegate.video_frame();
         let tab = self.tab;
         let sink = self.delegate.ivars().sink.clone();
@@ -1683,6 +1690,13 @@ impl WebView {
 
     pub fn is_floating(&self) -> bool {
         self.floating.get()
+    }
+
+    /// An element of the page is in full screen (WebKit's window), or on
+    /// its way in or out.
+    pub fn is_fullscreen(&self) -> bool {
+        let known: bool = unsafe { msg_send![&*self.view, respondsToSelector: sel!(fullscreenState)] };
+        known && unsafe { self.view.fullscreenState() } != objc2_web_kit::WKFullscreenState::NotInFullscreen
     }
 
     pub fn title(&self) -> Option<String> {
