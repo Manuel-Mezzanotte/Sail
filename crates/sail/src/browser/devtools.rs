@@ -316,6 +316,9 @@ pub struct Devtools {
     /// The tab the tools listen to: the one in view.
     pub tab: TabId,
     pub pane: Pane,
+    /// The pane last in view: when another comes, whatever the way, the
+    /// page's light goes (`sync_devtools`).
+    shown_pane: Pane,
     lines: Vec<Line>,
     requests: Vec<Request>,
     level: Option<Level>,
@@ -601,6 +604,8 @@ impl Devtools {
 impl Browser {
     /// ⌥⌘I: Sail's developer tools at the right of the page, or away.
     pub(super) fn toggle_devtools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The page keeps no light, nor the picker, after the tools.
+        self.unmark_page();
         if let Some(tools) = self.devtools.take() {
             self.reset_rendering(&tools);
             self.console_history = tools.history.clone();
@@ -692,6 +697,7 @@ impl Browser {
         self.devtools = Some(Devtools {
             tab,
             pane: Pane::Elements,
+            shown_pane: Pane::Elements,
             lines: Vec::new(),
             requests: Vec::new(),
             level: None,
@@ -763,10 +769,19 @@ impl Browser {
     /// The tools follow the tab in view, and listen again to a tab that
     /// woke up.
     pub(super) fn sync_devtools(&mut self, cx: &mut Context<Self>) {
+        // Another pane, whatever the way: nothing lit in the page, the
+        // picker off.
+        if let Some(tools) = &mut self.devtools
+            && tools.shown_pane != tools.pane
+        {
+            tools.shown_pane = tools.pane;
+            self.unmark_page();
+        }
         let Some(active) = self.active else { return };
         let Some(tools) = &self.devtools else { return };
         if tools.tab != active {
             let old = tools.tab;
+            self.unmark_page();
             if let Some(web) = self.tab(old).and_then(|tab| tab.web.clone()) {
                 web.set_devtools(false);
             }
@@ -849,13 +864,9 @@ impl Browser {
             _ => None,
         };
         match pane {
-            Some(pane) => {
-                if let Some(tools) = &mut self.devtools {
-                    tools.pane = pane;
-                }
-                self.load_pane(cx);
-            }
+            Some(pane) => self.show_pane(pane, cx),
             None if argument == "pick" => self.toggle_picker(cx),
+            None if argument == "close" => self.toggle_devtools(window, cx),
             // The network: the request with this word in its address, and a
             // tab of it.
             None if argument.starts_with("request ") => {
@@ -1023,6 +1034,16 @@ impl Browser {
         Some(receiver)
     }
 
+    /// Another pane in view (what the elements lit goes with the old one,
+    /// in `sync_devtools`).
+    fn show_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if let Some(tools) = &mut self.devtools {
+            tools.pane = pane;
+        }
+        self.load_pane(cx);
+        cx.notify();
+    }
+
     /// What the pane in view needs, read when it is first shown.
     fn load_pane(&mut self, cx: &mut Context<Self>) {
         let Some(tools) = &self.devtools else { return };
@@ -1066,11 +1087,7 @@ impl Browser {
                 .when(!chosen, |tab| tab.hover(|tab| tab.bg(style::veil(0.07))))
                 .tooltip(tip(id.label()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(tools) = &mut this.devtools {
-                        tools.pane = id;
-                    }
-                    this.load_pane(cx);
-                    cx.notify();
+                    this.show_pane(id, cx);
                 }))
                 .child(sized_icon(id.icon(), if chosen { style::accent() } else { style::muted() }, 14.))
                 .when(chosen, |tab| tab.child(div().text_size(px(12.5)).font_weight(gpui::FontWeight::MEDIUM).child(id.label())))

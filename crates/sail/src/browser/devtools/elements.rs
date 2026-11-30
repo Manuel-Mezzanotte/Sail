@@ -506,8 +506,10 @@ impl Browser {
         true
     }
 
-    /// Chooses an element: it is lit in the page, it is $0 in the console,
-    /// and it is told in full below.
+    /// Chooses an element: it is $0 in the console, and it is told in full
+    /// below. The page lights it only while the pointer is on its row, as
+    /// in Chrome: a choice kept lit covered the page (the whole of it, for
+    /// `body`).
     fn select_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
         let Some(tools) = &mut self.devtools else { return };
         if tools.tree.selected.as_ref() != Some(&path) {
@@ -516,7 +518,6 @@ impl Browser {
             tools.tree.editing = None;
         }
         tools.tree.selected = Some(path.clone());
-        self.mark_node(Some(&path));
         let _ = self.page_call(format!("__sailDomChosen({})", js_path(&path)));
         self.load_detail(path, true, cx);
         cx.notify();
@@ -556,6 +557,16 @@ impl Browser {
             None => "__sailDomMark(null)".into(),
         };
         let _ = self.page_call(script);
+    }
+
+    /// Nothing lit in the page and the picker off: when another pane
+    /// opens, and before the tools close or follow another tab.
+    pub(in crate::browser) fn unmark_page(&mut self) {
+        let picking = self.devtools.as_mut().is_some_and(|tools| std::mem::take(&mut tools.tree.picking));
+        self.mark_node(None);
+        if picking {
+            let _ = self.page_call("__sailDomPick(false)".into());
+        }
     }
 
     /// The picker: the next click in the page chooses an element.
@@ -982,10 +993,9 @@ impl Browser {
                     .flex()
                     .flex_col()
                     .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                        // Off the tree, the page shows the chosen one again.
+                        // Off the tree, nothing is lit in the page.
                         if !*hovered {
-                            let selected = this.devtools.as_ref().and_then(|tools| tools.tree.selected.clone());
-                            this.mark_node(selected.as_deref());
+                            this.mark_node(None);
                         }
                     }))
                     .child(

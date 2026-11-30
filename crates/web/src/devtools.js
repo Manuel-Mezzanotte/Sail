@@ -683,8 +683,11 @@
     let box = null;
     const layers = {};
     let tag = null;
+    // The element lit now, if any.
+    let marked = null;
     const mark = (node) => {
-        if (!node || node.nodeType !== 1) { box?.remove(); return; }
+        if (!node || node.nodeType !== 1) { marked = null; box?.remove(); return; }
+        marked = node;
         if (!box) {
             box = document.createElement("div");
             box.setAttribute("data-sail-devtools", "");
@@ -789,7 +792,11 @@
         const node = at(path);
         if (node && node.nodeType === 1) {
             node.scrollIntoView({ block: "center", behavior: "smooth" });
-            setTimeout(() => mark(node), 350);
+            // Lit a moment, to be found, then the page as it is.
+            setTimeout(() => {
+                mark(node);
+                setTimeout(() => { if (marked === node) mark(null); }, 1500);
+            }, 350);
         }
         return "";
     });
