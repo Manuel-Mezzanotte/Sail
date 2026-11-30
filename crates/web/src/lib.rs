@@ -38,6 +38,10 @@ pub enum WebEvent<Download, NewPage, Asked> {
     /// The picture-in-picture window's button that brings the video back to
     /// its page.
     PipReturn(TabId),
+    /// Sail's own picture-in-picture (its window, its controls): back to the
+    /// tab, or closed (its video paused, or gone).
+    FloatBack(TabId),
+    FloatClose(TabId),
     /// A link clicked with ⌥: a glance at it over the page.
     Peek(String),
     /// «Installa in Sail» on the Chrome Web Store, with the extension's id.
@@ -172,6 +176,8 @@ pub fn parse_message<D, N, A>(tab: TabId, body: &str) -> Option<WebEvent<D, N, A
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
         "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
         "install" if rest.len() == 32 => Some(WebEvent::InstallExtension(rest.to_string())),
+        "pip-back" => Some(WebEvent::FloatBack(tab)),
+        "pip-close" | "pip-lost" => Some(WebEvent::FloatClose(tab)),
         "hide-scan" => {
             let mut lines = rest.split('\n');
             let url = lines.next()?.to_string();

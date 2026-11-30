@@ -563,6 +563,47 @@ impl Browser {
         )
     }
 
+    /// The tab in view whose video the user sent to Sail's picture-in-picture
+    /// window: the button that brings it back.
+    fn floating_placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.active.filter(|id| self.floating_tab() == Some(*id))?;
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("floating-back")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(36.))
+                        .px(px(16.))
+                        .rounded_full()
+                        .bg(style::veil(0.08))
+                        .border_1()
+                        .border_color(style::veil(0.12))
+                        .text_size(px(13.))
+                        .text_color(style::text())
+                        .cursor_pointer()
+                        .hover(|button| button.bg(style::veil(0.14)))
+                        .active(|button| button.bg(style::veil(0.2)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.unfloat(id, false);
+                            this.focus_page(window, cx);
+                            cx.notify();
+                        }))
+                        .child(sized_icon("icons/picture-in-picture-2.svg", style::muted(), 15.))
+                        .child("Riporta qui")
+                        .with_animation("floating-back-in", motion::entrance(), |button, delta| button.opacity(delta)),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_page_buttons(&self, cx: &mut Context<Self>) -> [AnyElement; 4] {
         let tab = self.active_tab();
         let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
@@ -624,7 +665,8 @@ impl Browser {
         let zoom = self.active_zoom();
         let zoomed = tab.is_some() && (zoom - 1.0).abs() > 0.001;
         let media = tab.map(|tab| tab.media).unwrap_or_default();
-        let video = media.playing || media.watching || media.pip;
+        let floating = tab.is_some_and(|tab| self.floating_tab() == Some(tab.id));
+        let video = media.playing || media.watching || media.pip || floating;
         let site = tab.is_some_and(|tab| sail_core::sites::site_of(&tab.url).is_some());
         let loading = tab.filter(|tab| tab.loading).map(|tab| (tab.id, tab.progress.max(0.08) as f32));
         // The color the site gives itself tints the field, as in Safari.
@@ -716,7 +758,7 @@ impl Browser {
             // Picture-in-picture by hand, for the video in view.
             .when(video, |bar| {
                 bar.child(
-                    address_button("address-pip", "icons/picture-in-picture-2.svg", media.pip)
+                    address_button("address-pip", "icons/picture-in-picture-2.svg", media.pip || floating)
                         .tooltip(tip("Picture in picture   ⇧⌘P"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -1013,7 +1055,7 @@ impl Browser {
         let id: TabId = tab.id;
         let active = self.active == Some(id);
         let group = SharedString::from(format!("tab-{id}"));
-        let indicator = if tab.media.pip {
+        let indicator = if tab.media.pip || self.floating_tab() == Some(id) {
             Some("icons/picture-in-picture-2.svg")
         } else if tab.muted {
             Some("icons/volume-x.svg")
@@ -1653,6 +1695,8 @@ impl Browser {
                             // A sleeping tab coming back: its last picture,
                             // until the page is drawn again.
                             .children(self.waking_picture())
+                            // Its video is in Sail's picture-in-picture window.
+                            .children(self.floating_placeholder(cx))
                             .children(self.render_device_bar(cx))
                             .child(
                                 canvas(

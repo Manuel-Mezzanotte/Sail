@@ -577,6 +577,192 @@ pub fn standard_picture_in_picture(on: bool) -> String {
     )
 }
 
+/// The controls of Sail's own picture-in-picture, over the video that
+/// fills the page in its window (`isolate_video`): as macOS's, but the time
+/// bar can be clicked and dragged. In a closed shadow root in Sail's world,
+/// so the page neither sees nor styles them. They show while the pointer is
+/// over the window (`__sailPipHover`, from Sail) and hide a moment after.
+/// The page tells Sail `pip-drag` (moving the window), `pip-back` (back to
+/// the tab), `pip-close` (the video paused), `pip-lost` (no video to hold)
+/// and `pip-aspect <width> <height>`.
+pub fn pip_controls(on: bool) -> String {
+    PIP_CONTROLS.replace("__SAIL_ON__", if on { "true" } else { "false" })
+}
+
+/// The floating page changed: if it is a new document, which lost the
+/// video's place and the controls, they come back.
+pub fn pip_again() -> String {
+    format!(
+        "(() => {{ if (window.__sailPip) return true; {}; return {}; }})()",
+        isolate_video(true).trim().trim_end_matches(';'),
+        pip_controls(true).trim().trim_end_matches(';'),
+    )
+}
+
+const PIP_CONTROLS: &str = r#"
+(() => {
+    const post = message => { try { __sailPost(message); } catch (_) {} };
+    if (window.__sailPip) { window.__sailPip.remove(); window.__sailPip = null; }
+    if (!__SAIL_ON__) return true;
+    const area = v => { const r = v.getBoundingClientRect(); return r.width * r.height; };
+    const video = (window.__sailDock && window.__sailDock.video)
+        || [...document.querySelectorAll('video')].sort((a, b) => area(b) - area(a))[0];
+    // No video to hold: the window gives the page back.
+    if (!video) { post('pip-lost'); return false; }
+    const icon = path => `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+    const PLAY = '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z" fill="currentColor"/></svg>';
+    const PAUSE = '<svg viewBox="0 0 24 24" width="24" height="24"><rect x="6" y="4.5" width="4.2" height="15" rx="1.3" fill="currentColor"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.3" fill="currentColor"/></svg>';
+    const host = document.createElement('sail-pip');
+    host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483647;display:block;pointer-events:none;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+        .ui { position:absolute; inset:0; opacity:0; transition:opacity .22s ease; color:#fff;
+            font:600 12px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing:antialiased; }
+        .ui.show { opacity:1; }
+        .shade { position:absolute; inset:0; pointer-events:none;
+            background:linear-gradient(180deg, rgba(0,0,0,.38) 0, rgba(0,0,0,0) 26%, rgba(0,0,0,0) 62%, rgba(0,0,0,.5) 100%); }
+        .drag { position:absolute; inset:0; pointer-events:auto; cursor:default; }
+        button { all:unset; box-sizing:border-box; pointer-events:auto; cursor:pointer; display:flex;
+            align-items:center; justify-content:center; color:#fff; position:relative; }
+        .ui:not(.show) button, .ui:not(.show) .bar { pointer-events:none; }
+        .glass { background:rgba(255,255,255,.14); -webkit-backdrop-filter:blur(18px) saturate(1.7); backdrop-filter:blur(18px) saturate(1.7);
+            box-shadow:inset 0 0 0 .5px rgba(255,255,255,.3), inset 0 1px 0 rgba(255,255,255,.22), 0 6px 18px rgba(0,0,0,.28); }
+        .round { width:34px; height:34px; border-radius:50%; transition:transform .12s ease, background .15s ease; }
+        .round:hover { background:rgba(255,255,255,.26); }
+        .round:active { transform:scale(.92); }
+        .top { position:absolute; top:10px; left:10px; right:10px; display:flex; justify-content:space-between; pointer-events:none; }
+        .center { position:absolute; left:50%; top:50%; transform:translate(-50%,-56%); display:flex; gap:20px; align-items:center; pointer-events:none; }
+        .big { width:58px; height:58px; }
+        .mid { width:42px; height:42px; }
+        .mid b { position:absolute; font-size:8.5px; font-weight:800; top:50%; left:50%; transform:translate(-50%,-38%); }
+        .bar { position:absolute; left:10px; right:10px; bottom:10px; height:36px; border-radius:18px; padding:0 14px;
+            display:flex; align-items:center; gap:10px; pointer-events:auto; background:rgba(24,24,28,.36); }
+        .time { font-variant-numeric:tabular-nums; font-size:11.5px; min-width:36px; text-align:center; opacity:.95; }
+        .track { position:relative; flex:1; height:24px; cursor:pointer; display:flex; align-items:center; }
+        .rail, .loaded, .played { position:absolute; left:0; height:4px; border-radius:3px; transition:height .12s ease; }
+        .rail { right:0; background:rgba(255,255,255,.22); }
+        .loaded { background:rgba(255,255,255,.34); width:0; }
+        .played { background:#fff; width:0; }
+        .track:hover .rail, .track:hover .loaded, .track:hover .played,
+        .track.held .rail, .track.held .loaded, .track.held .played { height:6px; }
+        .knob { position:absolute; left:0; width:13px; height:13px; margin-left:-6.5px; border-radius:50%; background:#fff;
+            box-shadow:0 1px 5px rgba(0,0,0,.45); transform:scale(0); transition:transform .12s ease; }
+        .track:hover .knob, .track.held .knob { transform:scale(1); }
+        .tip { position:absolute; bottom:28px; padding:3px 7px; border-radius:8px; font-size:11px; font-variant-numeric:tabular-nums;
+            transform:translateX(-50%); opacity:0; transition:opacity .12s ease; pointer-events:none; background:rgba(24,24,28,.6); }
+        .track:hover .tip, .track.held .tip { opacity:1; }
+        .live { font-size:11px; letter-spacing:.04em; display:none; }
+        .ui.is-live .track, .ui.is-live .left { display:none; }
+        .ui.is-live .live { display:block; flex:1; }
+        @media (max-width: 400px) { .mid { display:none; } .big { width:48px; height:48px; } .bar { height:32px; padding:0 11px; gap:7px; } .time { font-size:10.5px; min-width:30px; } }
+        @media (max-height: 190px) { .center { display:none; } }
+    </style>
+    <div class="ui">
+        <div class="shade"></div>
+        <div class="drag"></div>
+        <div class="top">
+            <button class="round glass back" title="Torna alla scheda">${icon('<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5"/><path d="M14 14l-5-5"/><path d="M9 13V9h4"/><rect x="14" y="15" width="7" height="5" rx="1"/>')}</button>
+            <button class="round glass close" title="Chiudi">${icon('<path d="M17 7 7 17M7 7l10 10"/>')}</button>
+        </div>
+        <div class="center">
+            <button class="round glass mid backward" title="Indietro di 10 secondi">${icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>')}<b>10</b></button>
+            <button class="round glass big play" title="Riproduci o metti in pausa"></button>
+            <button class="round glass mid forward" title="Avanti di 10 secondi">${icon('<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>')}<b>10</b></button>
+        </div>
+        <div class="bar glass">
+            <span class="time now">0:00</span>
+            <div class="track"><div class="rail"></div><div class="loaded"></div><div class="played"></div><div class="knob"></div><div class="tip glass">0:00</div></div>
+            <span class="live">IN DIRETTA</span>
+            <span class="time left">-0:00</span>
+        </div>
+    </div>`;
+    document.documentElement.appendChild(host);
+    // The video's own controls would show under these.
+    const hadControls = video.controls;
+    video.controls = false;
+    const $ = selector => root.querySelector(selector);
+    const ui = $('.ui'), track = $('.track'), played = $('.played'), loaded = $('.loaded'), knob = $('.knob'), tip = $('.tip');
+    const play = $('.play'), now = $('.now'), left = $('.left');
+    const time = seconds => {
+        if (!isFinite(seconds)) return '--:--';
+        seconds = Math.max(0, Math.floor(seconds));
+        const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = seconds % 60;
+        return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+    };
+    let held = false, hideTimer = 0;
+    const show = () => {
+        ui.classList.add('show');
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => { if (!held) ui.classList.remove('show'); }, 2400);
+    };
+    const hide = () => { if (!held) { clearTimeout(hideTimer); ui.classList.remove('show'); } };
+    const draw = fraction => {
+        const percent = Math.min(100, Math.max(0, fraction * 100)) + '%';
+        played.style.width = percent;
+        knob.style.left = percent;
+    };
+    const update = () => {
+        const duration = video.duration;
+        const live = duration === Infinity;
+        ui.classList.toggle('is-live', live);
+        if (!held) draw(isFinite(duration) && duration > 0 ? video.currentTime / duration : 0);
+        now.textContent = time(video.currentTime);
+        left.textContent = isFinite(duration) ? '-' + time(duration - video.currentTime) : '';
+        try {
+            const ranges = video.buffered;
+            if (ranges.length && isFinite(duration) && duration > 0) loaded.style.width = Math.min(100, ranges.end(ranges.length - 1) / duration * 100) + '%';
+        } catch (_) {}
+        play.innerHTML = video.paused ? PLAY : PAUSE;
+    };
+    const aspect = () => { if (video.videoWidth && video.videoHeight) post(`pip-aspect ${video.videoWidth} ${video.videoHeight}`); };
+    const at = event => {
+        const rect = track.getBoundingClientRect();
+        return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    };
+    const seek = event => {
+        const fraction = at(event);
+        draw(fraction);
+        if (isFinite(video.duration)) video.currentTime = fraction * video.duration;
+    };
+    const point = event => {
+        const fraction = at(event);
+        tip.style.left = fraction * 100 + '%';
+        tip.textContent = time(fraction * (video.duration || 0));
+    };
+    const listeners = [];
+    const on = (target, type, handler) => { target.addEventListener(type, handler); listeners.push([target, type, handler]); };
+    on(root, 'mousemove', show);
+    on($('.drag'), 'mousedown', event => { if (event.button === 0 && event.detail === 1) post('pip-drag'); });
+    on($('.drag'), 'dblclick', () => post('pip-back'));
+    on($('.back'), 'click', () => post('pip-back'));
+    on($('.close'), 'click', () => { video.pause(); post('pip-close'); });
+    on(play, 'click', () => { if (video.paused) video.play(); else video.pause(); show(); });
+    on($('.backward'), 'click', () => { video.currentTime = Math.max(0, video.currentTime - 10); show(); });
+    on($('.forward'), 'click', () => { video.currentTime = Math.min(isFinite(video.duration) ? video.duration : Infinity, video.currentTime + 10); show(); });
+    on(track, 'pointerdown', event => { held = true; track.setPointerCapture(event.pointerId); track.classList.add('held'); point(event); seek(event); });
+    on(track, 'pointermove', event => { point(event); if (held) seek(event); show(); });
+    on(track, 'pointerup', () => { held = false; track.classList.remove('held'); update(); show(); });
+    on(track, 'pointercancel', () => { held = false; track.classList.remove('held'); });
+    for (const type of ['timeupdate', 'play', 'pause', 'durationchange', 'progress', 'seeked', 'emptied']) on(video, type, update);
+    on(video, 'loadedmetadata', aspect);
+    on(video, 'resize', aspect);
+    update();
+    aspect();
+    show();
+    window.__sailPipHover = inside => (inside ? show() : hide());
+    window.__sailPip = {
+        remove() {
+            for (const [target, type, handler] of listeners) target.removeEventListener(type, handler);
+            clearTimeout(hideTimer);
+            host.remove();
+            if (hadControls) video.controls = true;
+            window.__sailPipHover = null;
+        },
+    };
+    return true;
+})()
+"#;
+
 /// Plays or pauses the docked video, or the page's main one.
 pub const TOGGLE_PLAYBACK: &str = r#"
 (() => {

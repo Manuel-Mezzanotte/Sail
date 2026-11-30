@@ -524,6 +524,19 @@ define_class!(
                 }
                 return;
             }
+            // Sail's own picture-in-picture: moving its window, and the
+            // video's proportions for it.
+            if text == "pip-drag" {
+                crate::floating::start_drag();
+                return;
+            }
+            if let Some(rest) = text.strip_prefix("pip-aspect ") {
+                let mut numbers = rest.split(' ').filter_map(|number| number.parse::<f64>().ok());
+                if let (Some(width), Some(height)) = (numbers.next(), numbers.next()) {
+                    crate::floating::set_aspect(width, height);
+                }
+                return;
+            }
             if let Some((frame, media)) = parse_media(&text) {
                 let info = unsafe { message.frameInfo() };
                 let main = unsafe { info.isMainFrame() };
@@ -1089,6 +1102,9 @@ pub struct WebView {
     devtools: Cell<bool>,
     /// Made with an extension's configuration, for its pages.
     extension: Cell<bool>,
+    /// In Sail's own picture-in-picture window, out of the browser window:
+    /// nothing else moves or hides it until it comes back.
+    floating: Cell<bool>,
 }
 
 impl WebView {
@@ -1226,6 +1242,7 @@ impl WebView {
                 scriptlets: Cell::new(true),
                 devtools: Cell::new(false),
                 extension: Cell::new(false),
+                floating: Cell::new(false),
             }
         }
     }
@@ -1247,6 +1264,9 @@ impl WebView {
     /// Places the page at `x, y` from the window's top left corner, in
     /// points, as GPUI measures.
     pub fn set_frame(&self, x: f64, y: f64, width: f64, height: f64) {
+        if self.floating.get() {
+            return;
+        }
         let host_height = unsafe { self.host.bounds() }.size.height;
         let key = [x, y, width, height, host_height];
         if self.frame.get() == Some(key) {
@@ -1418,6 +1438,9 @@ impl WebView {
 
     /// Shows or hides the page. A hidden page is one WebKit may slow down.
     pub fn set_visible(&self, visible: bool) {
+        if self.floating.get() {
+            return;
+        }
         unsafe {
             self.frame_view.setAlphaValue(1.0);
             self.frame_view.setHidden(!visible);
@@ -1428,7 +1451,64 @@ impl WebView {
     /// Makes the page invisible while WebKit still counts it as shown, so a
     /// video can leave for picture-in-picture before the page is hidden.
     pub fn fade_out(&self) {
+        if self.floating.get() {
+            return;
+        }
         unsafe { self.frame_view.setAlphaValue(0.0) };
+    }
+
+    /// Moves the page into Sail's own picture-in-picture window (see
+    /// `floating`), its video filling it and Sail's controls over it.
+    /// False if the window could not open.
+    pub fn float(&self) -> bool {
+        if self.floating.get() {
+            return true;
+        }
+        let near = self.host.window();
+        if !crate::floating::open(&self.frame_view, &self.view, &self.world, near.as_deref()) {
+            return false;
+        }
+        self.floating.set(true);
+        unsafe {
+            self.frame_view.setAlphaValue(1.0);
+            self.frame_view.setHidden(false);
+        }
+        self.isolate_video(true);
+        self.run(&bound(&scripts::pip_controls(true)));
+        pages_moved(&self.host);
+        true
+    }
+
+    /// Brings the page back from Sail's picture-in-picture into the browser
+    /// window, hidden until it is placed and shown again.
+    pub fn unfloat(&self) {
+        if !self.floating.replace(false) {
+            return;
+        }
+        self.run(&bound(&scripts::pip_controls(false)));
+        self.isolate_video(false);
+        unsafe {
+            self.frame_view.removeFromSuperview();
+            self.frame_view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
+            self.view.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::empty());
+            self.frame_view.setHidden(true);
+            self.host.addSubview(&self.frame_view);
+        }
+        self.frame.set(None);
+        crate::floating::close(&self.view);
+        pages_moved(&self.host);
+    }
+
+    /// The floating page changed: a new document gets the video's place
+    /// and the controls again.
+    pub fn float_again(&self) {
+        if self.floating.get() {
+            self.run(&bound(&scripts::pip_again()));
+        }
+    }
+
+    pub fn is_floating(&self) -> bool {
+        self.floating.get()
     }
 
     pub fn title(&self) -> Option<String> {
@@ -2009,6 +2089,9 @@ impl Drop for WebView {
             self.view.setNavigationDelegate(None);
             self.view.setUIDelegate(None);
             self.view.stopLoading();
+            if self.floating.get() {
+                crate::floating::close(&self.view);
+            }
             self.view.removeFromSuperview();
             self.frame_view.removeFromSuperview();
         }

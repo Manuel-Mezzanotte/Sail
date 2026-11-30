@@ -377,6 +377,17 @@ const WAKE_PICTURE_AT_MOST: Duration = Duration::from_secs(4);
 /// How long the video's move to picture-in-picture is given before its
 /// page is hidden: hiding it at once would cut WebKit's animation short.
 const PIP_SETTLE: Duration = Duration::from_millis(700);
+
+/// A tab in Sail's own picture-in-picture window.
+#[derive(Clone, Copy)]
+struct FloatingTab {
+    id: TabId,
+    /// Sail sent it there as the tab left the user's view: it comes back
+    /// when the tab is in view again. One the user sent stays.
+    by_sail: bool,
+    /// It was docked in the sidebar, where it goes back.
+    docked: bool,
+}
 /// How often sleeping tabs are looked for.
 const SLEEP_CHECK: Duration = Duration::from_secs(30);
 /// How long Sail waits, after a window of its own gained or lost the
@@ -758,6 +769,8 @@ pub struct Browser {
     pub dock_press: Option<gpui::Point<Pixels>>,
     focus: FocusHandle,
     auto_pip: AutoPip,
+    /// The tab whose video is in Sail's own picture-in-picture window.
+    floating: Option<FloatingTab>,
     /// The window is shown and in front: the active page is in view.
     in_view: bool,
     visible: bool,
@@ -914,6 +927,7 @@ impl Browser {
             dock_press: None,
             focus: cx.focus_handle(),
             auto_pip: AutoPip::default(),
+            floating: None,
             in_view: true,
             visible: true,
             events,
@@ -969,6 +983,19 @@ impl Browser {
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
             "pip-dump" => platform::system::describe_pip(),
+            // The buttons of Sail's picture-in-picture window.
+            "float-back" | "float-close" => {
+                if let Some(id) = self.floating_tab() {
+                    let event = if command == "float-back" { WebEvent::FloatBack(id) } else { WebEvent::FloatClose(id) };
+                    self.on_web_event(event, window, cx);
+                }
+            }
+            // The n-th tab in the sidebar, from 0.
+            "tab" => {
+                if let Some(&id) = self.visible_order().get(argument.parse::<usize>().unwrap_or(0)) {
+                    self.activate(Some(id), window, cx);
+                }
+            }
             // Every tab but the one in view sleeps now.
             "sleep-others" => {
                 let others: Vec<TabId> = self
@@ -1356,6 +1383,7 @@ impl Browser {
                 self.docked = None;
             }
             self.auto_pip.forget(id);
+            self.forget_floating(id);
             self.tabs.retain(|tab| tab.id != id);
         }
         for favorite in &favorites {
@@ -1534,6 +1562,7 @@ impl Browser {
             return;
         }
         self.auto_pip.forget(id);
+        self.forget_floating(id);
         if self.docked == Some(id) {
             self.docked = None;
         }
@@ -1575,7 +1604,7 @@ impl Browser {
                     .and_then(|url| url.host_str().map(|host| host.trim_start_matches("www.").to_string()))
                     .unwrap_or_default(),
                 awake: tab.web.is_some(),
-                shown: self.active == Some(tab.id) || self.split == Some(tab.id) || self.docked == Some(tab.id),
+                shown: self.in_sight(tab.id),
                 favorite: tab.place == Place::Favorite,
                 playing: tab.media.audible,
                 pid: tab.web.as_ref().and_then(|web| web.process_id()),
@@ -1596,7 +1625,7 @@ impl Browser {
             .map(|tab| AwakeTab {
                 id: tab.id,
                 idle: now.duration_since(tab.last_active),
-                shown: self.active == Some(tab.id) || self.split == Some(tab.id) || self.docked == Some(tab.id),
+                shown: self.in_sight(tab.id),
                 media: tab.media,
                 place: match tab.place {
                     Place::Favorite => Where::Favorite,
@@ -1710,6 +1739,14 @@ impl Browser {
     /// Selects a tab, or none. The tab left behind may send its video to
     /// picture-in-picture.
     pub fn activate(&mut self, id: Option<TabId>, window: &mut Window, cx: &mut Context<Self>) {
+        // Going to the tab whose video Sail sent to its window brings the
+        // video back; one the user sent stays until they bring it back.
+        if let Some(floating) = self.floating
+            && Some(floating.id) == id
+            && floating.by_sail
+        {
+            self.unfloat(floating.id, false);
+        }
         // Leaving a tab still waking: its picture has no more use.
         if self.waking.is_some() && self.waking != id {
             self.waking = None;
@@ -1812,6 +1849,7 @@ impl Browser {
             }
         }
         self.auto_pip.forget(id);
+        self.forget_floating(id);
         if self.docked == Some(id) {
             self.docked = None;
         }
@@ -1891,7 +1929,11 @@ impl Browser {
     /// if someone was watching it; `hide` hides its page too, once the
     /// video has had time to move.
     fn leave(&mut self, id: TabId, hide: bool, cx: &mut Context<Self>) {
-        let other_pip = self.tabs.iter().any(|other| other.id != id && other.media.pip);
+        // Its video is in Sail's window already.
+        if self.floating_tab() == Some(id) {
+            return;
+        }
+        let other_pip = self.floating.is_some() || self.tabs.iter().any(|other| other.id != id && other.media.pip);
         let Some(tab) = self.tab(id) else { return };
         let Some(web) = tab.web.clone() else { return };
         let media = tab.media;
@@ -1913,6 +1955,11 @@ impl Browser {
             return;
         }
         if self.auto_pip.on_leave(id, media, other_pip) {
+            // Sail's own window, where there is one; else the system's.
+            if self.float(id, true) {
+                self.auto_pip.cancel(id);
+                return;
+            }
             if hide {
                 web.fade_out();
             }
@@ -1955,11 +2002,15 @@ impl Browser {
         }
     }
 
-    /// The docked video leaves for the system's picture-in-picture window,
-    /// which the user can put anywhere.
+    /// The docked video leaves for a picture-in-picture window, which the
+    /// user can put anywhere: Sail's own, else the system's.
     pub fn pop_out_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.docked else { return };
         self.dock_press = None;
+        if self.float(id, false) {
+            cx.notify();
+            return;
+        }
         if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
             web.set_picture_in_picture(true);
         }
@@ -1998,6 +2049,75 @@ impl Browser {
     pub fn toggle_docked_playback(&mut self) {
         if let Some(web) = self.docked.and_then(|id| self.tab(id)).and_then(|tab| tab.web.clone()) {
             web.toggle_playback();
+        }
+    }
+
+    // MARK: Sail's picture-in-picture
+
+    pub fn floating_tab(&self) -> Option<TabId> {
+        self.floating.map(|floating| floating.id)
+    }
+
+    /// Whether the tab's page is in sight: in the panel, beside it, docked
+    /// in the sidebar or in Sail's picture-in-picture window.
+    fn in_sight(&self, id: TabId) -> bool {
+        self.active == Some(id) || self.split == Some(id) || self.docked == Some(id) || self.floating_tab() == Some(id)
+    }
+
+    /// Moves a tab's video into Sail's own picture-in-picture window (as
+    /// large as the user wants, its time bar usable); `by_sail` when Sail
+    /// does it by itself. False where there is none, for the system's:
+    /// a video in another site's frame, another window's video in it, or
+    /// Windows.
+    fn float(&mut self, id: TabId, by_sail: bool) -> bool {
+        let Some(tab) = self.tab(id) else { return false };
+        let Some(web) = tab.web.clone() else { return false };
+        if tab.media.framed || tab.media.pip {
+            return false;
+        }
+        if let Some(other) = self.floating_tab()
+            && other != id
+        {
+            self.unfloat(other, true);
+        }
+        let docked = self.docked == Some(id);
+        if docked {
+            self.undock(id);
+        }
+        if !web.float() {
+            if docked {
+                self.dock(id);
+            }
+            return false;
+        }
+        self.floating = Some(FloatingTab { id, by_sail, docked });
+        true
+    }
+
+    /// Brings the floating video back to its page: shown if the tab is in
+    /// view, back in the sidebar if it was docked there (`redock`), else
+    /// hidden with its tab.
+    fn unfloat(&mut self, id: TabId, redock: bool) {
+        let Some(floating) = self.floating.filter(|floating| floating.id == id) else { return };
+        self.floating = None;
+        let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) else { return };
+        web.unfloat();
+        if self.active == Some(id) {
+            self.show_active();
+        } else if self.split == Some(id) {
+            web.set_visible(true);
+        } else if redock && floating.docked && self.docked.is_none() {
+            self.dock(id);
+        }
+    }
+
+    /// The tab is closing or going to sleep: its page leaves the window.
+    fn forget_floating(&mut self, id: TabId) {
+        if self.floating_tab() == Some(id) {
+            self.floating = None;
+            if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+                web.unfloat();
+            }
         }
     }
 
@@ -2117,6 +2237,7 @@ impl Browser {
         let closing: Vec<TabId> = self.space_tabs(id).map(|tab| tab.id).collect();
         for tab in &closing {
             self.auto_pip.forget(*tab);
+            self.forget_floating(*tab);
         }
         if self.docked.is_some_and(|docked| closing.contains(&docked)) {
             self.docked = None;
@@ -2215,6 +2336,14 @@ impl Browser {
         self.in_view = in_view;
         // The active page and the docked video both leave the user's view;
         // only one can have the system's window, the active page first.
+        // Back in view: the video Sail sent out as the window left it.
+        if in_view
+            && let Some(floating) = self.floating
+            && floating.by_sail
+            && (self.active == Some(floating.id) || floating.docked)
+        {
+            self.unfloat(floating.id, true);
+        }
         let watched: Vec<TabId> = self.active.into_iter().chain(self.docked).collect();
         for id in watched {
             if in_view {
@@ -2284,6 +2413,14 @@ impl Browser {
                 {
                     library::update_favorite(favorite, &url, &title, cx);
                 }
+                // A new document in the floating window: the video and the
+                // controls take their places again.
+                if self.floating_tab() == Some(id)
+                    && let Some(web) = self.tab(id).and_then(|tab| tab.web.clone())
+                    && !web.is_loading()
+                {
+                    web.float_again();
+                }
                 self.dirty = true;
             }
             WebEvent::Media(id, media) => {
@@ -2315,6 +2452,17 @@ impl Browser {
                 self.activate(Some(id), window, cx);
                 cx.activate(true);
                 window.activate_window();
+            }
+            WebEvent::FloatBack(id) => {
+                self.unfloat(id, false);
+                self.activate(Some(id), window, cx);
+                cx.activate(true);
+                window.activate_window();
+                self.focus_page(window, cx);
+            }
+            WebEvent::FloatClose(id) => {
+                self.unfloat(id, false);
+                cx.notify();
             }
             WebEvent::Peek(url) => self.open_peek(url, window, cx),
             WebEvent::InstallExtension(id) => crate::extensions::install_from_store(&id, cx),
@@ -2890,8 +3038,9 @@ impl Browser {
                     .menu("Riduci", Box::new(ZoomOut))
                     .menu_with_disabled("Dimensioni reali", (zoom - 1.).abs() < 0.001, Box::new(ZoomReset)),
             );
-        if media.watching || media.pip {
-            menu = menu.menu_with_check("Picture in picture", media.pip, Box::new(TogglePictureInPicture));
+        let floating = self.floating_tab() == Some(id);
+        if media.watching || media.pip || floating {
+            menu = menu.menu_with_check("Picture in picture", media.pip || floating, Box::new(TogglePictureInPicture));
         }
         menu.separator()
             .menu_with_icon("Lettura semplificata", menu_icon("icons/book-open.svg"), Box::new(ReaderMode))
@@ -3583,12 +3732,17 @@ impl Browser {
 
     /// The menu's picture-in-picture: a choice of the user's, so Sail never
     /// brings it back by itself.
-    fn on_toggle_pip(&mut self, _: &TogglePictureInPicture, _: &mut Window, _: &mut Context<Self>) {
+    fn on_toggle_pip(&mut self, _: &TogglePictureInPicture, _: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab() else { return };
         let (id, pip) = (tab.id, tab.media.pip);
         let Some(web) = tab.web.clone() else { return };
         self.auto_pip.cancel(id);
-        web.set_picture_in_picture(!pip);
+        if self.floating_tab() == Some(id) {
+            self.unfloat(id, false);
+        } else if pip || !self.float(id, false) {
+            web.set_picture_in_picture(!pip);
+        }
+        cx.notify();
     }
 
     fn on_toggle_favorite(&mut self, _: &ToggleFavorite, _: &mut Window, cx: &mut Context<Self>) {

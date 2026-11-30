@@ -13,6 +13,7 @@ pub mod dialogs;
 mod downloads;
 pub mod extensions;
 pub mod files;
+mod floating;
 pub mod hotkey;
 pub mod images;
 pub mod keys;

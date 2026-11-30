@@ -602,6 +602,20 @@ impl WebView {
         self.run(scripts::CLEAR_SELECTION);
     }
 
+    /// Sail's own picture-in-picture is the Mac's for now: here the
+    /// system's (Chromium's) one is used.
+    pub fn float(&self) -> bool {
+        false
+    }
+
+    pub fn unfloat(&self) {}
+
+    pub fn float_again(&self) {}
+
+    pub fn is_floating(&self) -> bool {
+        false
+    }
+
     pub fn store_answer(&self, id: &str, installed: bool) {
         let id = id.replace(|c: char| !c.is_ascii_alphanumeric(), "");
         self.run(&format!("window.__sailInstalled && window.__sailInstalled('{id}', {installed})"));
