@@ -999,6 +999,23 @@ define_class!(
             true
         }
 
+        /// The mouse's side buttons go back and forward, as in Safari; the
+        /// others are the page's.
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            match event.buttonNumber() {
+                3 => {
+                    unsafe { self.goBack() };
+                }
+                4 => {
+                    unsafe { self.goForward() };
+                }
+                _ => {
+                    let _: () = unsafe { msg_send![super(self), otherMouseDown: event] };
+                }
+            }
+        }
+
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
             if self.ivars().passthrough.get() {

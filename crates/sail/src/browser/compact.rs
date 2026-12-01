@@ -8,7 +8,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, canvas, div, prelude::*, px,
 };
 
-use super::{Browser, FocusAddress, NewTab, ShowDownloads, ShowSections, Tab, ToggleCompactSidebar};
+use super::{Browser, FocusAddress, GoBack, GoForward, NewTab, ShowDownloads, ShowSections, Tab, ToggleCompactSidebar};
 use crate::downloads::Downloads;
 use crate::services::Favicons;
 use crate::style;
@@ -46,6 +46,26 @@ impl Browser {
         let downloading = cx.global::<Downloads>().overall().is_some();
         let sections = self.sections_bounds.clone();
         let at_home = self.at_home();
+        let (can_go_back, can_go_forward) =
+            self.active_tab().map_or((false, false), |tab| (tab.can_go_back, tab.can_go_forward));
+        // Back and forward, side by side: lit only where there is a way.
+        let arrow = |id: &'static str, path: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .w(px(36.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .child(sized_icon(path, if enabled { style::muted() } else { style::faint() }, 16.))
+                .when(enabled, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|button| button.bg(style::veil(0.08)))
+                        .active(|button| button.bg(style::veil(0.14)))
+                })
+        };
         div()
             .w(px(COMPACT_WIDTH))
             .h_full()
@@ -86,6 +106,21 @@ impl Browser {
                     .when(at_home, |home| home.bg(style::accent().opacity(0.18)))
                     .on_click(cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)))
                     .child(sized_icon("icons/house.svg", if at_home { style::accent() } else { style::muted() }, 17.)),
+            )
+            // With the sidebar closed the page's arrows are here, so a mouse
+            // can go back without opening it.
+            .child(
+                div()
+                    .mt(px(2.))
+                    .flex()
+                    .gap(px(4.))
+                    .flex_none()
+                    .child(arrow("compact-back", "icons/arrow-left.svg", can_go_back).when(can_go_back, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| this.on_go_back(&GoBack, window, cx)))
+                    }))
+                    .child(arrow("compact-forward", "icons/arrow-right.svg", can_go_forward).when(can_go_forward, |button| {
+                        button.on_click(cx.listener(|this, _, window, cx| this.on_go_forward(&GoForward, window, cx)))
+                    })),
             )
             .child(div().my(px(8.)).w(px(28.)).h(px(1.)).flex_none().bg(style::veil(0.10)))
             .child(
