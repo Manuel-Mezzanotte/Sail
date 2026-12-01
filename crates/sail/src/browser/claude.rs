@@ -39,9 +39,63 @@ impl Browser {
         claude.is_some() && self.tab(id).is_some_and(|tab| Some(tab.place) == claude.map(Place::Space))
     }
 
+    /// A tab Claude may use: one of its space, or one the user lent it.
+    pub fn claude_can_use(&self, id: TabId) -> bool {
+        self.is_claude_tab(id) || self.tab(id).is_some_and(|tab| tab.lent)
+    }
+
+    /// «Dai a Claude», or «Togli a Claude»: the tab stays where it is, and
+    /// Claude may use it, or no longer. Its dialogs stay the user's.
+    pub fn toggle_claude_lend(&mut self, id: TabId, cx: &mut Context<Self>) {
+        if self.is_claude_tab(id) || self.is_private() {
+            return;
+        }
+        let Some(tab) = self.tab_mut(id) else { return };
+        tab.lent = !tab.lent;
+        if tab.lent
+            && let Some(web) = &tab.web
+        {
+            web.keep_claude_console();
+        }
+        cx.notify();
+    }
+
+    /// Claude's tabs and the ones lent to it, as `tabs_context` lists them.
+    pub fn claude_entries(&self) -> Vec<Value> {
+        let selected = self.spaces.iter().find(|space| space.claude).and_then(|space| space.selected);
+        self.tabs
+            .iter()
+            .filter(|tab| self.claude_can_use(tab.id))
+            .map(|tab| {
+                let mut entry = json!({
+                    "tabId": tab.id,
+                    "title": tab.title,
+                    "url": tab.url,
+                    "loading": tab.web.as_ref().is_some_and(|web| web.is_loading()),
+                });
+                if tab.lent {
+                    entry["lent"] = json!(true);
+                    let space = match tab.place {
+                        Place::Space(space) => self.spaces.iter().find(|other| other.id == space).map(|space| space.name.clone()),
+                        Place::Favorite => Some("Preferiti".into()),
+                    };
+                    entry["space"] = json!(space);
+                } else {
+                    entry["selected"] = json!(Some(tab.id) == selected);
+                }
+                entry
+            })
+            .collect()
+    }
+
+    /// Claude's space is the one in view.
+    pub fn claude_space_shown(&self) -> bool {
+        self.current_space().claude
+    }
+
     /// Claude's space, added after the others if missing. The window stays
     /// on the space it shows.
-    fn ensure_claude_space(&mut self, cx: &mut Context<Self>) -> SpaceId {
+    pub fn ensure_claude_space(&mut self, cx: &mut Context<Self>) -> SpaceId {
         if let Some(id) = self.claude_space() {
             return id;
         }
@@ -79,6 +133,10 @@ impl Browser {
     /// The connection turned off: Claude's space goes, with its tabs. The
     /// window stays on the space it showed, unless it showed Claude's.
     pub fn drop_claude_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Lent tabs go back to the user.
+        for tab in &mut self.tabs {
+            tab.lent = false;
+        }
         let Some(id) = self.claude_space() else { return };
         let shown = self.current_space().id;
         let closing: Vec<TabId> = self.space_tabs(id).map(|tab| tab.id).collect();
@@ -112,10 +170,15 @@ impl Browser {
 
     /// One of Claude's tools, called by a Claude session.
     pub fn claude_call(&mut self, tool: &str, arguments: &Value, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        let space = self.ensure_claude_space(cx);
         match tool {
-            "tabs_context" => reply.text(self.claude_tabs(space), cx),
-            "tabs_create" => self.claude_create(space, arguments, reply, window, cx),
+            "tabs_context" => {
+                let space = self.ensure_claude_space(cx);
+                reply.text(self.claude_tabs(space), cx);
+            }
+            "tabs_create" => {
+                let space = self.ensure_claude_space(cx);
+                self.claude_create(space, arguments, reply, window, cx);
+            }
             "navigate" => self.claude_navigate(arguments, reply, window, cx),
             "get_page_text" | "read_page" | "find" => self.claude_read(tool, arguments, reply, window, cx),
             "screenshot" => self.claude_screenshot(arguments, reply, window, cx),
@@ -205,18 +268,21 @@ impl Browser {
     /// The tab a call names, among Claude's: the one given, or the one
     /// selected in Claude's space.
     fn claude_tab(&self, arguments: &Value) -> Result<TabId, String> {
-        let space = self.claude_space().ok_or("Claude's space is not open.")?;
         match mcp::tab_argument(arguments)? {
-            Some(id) if self.tab(id).is_some_and(|tab| tab.place == Place::Space(space)) => Ok(id),
-            Some(id) => Err(format!("Tab {id} is not one of your tabs: tabs_context lists them.")),
-            None => self
+            Some(id) if self.claude_can_use(id) => return Ok(id),
+            Some(id) => return Err(format!("Tab {id} is not one of your tabs: tabs_context lists them.")),
+            None => {}
+        }
+        let space = self.claude_space().ok_or("You have no tab yet: open one with tabs_create.")?;
+        {
+            self
                 .spaces
                 .iter()
                 .find(|other| other.id == space)
                 .and_then(|space| space.selected)
                 .filter(|id| self.tab(*id).is_some())
                 .or_else(|| self.space_tabs(space).next().map(|tab| tab.id))
-                .ok_or_else(|| "You have no tab yet: open one with tabs_create.".into()),
+                .ok_or_else(|| "You have no tab yet: open one with tabs_create.".into())
         }
     }
 
@@ -445,6 +511,9 @@ impl Browser {
             Ok(None) => return reply.fail("Say which tab to close (tabId).", cx),
             Err(why) => return reply.fail(why, cx),
         };
+        if !self.is_claude_tab(id) {
+            return reply.fail("This tab is the user's, lent to you: it stays open. tabs_close closes only your own tabs.", cx);
+        }
         // Claude's tabs stay out of the user's ⌘⇧T.
         self.quiet_close = true;
         self.close_tab(id, window, cx);

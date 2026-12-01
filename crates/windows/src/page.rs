@@ -639,6 +639,8 @@ impl WebView {
     /// Claude's page and what happens to it: not yet on Windows.
     pub fn set_claude(&self, _on: bool) {}
 
+    pub fn keep_claude_console(&self) {}
+
     pub fn claude_accept_dialogs(&self, _accept: bool) {}
 
     pub fn claude_notes(&self) -> Vec<String> {

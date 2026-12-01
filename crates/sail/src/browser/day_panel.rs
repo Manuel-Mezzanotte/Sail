@@ -378,6 +378,12 @@ impl Browser {
             }
             // Claude's space, here or in the window that has it.
             "claude-space" => self.show_claude_space(window, cx),
+            // «Dai a Claude» and «Togli a Claude», from a tab's menu.
+            "claude-lend" => {
+                if let Ok(id) = argument.parse::<u64>() {
+                    self.toggle_claude_lend(id, cx);
+                }
+            }
             _ => self.bookmark_command(verb, argument, window, cx),
         }
         cx.notify();

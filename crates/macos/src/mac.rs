@@ -1246,6 +1246,8 @@ pub struct WebView {
     floating: Rc<Cell<bool>>,
     /// The embedded frame whose video the window shows, if not the page's.
     video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+    /// The page's console is kept for Claude (its page, or one lent).
+    claude_console: Cell<bool>,
 }
 
 /// Brings a page back from Sail's picture-in-picture into its browser
@@ -1434,6 +1436,7 @@ impl WebView {
                 extension: Cell::new(false),
                 floating,
                 video_frame,
+                claude_console: Cell::new(false),
             }
         }
     }
@@ -1888,15 +1891,25 @@ impl WebView {
         if self.delegate.ivars().claude.replace(on) == on {
             return;
         }
+        if on {
+            self.keep_claude_console();
+        }
+    }
+
+    /// The page's console is kept for Claude from its next document on: a
+    /// page of Claude's, or one the user lent to Claude.
+    pub fn keep_claude_console(&self) {
+        if self.claude_console.replace(true) {
+            return;
+        }
         if let Some(mtm) = MainThreadMarker::new() {
             self.add_claude_console(mtm);
         }
     }
 
-    /// The console's keeper, in a page of Claude's (scripts rebuilt for
-    /// other reasons get it back).
+    /// The console's keeper (scripts rebuilt for other reasons get it back).
     fn add_claude_console(&self, mtm: MainThreadMarker) {
-        if !self.delegate.ivars().claude.get() {
+        if !self.claude_console.get() {
             return;
         }
         unsafe {

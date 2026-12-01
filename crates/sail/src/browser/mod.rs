@@ -452,6 +452,9 @@ pub struct Tab {
     pub freed: u64,
     /// When Claude last worked on it (`claude.rs`).
     claude_at: Option<Instant>,
+    /// The user lent it to Claude («Dai a Claude»): Claude may use it
+    /// where it is.
+    pub lent: bool,
 }
 
 impl Tab {
@@ -483,6 +486,7 @@ impl Tab {
             blocked_hosts: Default::default(),
             freed: 0,
             claude_at: None,
+            lent: false,
         }
     }
 
@@ -1000,6 +1004,12 @@ impl Browser {
             "claude-space" => self.show_claude_space(window, cx),
             // «Ferma» and «Riprendi», as from Claude's space.
             "claude-stop" => crate::claude::stop(cx),
+            // «Dai a Claude» on the tab in view.
+            "claude-lend" => {
+                if let Some(id) = self.active {
+                    self.toggle_claude_lend(id, cx);
+                }
+            }
             "claude-resume" => crate::claude::resume(cx),
             "claude" => {
                 let on = argument.trim() == "on";
@@ -3425,6 +3435,13 @@ impl Browser {
             .filter(|space| tab_space(self.tab(id)) != Some(space.id))
             .map(|space| (space.id, space.name.clone()))
             .collect();
+        // A page of the user's that Claude may use, where it is.
+        if crate::claude::is_on(cx) && !self.is_private() && opened && !self.is_claude_tab(id) {
+            let lent = self.tab(id).is_some_and(|tab| tab.lent);
+            menu = menu
+                .menu(if lent { "Togli a Claude" } else { "Dai a Claude" }, Box::new(DayCommand(format!("claude-lend:{id}"))))
+                .separator();
+        }
         if !others.is_empty() {
             let mut spaces = NativeMenu::new();
             for (space, name) in others {

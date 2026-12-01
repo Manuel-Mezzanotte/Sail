@@ -265,6 +265,29 @@ fn call(reply: Reply, params: &Value, cx: &mut App) {
     let Some(browser) = claude_browser(cx) else {
         return reply.fail("Sail has no window to work in.", cx);
     };
+    // Claude's tabs, and the ones lent to it, in every window.
+    if name == "tabs_context" {
+        browser.update(cx, |browser, cx| {
+            browser.ensure_claude_space(cx);
+        });
+        let mut tabs = Vec::new();
+        let mut shown = false;
+        for browser in library::browsers(cx) {
+            let browser = browser.read(cx);
+            tabs.extend(browser.claude_entries());
+            shown |= browser.claude_space().is_some() && browser.claude_space_shown();
+        }
+        let text = serde_json::to_string_pretty(&json!({ "tabs": tabs, "space_in_view": shown })).unwrap_or_default();
+        return reply.text(text, cx);
+    }
+    // A tab named goes to the window it is in: a lent one may be elsewhere.
+    let browser = match mcp::tab_argument(&arguments) {
+        Ok(Some(id)) => library::browsers(cx)
+            .into_iter()
+            .find(|other| other.read(cx).tab(id).is_some())
+            .unwrap_or(browser),
+        _ => browser,
+    };
     let handle = browser.read(cx).window_handle();
     let mut waiting = Some(reply);
     let _ = handle.update(cx, |_, window, cx| {

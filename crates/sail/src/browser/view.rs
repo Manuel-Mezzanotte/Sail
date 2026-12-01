@@ -1170,6 +1170,12 @@ impl Browser {
                     .text_ellipsis()
                     .child(tab.label()),
             )
+            // Lent to Claude: Claude's mark; a click takes it back.
+            .children(tab.lent.then(|| {
+                tab_badge(("lent", id as usize), "icons/asterisk.svg", claude_color())
+                    .tooltip(tip("Data a Claude: un clic la riprende"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_claude_lend(id, cx)))
+            }))
             .children(capture.map(|path| {
                 tab_badge(("capture", id as usize), path, style::danger())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1684,7 +1690,7 @@ impl Browser {
         let caption = style::draws_window_controls();
         // Claude is working on the page in view: its edge lights up in
         // Claude's orange, outside the page, where the page cannot reach.
-        let claude_at_work = self.active.is_some_and(|id| self.is_claude_tab(id)) && crate::claude::working(cx);
+        let claude_at_work = self.active.is_some_and(|id| self.claude_can_use(id)) && crate::claude::working(cx);
         div()
             .relative()
             .flex_1()
