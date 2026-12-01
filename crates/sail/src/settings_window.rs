@@ -112,11 +112,12 @@ enum Section {
     Privacy,
     Passwords,
     Extensions,
+    Claude,
     About,
 }
 
 impl Section {
-    const ALL: [Section; 8] = [
+    const ALL: [Section; 9] = [
         Section::Appearance,
         Section::NewTab,
         Section::General,
@@ -124,6 +125,7 @@ impl Section {
         Section::Privacy,
         Section::Passwords,
         Section::Extensions,
+        Section::Claude,
         Section::About,
     ];
 
@@ -136,6 +138,7 @@ impl Section {
             Section::Privacy => "Privacy e siti",
             Section::Passwords => "Password",
             Section::Extensions => "Estensioni",
+            Section::Claude => "Claude",
             Section::About => "Informazioni",
         }
     }
@@ -150,6 +153,7 @@ impl Section {
             Section::Privacy => "Pubblicità, tracciamento, i dati dei siti.",
             Section::Passwords => "Quelle che Sail tiene per i siti, protette dal tuo Mac.",
             Section::Extensions => "Quelle installate, da accendere, spegnere o togliere.",
+            Section::Claude => "Claude usa Sail come browser, con i tuoi account.",
             Section::About => "",
         }
     }
@@ -163,6 +167,7 @@ impl Section {
             Section::Privacy => "icons/shield.svg",
             Section::Passwords => "icons/key-round.svg",
             Section::Extensions => "icons/puzzle.svg",
+            Section::Claude => "icons/asterisk.svg",
             Section::About => "icons/info.svg",
         }
     }
@@ -178,6 +183,7 @@ impl Section {
             Section::Privacy => (215., 0.75, 0.55),
             Section::Passwords => (38., 0.82, 0.50),
             Section::Extensions => (28., 0.85, 0.55),
+            Section::Claude => (15., 0.62, 0.58),
             Section::About => (220., 0.10, 0.45),
         };
         hsla(hue / 360., saturation, lightness, 1.)
@@ -217,6 +223,7 @@ impl SettingsView {
             cx.observe_global::<SiteStore>(|_, cx| cx.notify()),
             cx.observe_global::<Extensions>(|_, cx| cx.notify()),
             cx.observe_global::<Library>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::claude::ClaudeLink>(|_, cx| cx.notify()),
             cx.subscribe_in(&site_url, window, |this, _, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.add_site(window, cx);
@@ -1564,6 +1571,54 @@ impl SettingsView {
 
     // MARK: Informazioni
 
+    // MARK: Claude
+
+    fn render_claude(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = crate::claude::is_on(cx);
+        let link = cx.global::<crate::claude::ClaudeLink>();
+        let door = link.problem.clone();
+        let mut blocks = vec![list_card(vec![row(
+            "Collega Sail a Claude",
+            door.as_deref(),
+            toggle("claude-on", on, |_, _, cx| settings::update(cx, |settings| settings.claude = !settings.claude))
+                .into_any_element(),
+        )])];
+        if !on {
+            return blocks;
+        }
+        let status = link.claude_code.clone();
+        let (said, problem) = match (&status.problem, link.following) {
+            (_, true) => ("Collegamento in corso…".to_string(), false),
+            (Some(problem), false) => (problem.clone(), true),
+            (None, false) if status.registered && status.line => ("Pronto: le sessioni nuove usano Sail".to_string(), false),
+            (None, false) => ("Non collegato".to_string(), true),
+        };
+        let sessions = crate::claude::sessions(cx);
+        let connected = if sessions.is_empty() { "Nessuna in questo momento".to_string() } else { sessions.join(", ") };
+        let lit = if sessions.is_empty() { style::veil(0.18) } else { hsla(152. / 360., 0.7, 0.42, 1.) };
+        blocks.push(group(
+            "Collegamento",
+            vec![
+                row(
+                    "Claude Code",
+                    Some(&said),
+                    if problem {
+                        button("claude-retry", "Riprova", true, false, |_, _, cx| crate::claude::retry(cx)).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    },
+                ),
+                row("Sessioni collegate", Some(&connected), div().size(px(8.)).rounded_full().bg(lit).into_any_element()),
+                row(
+                    "Spazio Claude",
+                    None,
+                    button("claude-space", "Apri", true, false, |_, _, cx| show_claude_space(cx)).into_any_element(),
+                ),
+            ],
+        ));
+        blocks
+    }
+
     fn render_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let folder = paths::data_dir();
         let shown: SharedString = folder.to_string_lossy().replace(&std::env::var("HOME").unwrap_or_default(), "~").into();
@@ -1650,6 +1705,7 @@ impl Render for SettingsView {
             Section::Privacy => self.render_privacy(cx),
             Section::Passwords => self.render_passwords(cx),
             Section::Extensions => self.render_extensions(cx),
+            Section::Claude => self.render_claude(cx),
             Section::About => self.render_about(cx),
         };
         let line = section.line();
@@ -1755,6 +1811,16 @@ fn section(title: &'static str, note: Option<&'static str>, content: AnyElement)
         )
         .child(content)
         .into_any_element()
+}
+
+/// Claude's space, in the window that has it or in the one in front.
+fn show_claude_space(cx: &mut App) {
+    let Some(browser) = crate::claude::space_window(cx).or_else(|| crate::library::front_browser(cx)) else { return };
+    let handle = browser.read(cx).window_handle();
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        browser.update(cx, |browser, cx| browser.show_claude_space(window, cx));
+    });
 }
 
 /// A favorite's window, opened over the browser in front.

@@ -376,6 +376,8 @@ impl Browser {
                     self.switch_space(index, window, cx);
                 }
             }
+            // Claude's space, here or in the window that has it.
+            "claude-space" => self.show_claude_space(window, cx),
             _ => self.bookmark_command(verb, argument, window, cx),
         }
         cx.notify();

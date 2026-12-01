@@ -8,6 +8,7 @@
 //! back through a channel this view reads.
 
 mod arc;
+mod claude;
 mod compact;
 mod add_site;
 mod day_panel;
@@ -994,6 +995,13 @@ impl Browser {
             "pip-dump" => platform::system::describe_pip(),
             // The house: home, no tab chosen.
             "home" => self.on_go_home(&GoHome, window, cx),
+            // Claude's space, as from the spaces' menu; `claude on|off`
+            // turns the connection on or off, as in the settings.
+            "claude-space" => self.show_claude_space(window, cx),
+            "claude" => {
+                let on = argument.trim() == "on";
+                crate::settings::update(cx, move |settings| settings.claude = on);
+            }
             // The picture-in-picture window's buttons and lines.
             "pip-do" => platform::system::pip_debug(&argument),
             // Code in the page in view, its result in the log.
@@ -2439,9 +2447,12 @@ impl Browser {
                     tab.blocked_hosts.clear();
                 }
                 let (url, title) = (tab.url.clone(), tab.title.clone());
+                let claude_tab = self.is_claude_tab(id);
+                let Some(tab) = self.tab_mut(id) else { return };
                 if url != tab.recorded && !tab.loading {
                     tab.recorded = url.clone();
-                    if self.private.is_none() {
+                    // Claude's browsing stays out of the user's history.
+                    if self.private.is_none() && !claude_tab {
                         HistoryStore::record(cx, &url, &title);
                     }
                 } else if title != title_before && url == tab.recorded {
@@ -3439,11 +3450,21 @@ impl Browser {
         window.focus(&self.focus, cx);
         let mut menu = NativeMenu::new();
         for (index, space) in self.spaces.iter().enumerate() {
+            if space.claude {
+                continue;
+            }
             let label = match &space.icon {
                 Some(icon) => format!("{icon}  {}", space.name),
                 None => space.name.clone(),
             };
             menu = menu.menu_with_check(label, index == self.current, Box::new(DayCommand(format!("space:{index}"))));
+        }
+        // Claude's space, last, while Claude may browse with Sail (and
+        // never in a private window: Claude uses the user's accounts).
+        if crate::claude::is_on(cx) && !self.is_private() {
+            let here = self.current_space().claude;
+            let label = self.spaces.iter().find(|space| space.claude).map_or(crate::claude::SPACE_NAME.to_string(), |space| space.name.clone());
+            menu = menu.menu_with_check(label, here, Box::new(DayCommand("claude-space".into())));
         }
         menu = menu.separator().menu("Nuovo spazio", Box::new(NewSpace)).separator();
         let id = self.current_space().id;

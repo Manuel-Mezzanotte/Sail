@@ -1039,6 +1039,9 @@ impl Browser {
                             this.show_spaces_menu(event.position, window, cx);
                         }),
                     )
+                    // Claude's space has Claude's mark, and a green dot while
+                    // a Claude session is connected.
+                    .children(space.claude.then(|| sized_icon("icons/asterisk.svg", claude_color(), 13.)))
                     .child(
                         div()
                             .min_w_0()
@@ -1051,6 +1054,9 @@ impl Browser {
                                 (None, false) => space.name.clone(),
                             }),
                     )
+                    .children((space.claude && !crate::claude::sessions(cx).is_empty()).then(|| {
+                        div().size(px(6.)).flex_none().rounded_full().bg(style::hex("#10B981").map(gpui::Hsla::from).unwrap_or(style::accent()))
+                    }))
                     .child(sized_icon("icons/chevron-down.svg", style::faint_text(), 12.))
                     .into_any_element(),
             })
@@ -1814,4 +1820,9 @@ fn file_icon(name: &str) -> &'static str {
         Some("pdf" | "txt" | "md" | "doc" | "docx" | "rtf" | "pages") => "icons/file-text.svg",
         _ => "icons/file.svg",
     }
+}
+
+/// Claude's orange, for its space.
+fn claude_color() -> gpui::Hsla {
+    style::hex(crate::claude::COLOR).map(gpui::Hsla::from).unwrap_or(style::accent())
 }

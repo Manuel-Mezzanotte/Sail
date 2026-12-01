@@ -20,6 +20,7 @@ mod archive;
 mod backdrop;
 mod bookmarks;
 mod browser;
+mod claude;
 mod clock;
 mod day;
 mod debug;
@@ -58,6 +59,11 @@ fn main() {
     // Arguments macOS may add when the Finder opens the app (`-psn_…`) are
     // not addresses.
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    // `sail --mcp`: the bridge Claude starts, with no window (`claude/`).
+    if arguments.iter().any(|argument| argument == "--mcp") {
+        claude::run_bridge();
+        return;
+    }
     let addresses: Vec<String> = arguments.iter().filter(|argument| !argument.starts_with('-')).cloned().collect();
     // On Windows a Sail already open on the same data gets the arguments,
     // and this one ends (macOS keeps one Sail by itself).
@@ -100,6 +106,8 @@ fn main() {
         stats::init(cx);
         day::init(cx);
         bookmarks::init(cx);
+        // Claude's state before the windows: they draw Claude's space.
+        claude::init(cx);
         library::open_session(addresses, cx);
         debug::init(cx);
         cx.spawn(async move |cx| {
