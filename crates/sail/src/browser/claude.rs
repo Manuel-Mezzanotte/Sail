@@ -113,7 +113,9 @@ impl Browser {
     /// that already has it, brought forward.
     pub fn show_claude_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.claude_space().is_none()
-            && let Some(other) = claude::space_window(cx)
+            // The other windows only: this one is being updated, and GPUI
+            // stops the app if it is read now.
+            && let Some(other) = claude::space_window_besides(cx.entity_id(), cx)
         {
             let handle = other.read(cx).window_handle();
             cx.defer(move |cx| {

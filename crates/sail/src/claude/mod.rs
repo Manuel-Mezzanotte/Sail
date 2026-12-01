@@ -330,6 +330,15 @@ pub fn space_window(cx: &App) -> Option<Entity<Browser>> {
     library::browsers(cx).into_iter().find(|browser| browser.read(cx).claude_space().is_some())
 }
 
+/// The same from inside a window: that window is left out, because GPUI
+/// stops the app when an entity being updated is read.
+pub fn space_window_besides(this: gpui::EntityId, cx: &App) -> Option<Entity<Browser>> {
+    library::browsers(cx)
+        .into_iter()
+        .filter(|browser| browser.entity_id() != this)
+        .find(|browser| browser.read(cx).claude_space().is_some())
+}
+
 /// Where a tool's answer goes: the session, and the call's id.
 pub struct Reply {
     session: u64,
