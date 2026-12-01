@@ -1,6 +1,6 @@
 # Sail e Claude — il piano
 
-*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta: la fase 1 è fatta (1° dicembre).*
+*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta: le fasi 1 e 2 sono fatte (1° dicembre).*
 
 L'autore chiede spesso a Claude (l'app di Claude, soprattutto la scheda Code) di cercare qualcosa o di usare un sito. Claude però usa il suo browser integrato, che ha un profilo suo: ogni volta l'autore deve rientrare negli account. Lo stesso succedeva con Arc e Brave. Vuole che Claude usi **Sail**, il suo browser già aperto, con i suoi account già dentro.
 
@@ -57,7 +57,7 @@ I nomi sono quelli del browser integrato di Claude, così Claude li sa già usar
 | `find` | Gli elementi che corrispondono a una parola, con il loro `ref` | 1 |
 | `screenshot` | La foto della parte visibile della pagina | 1 |
 | `tabs_close` | Chiude una scheda di Claude | 1 |
-| `click`, `type`, `key`, `scroll`, `hover` | Le azioni, sul `ref` o su un punto della foto | 2 |
+| `click`, `type`, `key`, `scroll`, `hover` | Le azioni, sul `ref` o su un punto della foto | 2 (fatta) |
 | `form_input` | Il valore di un campo, di una casella, di un menu | 2 |
 | `javascript` | Codice nella pagina, con il risultato | 2 |
 | `read_console`, `read_network` | La console e le richieste della pagina | 2 |
@@ -79,11 +79,18 @@ Fatta così (dettagli in `HANDOFF.md`, punto 4.12):
 - la foto di una pagina nascosta viene giusta: Claude lavora anche con lo spazio Claude non in vista;
 - provato tutto con un client MCP di prova e una Sail di prova; `claude mcp add` vero solo con una cartella di configurazione finta. Manca la prova con Claude vero, che fa l'autore.
 
-### Fase 2 — Le azioni
+### Fase 2 — Le azioni *(fatta il 1° dicembre)*
 
-1. Clic, scrittura, tasti, scorrimento, passaggio del mouse, campi dei moduli, attese, JavaScript; console e rete dagli strumenti per sviluppatori.
-2. Il segno sulla pagina mentre Claude agisce (un bordo che si accende) e «Ferma» nello spazio Claude, che chiude il collegamento finché l'autore non lo riapre.
+1. Clic, scrittura, tasti, scorrimento, passaggio del mouse, campi dei moduli, attese, JavaScript; console e rete.
+2. Il segno sulla pagina mentre Claude agisce (un bordo che si accende) e «Ferma» nello spazio Claude, che ferma Claude finché l'autore non lo fa ripartire.
 3. I download delle schede di Claude chiesti all'autore.
+
+Fatta così (dettagli in `HANDOFF.md`, punto 4.12):
+- le azioni sono eventi mandati dallo script di Sail nel suo mondo, non il mouse e la tastiera veri: funzionano con lo spazio Claude nascosto e non tolgono niente all'autore. Il browser segue da sé i link e i moduli; Sail fa il resto di quello che farebbero mouse e tastiera (fuoco, testo, Invio, Tab, frecce). I menu a tendina nativi si scelgono con `form_input`;
+- le schede di Claude non disturbano: dialoghi risposti da Sail (Annulla, salvo che Claude chieda di accettare) e riferiti a Claude; file, password del server, fotocamera, microfono e posizione rifiutati; popup nello spazio Claude senza spostare la vista; download chiesti con un foglio; appunti esclusi;
+- la console si tiene dall'inizio di ogni documento delle schede di Claude; le richieste vengono dai tempi delle risorse (senza quelle fallite);
+- il bordo arancione fuori dalla pagina, e «Ferma»/«Riprendi» nella barra laterale e nelle impostazioni;
+- «Ferma» rifiuta le chiamate invece di chiudere il collegamento: Claude riceve un messaggio che gli dice di fermarsi e aspettare, e ripartire non richiede niente.
 
 ### Fase 3 — Le schede passate e l'app Claude
 
