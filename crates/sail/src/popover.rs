@@ -108,6 +108,16 @@ pub fn adblock_height(hosts: usize) -> f32 {
     16. + 30. + COUNT_BLOCK + list + 14.
 }
 
+/// What the browser tells a panel as it opens it: the panel cannot read
+/// the browser then, which is busy opening it.
+pub struct Opening {
+    /// The sites the adblock panel has room for.
+    pub room: usize,
+    pub summary: AdblockSummary,
+    /// The window's sidebar shows only icons.
+    pub compact: bool,
+}
+
 pub struct Popover {
     browser: WeakEntity<Browser>,
     parent: AnyWindowHandle,
@@ -118,6 +128,8 @@ pub struct Popover {
     /// The adblock's counts, read again each time the browser changes
     /// (never while it is busy: it opens this panel).
     summary: AdblockSummary,
+    /// The window's sidebar shows only icons, likewise given and followed.
+    compact: bool,
     was_active: bool,
     closed: bool,
     _subscriptions: Vec<Subscription>,
@@ -134,11 +146,11 @@ impl Popover {
         browser: WeakEntity<Browser>,
         parent: AnyWindowHandle,
         kind: PopoverKind,
-        room: usize,
-        summary: AdblockSummary,
+        opening: Opening,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Opening { room, summary, compact } = opening;
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
@@ -152,10 +164,11 @@ impl Popover {
         if let Some(entity) = browser.upgrade() {
             subscriptions.push(cx.observe(&entity, |this, browser, cx| {
                 this.summary = browser.read(cx).adblock_summary(cx);
+                this.compact = browser.read(cx).compact;
                 cx.notify();
             }));
         }
-        Self { browser, parent, kind, focus, room, summary, was_active: false, closed: false, _subscriptions: subscriptions }
+        Self { browser, parent, kind, focus, room, summary, compact, was_active: false, closed: false, _subscriptions: subscriptions }
     }
 
     /// Closes the panel; `give_back` returns the keyboard to the window
@@ -198,7 +211,8 @@ impl Popover {
         let settings = cx.global::<Settings>();
         let (theme, custom) = (settings.theme.clone(), settings.custom_theme);
         // The sidebar of the window the panel opened from: each has its own.
-        let compact = self.browser.upgrade().is_some_and(|browser| browser.read(cx).compact);
+        // Never read from the browser here: it opens this panel, and is busy.
+        let compact = self.compact;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, section) in SECTIONS_TOP.iter().enumerate() {
             rows.push(self.row(("top", index), section.icon, section.label, section.keys, false, section.action, cx));

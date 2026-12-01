@@ -3353,10 +3353,10 @@ impl Browser {
         };
         let browser = cx.entity().downgrade();
         let parent = self.window;
-        let summary = self.adblock_summary(cx);
+        let opening = crate::popover::Opening { room, summary: self.adblock_summary(cx), compact: self.compact };
         self.popover_kind = Some(kind);
         self.popover = overlay::open_over(window, self.host, rect, true, false, cx, move |window, cx| {
-            cx.new(|cx| Popover::new(browser, parent, kind, room, summary, window, cx))
+            cx.new(|cx| Popover::new(browser, parent, kind, opening, window, cx))
         });
         cx.notify();
     }
