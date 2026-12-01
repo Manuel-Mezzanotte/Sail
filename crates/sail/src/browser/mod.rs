@@ -2560,6 +2560,14 @@ impl Browser {
                     Favicons::fetch(icon, &page, cx);
                 }
             }
+            WebEvent::IconPng(id, png) => {
+                if let Some(tab) = self.tab(id)
+                    && let Ok(png) = BASE64.decode(png.as_bytes())
+                {
+                    let page = tab.url.clone();
+                    Favicons::store(&png, &page, cx);
+                }
+            }
             WebEvent::DownloadStarted { tab, download } => {
                 downloads::started(download, cx);
                 self.downloads_open = true;

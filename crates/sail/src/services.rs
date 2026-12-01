@@ -166,6 +166,26 @@ impl Favicons {
     }
 }
 
+impl Favicons {
+    /// A site's icon drawn by its own page (`icon-png`), already a 64-pixel
+    /// PNG: kept unless the site has one.
+    pub fn store(png: &[u8], page_url: &str, cx: &mut App) {
+        let Some(host) = host_key(page_url) else { return };
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return;
+        }
+        let favicons = cx.global_mut::<Self>();
+        if favicons.known.contains_key(&host) {
+            return;
+        }
+        let path = favicons.dir.join(format!("{host}.png"));
+        if crate::paths::write_atomically(&path, png).is_ok() {
+            favicons.known.insert(host, path);
+            cx.refresh_windows();
+        }
+    }
+}
+
 /// The site part of an address, safe as a file name: `www.` is dropped so
 /// both forms share an icon.
 fn host_key(url: &str) -> Option<String> {

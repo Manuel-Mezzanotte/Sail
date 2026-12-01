@@ -59,6 +59,9 @@ pub enum WebEvent<Download, NewPage, Asked> {
     PageFocused(TabId),
     /// The page's best icon, to show on its tab.
     Icon(TabId, String),
+    /// The page's icon drawn by the page itself, with its session: a
+    /// 64-pixel PNG, in base64.
+    IconPng(TabId, String),
     /// The classes and ids that appeared in the page at `url`, for the
     /// adblock's rules that hide them (`scripts::GENERIC_HIDE`).
     HideScan { tab: TabId, url: String, classes: Vec<String>, ids: Vec<String> },
@@ -176,6 +179,7 @@ pub fn parse_message<D, N, A>(tab: TabId, body: &str) -> Option<WebEvent<D, N, A
     match kind {
         "focus" => Some(WebEvent::PageFocused(tab)),
         "icon" if !rest.is_empty() => Some(WebEvent::Icon(tab, rest.to_string())),
+        "icon-png" if !rest.is_empty() => Some(WebEvent::IconPng(tab, rest.to_string())),
         "hover" => Some(WebEvent::Hover(tab, (!rest.is_empty()).then(|| rest.to_string()))),
         "install" if rest.len() == 32 => Some(WebEvent::InstallExtension(rest.to_string())),
         "pip-lost" => Some(WebEvent::FloatClose(tab)),

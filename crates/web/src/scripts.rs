@@ -112,17 +112,62 @@ pub const PAGE: &str = r#"
         if (!event.relatedTarget) hover('');
     }, true);
 
-    // The page's icon: the largest declared one, else /favicon.ico.
-    const sendIcon = () => {
+    // The page's icon, the largest declared one, else /favicon.ico: drawn
+    // here, with the page's own session, as a 64-pixel PNG (`icon-png`).
+    // Sail's own download of it gets a sign-in page from a site behind a
+    // sign-in (FilieraFacile, ISMEA's area) and cannot read SVG nor icons
+    // written in the page; it stays for what cannot be drawn here (`icon`).
+    const iconAddresses = () => {
         const size = link => Math.max(0, ...(link.getAttribute('sizes') || '')
             .split(/\s+/).map(s => parseInt(s, 10) || 0));
         const links = [...document.querySelectorAll(
             'link[rel~="icon"], link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]')]
-            .filter(link => link.href && !link.href.startsWith('data:') && !/\.svg(\?|$)/i.test(link.href));
+            .filter(link => link.href);
         links.sort((a, b) => size(b) - size(a));
-        const href = links.length ? links[0].href
-            : (location.protocol.startsWith('http') ? `${location.origin}/favicon.ico` : '');
-        if (href) post(`icon ${href}`);
+        const addresses = links.map(link => link.href);
+        if (location.protocol.startsWith('http')) addresses.push(`${location.origin}/favicon.ico`);
+        return [...new Set(addresses)];
+    };
+    const drawIcon = async address => {
+        const response = await fetch(address, { credentials: 'include' });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (!blob.size || blob.size > 2000000 || /^text\//.test(blob.type)) return null;
+        let picture = null, url = null;
+        try {
+            try { picture = await createImageBitmap(blob); } catch (_) {
+                // SVG, which a bitmap does not take: through an image.
+                url = URL.createObjectURL(blob);
+                const image = new Image();
+                image.src = url;
+                await image.decode();
+                picture = image;
+            }
+            const width = picture.width || picture.naturalWidth || 64;
+            const height = picture.height || picture.naturalHeight || 64;
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 64;
+            const scale = Math.min(64 / width, 64 / height);
+            canvas.getContext('2d').drawImage(picture, (64 - width * scale) / 2, (64 - height * scale) / 2,
+                width * scale, height * scale);
+            return canvas.toDataURL('image/png');
+        } finally {
+            if (url) URL.revokeObjectURL(url);
+        }
+    };
+    const sendIcon = async () => {
+        const addresses = iconAddresses();
+        for (const address of addresses.slice(0, 4)) {
+            try {
+                const png = await drawIcon(address);
+                if (png && png.startsWith('data:image/png;base64,')) {
+                    post(`icon-png ${png.slice('data:image/png;base64,'.length)}`);
+                    return;
+                }
+            } catch (_) {}
+        }
+        const address = addresses.find(address => !address.startsWith('data:') && !/\.svg(\?|$)/i.test(address));
+        if (address) post(`icon ${address}`);
     };
     // The icon is the page's, not an embedded frame's.
     if (!top) return;
