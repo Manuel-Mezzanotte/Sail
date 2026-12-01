@@ -636,6 +636,21 @@ impl WebView {
         done(None);
     }
 
+    /// Claude's page and what happens to it: not yet on Windows.
+    pub fn set_claude(&self, _on: bool) {}
+
+    pub fn claude_accept_dialogs(&self, _accept: bool) {}
+
+    pub fn claude_notes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn claude_note(&self, _text: String) {}
+
+    pub fn claude_run_page(&self, _body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        done(Err("Claude non agisce ancora nelle pagine su Windows".into()));
+    }
+
     /// Only the page itself reports here, never a frame gone: its last
     /// report holds (see the Mac's).
     pub fn media_now(&self) -> Option<sail_core::MediaState> {

@@ -37,6 +37,8 @@ pub fn set_download_folder(folder: Option<PathBuf>) {
 pub struct DownloadIvars {
     id: u64,
     sink: Sink,
+    /// A download of Claude's page: the window that asks the user first.
+    asking: std::cell::RefCell<Option<Retained<objc2_app_kit::NSWindow>>>,
 }
 
 define_class!(
@@ -62,10 +64,32 @@ define_class!(
                 &suggested.to_string(),
                 |path| path.exists(),
             );
-            if ASK_WHERE.with(std::cell::Cell::get) {
-                return self.ask_where(&path, completion.copy());
+            let completion = completion.copy();
+            if let Some(window) = self.ivars().asking.borrow_mut().take() {
+                let this = self.retain();
+                let name = suggested.to_string();
+                crate::dialogs::ask_yes_no(
+                    &window,
+                    "Claude vuole scaricare un file",
+                    &format!("«{name}» andrà nella cartella dei download."),
+                    "Scarica",
+                    "Non scaricare",
+                    move |yes| {
+                        if !yes {
+                            completion.call((std::ptr::null_mut(),));
+                        } else if ASK_WHERE.with(std::cell::Cell::get) {
+                            this.ask_where(&path, completion);
+                        } else {
+                            this.go_to(path, &completion);
+                        }
+                    },
+                );
+                return;
             }
-            self.go_to(path, &completion.copy());
+            if ASK_WHERE.with(std::cell::Cell::get) {
+                return self.ask_where(&path, completion);
+            }
+            self.go_to(path, &completion);
         }
 
         #[unsafe(method(downloadDidFinish:))]
@@ -131,16 +155,19 @@ pub struct Download {
 }
 
 impl Download {
-    /// Takes over a download WebKit just started.
-    pub(crate) fn adopt(download: &WKDownload, sink: Sink) -> Self {
-        Self::adopt_as(download, NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed), sink)
+    /// Takes over a download WebKit just started; with a window, the user
+    /// is asked there before it goes on (a download of Claude's page).
+    pub(crate) fn adopt_asking(download: &WKDownload, sink: Sink, asking: Option<Retained<objc2_app_kit::NSWindow>>) -> Self {
+        let adopted = Self::adopt_as(download, NEXT_DOWNLOAD.fetch_add(1, Ordering::Relaxed), sink);
+        adopted._delegate.ivars().asking.replace(asking);
+        adopted
     }
 
     /// Takes over a download, under the number Sail knows it by: a resumed
     /// one keeps its own.
     pub(crate) fn adopt_as(download: &WKDownload, id: u64, sink: Sink) -> Self {
         let mtm = MainThreadMarker::new().expect("downloads start on the main thread");
-        let delegate = DownloadDelegate::alloc(mtm).set_ivars(DownloadIvars { id, sink });
+        let delegate = DownloadDelegate::alloc(mtm).set_ivars(DownloadIvars { id, sink, asking: Default::default() });
         let delegate: Retained<DownloadDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
         Self {

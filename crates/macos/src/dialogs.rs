@@ -67,6 +67,14 @@ pub fn choose_among(
 
 /// One of Sail's questions before something that cannot be undone: the
 /// action's button, red, and Annulla.
+/// A question of Sail's with two answers, the first the default and
+/// nothing destructive about it.
+pub fn ask_yes_no(window: &NSWindow, title: &str, message: &str, yes: &str, no: &str, done: impl FnOnce(bool) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else { return done(false) };
+    let alert = alert(mtm, title, message, &[yes, no]);
+    present(&alert, window, move |response| done(response == NSAlertFirstButtonReturn));
+}
+
 pub fn confirm_action(
     window: &NSWindow,
     title: &str,

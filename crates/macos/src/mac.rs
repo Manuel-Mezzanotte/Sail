@@ -171,6 +171,12 @@ pub struct DelegateIvars {
     /// Sail's page for a load that failed, and the address it stands for:
     /// WebKit keeps the last page's address, the address bar shows this.
     error_page: RefCell<Option<(Retained<WKNavigation>, String)>>,
+    /// Claude works in this page (Claude's space): its dialogs answer by
+    /// themselves, and what happened is kept for Claude (`notes`).
+    claude: Cell<bool>,
+    /// Claude asked to accept the page's dialogs, for its current action.
+    accept_dialogs: Cell<bool>,
+    notes: RefCell<Vec<String>>,
 }
 
 define_class!(
@@ -335,6 +341,12 @@ define_class!(
                 completion.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, null_mut()));
                 return;
             };
+            // Claude's page: the user's names and passwords are not Claude's.
+            if self.ivars().claude.get() {
+                self.note(format!("{host} asked for a name and password (HTTP authentication): Sail said no. Ask the user."));
+                completion.call((NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge, null_mut()));
+                return;
+            }
             self.send(WebEvent::Attention(self.ivars().tab));
             let message = if unsafe { challenge.previousFailureCount() } > 0 {
                 "Nome utente o password non corretti. Riprova.".to_string()
@@ -413,6 +425,11 @@ define_class!(
             frame: &WKFrameInfo,
             completion: &block2::DynBlock<dyn Fn()>,
         ) {
+            if self.ivars().claude.get() {
+                self.note(format!("The page showed an alert: «{message}». Sail closed it."));
+                completion.call(());
+                return;
+            }
             let Some(window) = (unsafe { web_view.window() }) else {
                 completion.call(());
                 return;
@@ -432,6 +449,13 @@ define_class!(
             frame: &WKFrameInfo,
             completion: &block2::DynBlock<dyn Fn(Bool)>,
         ) {
+            if self.ivars().claude.get() {
+                let accept = self.ivars().accept_dialogs.get();
+                let answer = if accept { "OK" } else { "Cancel (to accept it, repeat the action with dialogs: accept)" };
+                self.note(format!("The page asked to confirm: «{message}». Sail answered {answer}."));
+                completion.call((Bool::new(accept),));
+                return;
+            }
             let Some(window) = (unsafe { web_view.window() }) else {
                 completion.call((Bool::NO,));
                 return;
@@ -452,6 +476,18 @@ define_class!(
             frame: &WKFrameInfo,
             completion: &block2::DynBlock<dyn Fn(*mut NSString)>,
         ) {
+            if self.ivars().claude.get() {
+                let default = default.map(|text| text.to_string()).unwrap_or_default();
+                if self.ivars().accept_dialogs.get() {
+                    self.note(format!("The page asked «{prompt}»: Sail answered its own suggestion, «{default}»."));
+                    let text = NSString::from_str(&default);
+                    completion.call((Retained::as_ptr(&text).cast_mut(),));
+                } else {
+                    self.note(format!("The page asked «{prompt}»: Sail cancelled it (to answer, repeat the action with dialogs: accept)."));
+                    completion.call((null_mut(),));
+                }
+                return;
+            }
             let Some(window) = (unsafe { web_view.window() }) else {
                 completion.call((null_mut(),));
                 return;
@@ -483,6 +519,11 @@ define_class!(
             _frame: &WKFrameInfo,
             completion: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
         ) {
+            if self.ivars().claude.get() {
+                self.note("The page asked for files to upload: Sail chose none, the user's files are not Claude's. Ask the user.".into());
+                completion.call((null_mut(),));
+                return;
+            }
             let Some(window) = (unsafe { web_view.window() }) else {
                 completion.call((null_mut(),));
                 return;
@@ -738,8 +779,16 @@ impl Delegate {
             floating,
             video_frame,
             error_page: RefCell::default(),
+            claude: Cell::new(false),
+            accept_dialogs: Cell::new(false),
+            notes: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Something that happened to Claude's page, for Claude's next answer.
+    fn note(&self, text: String) {
+        self.ivars().notes.borrow_mut().push(text);
     }
 
     fn send(&self, event: WebEvent) {
@@ -789,6 +838,10 @@ impl Delegate {
             mtm,
         );
         let view: Retained<WKWebView> = Retained::into_super(page.view.clone());
+        // A page Claude's page opens is Claude's too.
+        if self.ivars().claude.get() {
+            page.set_claude(true);
+        }
         self.send(WebEvent::NewPage {
             opener: self.ivars().tab,
             page: NewPage(Rc::new(page)),
@@ -935,7 +988,14 @@ impl Delegate {
     }
 
     fn adopt_download(&self, download: &WKDownload) {
-        let download = crate::Download::adopt(download, self.ivars().sink.clone());
+        // Claude's downloads wait for the user's yes, on the window.
+        let asking = if self.ivars().claude.get() {
+            self.note("The page started a download: it waits for the user's yes in Sail.".into());
+            unsafe { download.webView() }.and_then(|view| view.window())
+        } else {
+            None
+        };
+        let download = crate::Download::adopt_asking(download, self.ivars().sink.clone(), asking);
         self.send(WebEvent::DownloadStarted {
             tab: self.ivars().tab,
             download,
@@ -1820,6 +1880,75 @@ impl WebView {
         unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &handler) };
     }
 
+    /// Claude works in this page (Claude's space): its dialogs answer by
+    /// themselves, nothing comes in front of the user, its downloads wait
+    /// for the user's yes, and its console is kept for Claude from the next
+    /// document on.
+    pub fn set_claude(&self, on: bool) {
+        if self.delegate.ivars().claude.replace(on) == on {
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            self.add_claude_console(mtm);
+        }
+    }
+
+    /// The console's keeper, in a page of Claude's (scripts rebuilt for
+    /// other reasons get it back).
+    fn add_claude_console(&self, mtm: MainThreadMarker) {
+        if !self.delegate.ivars().claude.get() {
+            return;
+        }
+        unsafe {
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(scripts::CLAUDE_CONSOLE),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+                &WKContentWorld::pageWorld(mtm),
+            );
+            self.content.addUserScript(&script);
+        }
+    }
+
+    /// How the page's dialogs are answered while Claude acts: accepted, or
+    /// cancelled.
+    pub fn claude_accept_dialogs(&self, accept: bool) {
+        self.delegate.ivars().accept_dialogs.set(accept);
+    }
+
+    /// What happened to Claude's page since Claude last heard: dialogs
+    /// answered, files and passwords refused, downloads waiting.
+    pub fn claude_notes(&self) -> Vec<String> {
+        self.delegate.ivars().notes.borrow_mut().drain(..).collect()
+    }
+
+    /// Something for Claude to hear with its next answer.
+    pub fn claude_note(&self, text: String) {
+        self.delegate.note(text);
+    }
+
+    /// Claude's code in the page's own world (`scripts::claude_javascript`,
+    /// the console, the requests), giving back the string it returns.
+    pub fn claude_run_page(&self, body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return done(Err("not on the main thread".into())) };
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                done(eval_outcome_described(result, error));
+            }
+        });
+        unsafe {
+            self.view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(body),
+                None,
+                None,
+                &WKContentWorld::pageWorld(mtm),
+                Some(&handler),
+            )
+        };
+    }
+
     /// Runs one of Claude's reading scripts (`scripts::claude_…`) in Sail's
     /// world, where the page cannot change what it reads, and gives back the
     /// string it returns.
@@ -1827,7 +1956,7 @@ impl WebView {
         let done = RefCell::new(Some(done));
         let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
             if let Some(done) = done.borrow_mut().take() {
-                done(eval_outcome(result, error));
+                done(eval_outcome_described(result, error));
             }
         });
         unsafe {
@@ -2009,6 +2138,7 @@ impl WebView {
                 self.content.removeScriptMessageHandlerForName_contentWorld(&name, &page);
                 self.content.removeAllUserScripts();
                 add_user_scripts(&self.content, &self.world, self.scriptlets.get(), mtm);
+                self.add_claude_console(mtm);
             }
         }
     }
@@ -2281,6 +2411,7 @@ impl WebView {
         {
             unsafe { self.content.removeAllUserScripts() };
             add_user_scripts(&self.content, &self.world, scriptlets, mtm);
+            self.add_claude_console(mtm);
         }
     }
 
@@ -2693,6 +2824,19 @@ fn jpeg(image: &objc2_app_kit::NSImage) -> Option<(Vec<u8>, usize, usize)> {
     let properties = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[&*quality as &AnyObject]);
     let data = unsafe { bitmap.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::JPEG, &properties) }?;
     Some((data.to_vec(), width.max(0) as usize, height.max(0) as usize))
+}
+
+/// As `eval_outcome`, with the page's own exception message when it threw.
+fn eval_outcome_described(result: *mut AnyObject, error: *mut NSError) -> Result<String, String> {
+    if let Some(error) = unsafe { error.as_ref() } {
+        let info = unsafe { error.userInfo() };
+        let message = info
+            .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+            .and_then(|message| message.downcast::<NSString>().ok())
+            .map(|message| message.to_string());
+        return Err(message.unwrap_or_else(|| crate::error_text(error)));
+    }
+    eval_outcome(result, std::ptr::null_mut())
 }
 
 fn eval_outcome(result: *mut AnyObject, error: *mut NSError) -> Result<String, String> {

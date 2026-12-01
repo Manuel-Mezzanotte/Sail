@@ -41,6 +41,120 @@ pub fn claude_view() -> String {
     format!("{CLAUDE}\nreturn JSON.stringify(window.__sailClaude.view());")
 }
 
+/// One of Claude's actions (`click`, `hover`, `type`, `press`, `scroll`,
+/// `formInput`), with its call as JSON; it gives what it did, in words, or
+/// throws why it could not.
+pub fn claude_act(action: &str, call: &serde_json::Value) -> String {
+    format!("{CLAUDE}\nreturn window.__sailClaude.{action}({call});")
+}
+
+/// What a page writes in its console, and its errors, kept for Claude: in
+/// the page's own world, from the start of every document of Claude's
+/// tabs, the last 300.
+pub const CLAUDE_CONSOLE: &str = r#"(() => {
+    if (window.__sailClaudeConsole) return;
+    const kept = [];
+    const say = (part) => {
+        if (typeof part === 'string') return part;
+        if (part instanceof Error) return `${part.name}: ${part.message}`;
+        try { return JSON.stringify(part) ?? String(part); } catch (_) { return String(part); }
+    };
+    const keep = (level, parts, where) => {
+        const text = parts.map(say).join(' ');
+        kept.push({ level, text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text, where: where || '' });
+        if (kept.length > 300) kept.shift();
+    };
+    for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+        const original = console[level];
+        console[level] = function (...parts) {
+            keep(level, parts);
+            return original.apply(console, parts);
+        };
+    }
+    addEventListener('error', (event) => {
+        const failed = event.target;
+        if (failed && failed !== window && failed.localName) {
+            keep('error', [`Could not load ${failed.currentSrc || failed.src || failed.href || failed.localName}`]);
+            return;
+        }
+        keep('error', [event.message], event.filename ? `${event.filename}:${event.lineno}` : '');
+    }, true);
+    addEventListener('unhandledrejection', (event) => keep('error', ['Unhandled rejection:', event.reason]));
+    Object.defineProperty(window, '__sailClaudeConsole', { value: () => kept.slice() });
+})();"#;
+
+/// The console kept by `CLAUDE_CONSOLE`, as lines; `pattern` and
+/// `only_errors` choose among them.
+pub fn claude_console(pattern: &str, only_errors: bool) -> String {
+    let pattern = serde_json::to_string(&pattern.to_lowercase()).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"const kept = window.__sailClaudeConsole ? window.__sailClaudeConsole() : null;
+if (!kept) return 'Sail was not listening to this document yet: reload it (navigate with reload) and read again.';
+const pattern = {pattern};
+const lines = kept
+    .filter((entry) => !{only_errors} || entry.level === 'error' || entry.level === 'warn')
+    .filter((entry) => !pattern || entry.text.toLowerCase().includes(pattern))
+    .slice(-150)
+    .map((entry) => `[${{entry.level}}] ${{entry.text}}${{entry.where ? ` (${{entry.where}})` : ''}}`);
+return lines.length ? lines.join('\n') : 'Nothing written in the console.';"#
+    )
+}
+
+/// What the page loaded, from its resource timing: kind, status where the
+/// engine says it, address, time and size.
+pub fn claude_network(pattern: &str) -> String {
+    let pattern = serde_json::to_string(&pattern.to_lowercase()).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"const pattern = {pattern};
+const entries = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')];
+const lines = entries
+    .filter((entry) => !pattern || entry.name.toLowerCase().includes(pattern))
+    .slice(-150)
+    .map((entry) => {{
+        const status = entry.responseStatus ? ` ${{entry.responseStatus}}` : '';
+        const bytes = entry.transferSize || entry.decodedBodySize;
+        const size = bytes ? `, ${{bytes < 1024 ? `${{bytes}} B` : `${{Math.round(bytes / 1024)}} KB`}}` : '';
+        return `${{entry.initiatorType || entry.entryType}}${{status}} ${{entry.name}} (${{Math.round(entry.duration)}} ms${{size}})`;
+    }});
+return lines.length
+    ? `${{lines.join('\n')}}\n\n[From the page's resource timing: requests that failed, and other sites' sizes and statuses, may be missing.]`
+    : 'Nothing loaded matches.';"#
+    )
+}
+
+/// Claude's code in the page's own world, as an async function: as an
+/// expression, its value; as `statements`, what they return. The value
+/// comes back as text: JSON where it can.
+pub fn claude_javascript(code: &str, statements: bool) -> String {
+    let run = if statements {
+        format!("async () => {{\n{code}\n}}")
+    } else {
+        format!("async () => (\n{code}\n)")
+    };
+    // An error while running comes back marked (`CLAUDE_THREW`): an error
+    // from WebKit then always means the code did not parse in this form.
+    format!(
+        r#"let value;
+try {{
+    value = await ({run})();
+}} catch (error) {{
+    return `{CLAUDE_THREW}${{error && error.name ? `${{error.name}}: ${{error.message}}` : String(error)}}`;
+}}
+if (value === undefined) return 'undefined';
+if (typeof value === 'string') return value;
+if (value instanceof Element) return value.outerHTML.slice(0, 5000);
+try {{
+    const text = JSON.stringify(value, null, 2);
+    return text === undefined ? String(value) : text;
+}} catch (_) {{
+    return String(value);
+}}"#
+    )
+}
+
+/// How `claude_javascript` marks an error the code threw while running.
+pub const CLAUDE_THREW: &str = "\u{1}threw:";
+
 /// A script with the system's way of posting to Sail in place of
 /// `__sailPost`: a function, or a method written in full
 /// (`window.webkit.messageHandlers.sail.postMessage` on the Mac).
