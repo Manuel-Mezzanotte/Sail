@@ -196,7 +196,9 @@ impl Popover {
 
     fn render_sections(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = cx.global::<Settings>();
-        let (compact, theme, custom) = (settings.sidebar_compact, settings.theme.clone(), settings.custom_theme);
+        let (theme, custom) = (settings.theme.clone(), settings.custom_theme);
+        // The sidebar of the window the panel opened from: each has its own.
+        let compact = self.browser.upgrade().is_some_and(|browser| browser.read(cx).compact);
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, section) in SECTIONS_TOP.iter().enumerate() {
             rows.push(self.row(("top", index), section.icon, section.label, section.keys, false, section.action, cx));

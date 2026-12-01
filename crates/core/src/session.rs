@@ -41,6 +41,10 @@ pub struct SavedWindow {
     /// The window filled the screen (maximized, on Windows).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub maximized: bool,
+    /// Its sidebar shows only icons; each window has its own. Unknown for
+    /// a new window: the settings' choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -110,6 +114,7 @@ impl SavedWindow {
             selected_favorite: None,
             bounds: None,
             maximized: false,
+            compact: None,
         }
     }
 
@@ -165,6 +170,7 @@ impl Session {
                 selected_favorite: session.selected_favorite.take(),
                 bounds: None,
                 maximized: false,
+                compact: None,
             });
         }
         if session.windows.is_empty() {
@@ -221,6 +227,7 @@ mod tests {
                     selected_favorite: Some(0),
                     bounds: Some([100., 80., 1320., 860.]),
                     maximized: false,
+                    compact: Some(true),
                 },
                 SavedWindow::empty(),
             ],

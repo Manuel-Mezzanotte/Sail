@@ -128,6 +128,8 @@ impl Browser {
             selected_favorite: None,
             bounds: None,
             maximized: false,
+            // The new window's sidebar starts as this one's.
+            compact: Some(self.compact),
         };
         self.quiet_close = true;
         self.close_tab(action.0, window, cx);

@@ -699,6 +699,9 @@ pub struct Browser {
     /// The sidebar's width, on a spring between the full one and the
     /// compact one.
     pub width_motion: crate::motion::Motion,
+    /// This window's sidebar shows only icons (⌘S): each window has its
+    /// own, and new ones start as the settings say.
+    pub compact: bool,
     /// The day's panel shown in the sidebar instead of the tabs.
     pub day_panel: Option<day_panel::DayPanel>,
     day_inputs: Option<day_panel::DayInputs>,
@@ -809,6 +812,7 @@ impl Browser {
     ) -> Self {
         let host = crate::overlay::host(window).expect("the window has a native view");
         platform::opt_out_of_restoration(host);
+        let compact = saved.compact.unwrap_or(cx.global::<Settings>().sidebar_compact);
 
         let (events, mut incoming) = mpsc::unbounded::<WebEvent>();
         cx.spawn_in(window, async move |this, cx| {
@@ -912,10 +916,12 @@ impl Browser {
             console_history: Vec::new(),
             popover_closed: None,
             popover_kind: None,
-            width_motion: crate::motion::Motion::at({
-                let settings = cx.global::<Settings>();
-                if settings.sidebar_compact { compact::COMPACT_WIDTH } else { settings.sidebar_width() }
+            width_motion: crate::motion::Motion::at(if compact {
+                compact::COMPACT_WIDTH
+            } else {
+                cx.global::<Settings>().sidebar_width()
             }),
+            compact,
             window_title: String::new(),
             handoff: None,
             previews: HashMap::new(),
@@ -1493,6 +1499,7 @@ impl Browser {
                 .collect(),
             current_space: self.current,
             selected_favorite,
+            compact: Some(self.compact),
             bounds: {
                 let place = self.bounds.get_bounds();
                 Some([
@@ -2013,7 +2020,7 @@ impl Browser {
             && platform::system::VIDEO_IN_SIDEBAR
             && cx.global::<Settings>().pip_in_sidebar
             && !cx.global::<Settings>().sidebar_hidden
-            && !cx.global::<Settings>().sidebar_compact
+            && !self.compact
             && self.docked.is_none()
             && self.auto_pip.entered().is_none()
             && media.watching
@@ -3095,8 +3102,7 @@ impl Browser {
 
     /// The sidebar's width when it is out, hidden or not.
     pub fn sidebar_width(&self, cx: &App) -> f32 {
-        let settings = cx.global::<Settings>();
-        if settings.sidebar_compact {
+        if self.compact {
             return compact::COMPACT_WIDTH;
         }
         self.full_width(cx)
@@ -3244,9 +3250,14 @@ impl Browser {
         self.on_toggle_compact_sidebar(&ToggleCompactSidebar, window, cx);
     }
 
-    /// ⌘S: the sidebar with only icons, or whole again.
+    /// ⌘S: this window's sidebar with only icons, or whole again; the
+    /// other windows stay as they are.
     pub(super) fn on_toggle_compact_sidebar(&mut self, _: &ToggleCompactSidebar, window: &mut Window, cx: &mut Context<Self>) {
-        let compact = !cx.global::<Settings>().sidebar_compact;
+        self.set_compact(!self.compact, window, cx);
+    }
+
+    /// This window's sidebar with only icons, or whole.
+    pub fn set_compact(&mut self, compact: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A video docked in the sidebar would not fit.
         if compact && self.docked.is_some() {
             self.pop_out_docked(window, cx);
@@ -3254,21 +3265,16 @@ impl Browser {
         if compact {
             self.downloads_open = false;
         }
-        crate::settings::update(cx, |settings| {
-            settings.sidebar_compact = compact;
-            settings.sidebar_hidden = false;
-        });
+        self.compact = compact;
+        self.changed(cx);
         cx.notify();
     }
 
     /// ⇧⌘J: the downloads in the sidebar, whole for them.
     pub(super) fn on_show_downloads(&mut self, _: &ShowDownloads, _: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.global::<Settings>();
-        if settings.sidebar_compact || settings.sidebar_hidden {
-            crate::settings::update(cx, |settings| {
-                settings.sidebar_compact = false;
-                settings.sidebar_hidden = false;
-            });
+        if self.compact {
+            self.compact = false;
+            self.changed(cx);
             self.downloads_open = true;
         } else {
             self.downloads_open = !self.downloads_open;
@@ -3325,8 +3331,7 @@ impl Browser {
         {
             return;
         }
-        let settings = cx.global::<Settings>();
-        let beside = settings.sidebar_compact && !settings.sidebar_hidden;
+        let beside = self.compact;
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         // From the shield in the address field: under it, its right edge

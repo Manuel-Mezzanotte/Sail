@@ -510,7 +510,14 @@ impl SettingsView {
         let sidebar_card = |id: &'static str, label: &'static str, icons_only: bool| {
             choice_card(id, mini_window(sample(if theme == "light" { "light" } else { "dark" }), theme == "light", icons_only), label.into(), compact == icons_only, SIDEBAR_CARD.0, SIDEBAR_CARD.1)
                 .on_click(move |_, _, cx| {
+                    // The choice for new windows, and for those open now.
                     settings::update(cx, move |settings| settings.sidebar_compact = icons_only);
+                    for browser in crate::library::browsers(cx) {
+                        let handle = browser.read(cx).window_handle();
+                        let _ = handle.update(cx, |_, window, cx| {
+                            browser.update(cx, |browser, cx| browser.set_compact(icons_only, window, cx));
+                        });
+                    }
                     cx.refresh_windows();
                 })
                 .into_any_element()

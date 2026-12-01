@@ -104,12 +104,9 @@ impl Browser {
             self.notes = notes::list();
         }
         // The panels need the whole sidebar.
-        let settings = cx.global::<crate::settings::Settings>();
-        if settings.sidebar_compact || settings.sidebar_hidden {
-            crate::settings::update(cx, |settings| {
-                settings.sidebar_compact = false;
-                settings.sidebar_hidden = false;
-            });
+        if self.compact {
+            self.compact = false;
+            self.changed(cx);
         }
         if panel == DayPanel::Activities
             && let Some(inputs) = &self.day_inputs
