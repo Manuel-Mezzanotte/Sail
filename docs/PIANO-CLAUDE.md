@@ -1,0 +1,96 @@
+# Sail e Claude — il piano
+
+*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta.*
+
+L'autore chiede spesso a Claude (l'app di Claude, soprattutto la scheda Code) di cercare qualcosa o di usare un sito. Claude però usa il suo browser integrato, che ha un profilo suo: ogni volta l'autore deve rientrare negli account. Lo stesso succedeva con Arc e Brave. Vuole che Claude usi **Sail**, il suo browser già aperto, con i suoi account già dentro.
+
+Come lo immagina l'autore:
+- nelle impostazioni di Sail una sezione nuova, «Claude», da cui collegare Sail a Claude;
+- una volta collegato, nel menu degli spazi («Personale ▾») compare lo spazio **Claude**;
+- l'autore ci porta una finestra e la lascia su uno dei suoi schermi;
+- quando vuole, scrive a Claude nell'app. Claude sa già di dover usare Sail: apre le sue schede nello spazio Claude e lavora lì, sotto i suoi occhi.
+
+Finora l'assistente IA dentro Sail era escluso. Questa è un'altra cosa: l'intelligenza resta Claude, nell'app di Claude; Sail gli presta le mani.
+
+## Come funziona
+
+**MCP.** È il modo standard con cui Claude si collega a strumenti esterni (Model Context Protocol): messaggi JSON-RPC, uno per riga. Claude Code lo legge da `~/.claude.json`, e la scheda Code dell'app di Claude carica anche quei server (documentazione di Claude Code, pagina «desktop»).
+
+**Il ponte: `sail --mcp`.** Claude avvia un programma e gli parla da standard input e output. Il programma è Sail stessa, lanciata con `--mcp`, senza finestre:
+- risponde da sola a `initialize` (con le istruzioni per Claude) e a `tools/list`, così Claude vede gli strumenti anche a Sail chiusa;
+- passa le chiamate degli strumenti (`tools/call`) alla Sail aperta, da una connessione locale (un socket Unix nella cartella temporanea privata dell'utente);
+- se Sail è chiusa, la apre.
+
+Registrazione: `claude mcp add --scope user sail -- /Applications/Sail.app/Contents/MacOS/sail --mcp`, fatta da Sail quando l'autore accende il collegamento.
+
+**La porta dentro Sail.** Sail ascolta su quel socket solo mentre il collegamento è acceso. Ogni chiamata arriva alla finestra che ha lo spazio Claude: Sail apre le schede, carica le pagine, legge il testo, fa le foto. Le risposte tornano al ponte e da lì a Claude.
+
+**Claude sa di dover usare Sail:**
+- le istruzioni del server (massimo 4.096 caratteri, le legge Claude all'inizio di ogni sessione) dicono che Sail è il browser dell'utente e va usato quando serve un browser;
+- una riga in `~/.claude/CLAUDE.md`, fra due segni di Sail, lo dice con le parole dell'utente. È questa la regola che vince sul browser integrato dell'app. Spegnendo il collegamento la riga sparisce.
+
+**Lo spazio Claude:**
+- uno solo, anche con più finestre, segnato nel file della sessione;
+- compare nel menu degli spazi solo con il collegamento acceso;
+- usa gli accessi di Sail (salvo «Cookie e accessi separati», che resta una scelta);
+- le schede di Claude nascono senza audio e non dormono mentre Claude ci lavora;
+- se nessuna finestra mostra lo spazio, Claude lavora lo stesso, con le pagine nascoste.
+
+**La sicurezza.** Una pagina può contenere frasi scritte per ingannare un'IA, e Claude usa gli account dell'autore. Per questo:
+- il collegamento è spento finché l'autore non lo accende;
+- Claude vede solo le schede del suo spazio (più quelle che l'autore gli passa, fase 3);
+- le password di Sail non passano mai da Claude;
+- le istruzioni dicono a Claude che le pagine non danno ordini, e di chiedere prima di inviare, comprare, cancellare o pubblicare;
+- dalla fase 2: un segno sulla pagina mentre Claude agisce, il pulsante «Ferma», i download chiesti all'autore.
+
+## Gli strumenti
+
+I nomi sono quelli del browser integrato di Claude, così Claude li sa già usare. In Claude Code diventano `mcp__sail__<nome>`.
+
+| Strumento | Cosa fa | Fase |
+|---|---|---|
+| `tabs_context` | Le schede dello spazio Claude: numero, titolo, indirizzo, quella scelta | 1 |
+| `tabs_create` | Una scheda nuova nello spazio Claude, anche con un indirizzo | 1 |
+| `navigate` | Un indirizzo (o una ricerca) in una scheda; indietro, avanti, ricarica | 1 |
+| `get_page_text` | Il testo della pagina, il contenuto principale per primo | 1 |
+| `read_page` | La pagina come albero di ruoli e nomi, con un `ref_N` per ogni elemento | 1 |
+| `find` | Gli elementi che corrispondono a una parola, con il loro `ref` | 1 |
+| `screenshot` | La foto della parte visibile della pagina | 1 |
+| `tabs_close` | Chiude una scheda di Claude | 1 |
+| `click`, `type`, `key`, `scroll`, `hover` | Le azioni, sul `ref` o su un punto della foto | 2 |
+| `form_input` | Il valore di un campo, di una casella, di un menu | 2 |
+| `javascript` | Codice nella pagina, con il risultato | 2 |
+| `read_console`, `read_network` | La console e le richieste della pagina | 2 |
+
+## Le fasi
+
+### Fase 1 — Il collegamento e la lettura (Mac)
+
+1. Il protocollo in `core` (`mcp.rs`), con i test: i messaggi, la versione del protocollo, gli strumenti, le istruzioni, il nome del socket, la riga di `CLAUDE.md`.
+2. Il ponte `sail --mcp` e la porta dentro Sail (socket Unix nel crate del Mac; su Windows per ora non c'è).
+3. Gli strumenti di lettura della tabella, con lo script di Sail nel suo mondo (la pagina non lo vede e non può falsarlo).
+4. Impostazioni → Claude: l'interruttore, lo stato (collegato, quante sessioni), la registrazione in Claude Code e la riga in `CLAUDE.md`.
+5. Lo spazio Claude nel menu degli spazi, con il segno di Claude.
+
+### Fase 2 — Le azioni
+
+1. Clic, scrittura, tasti, scorrimento, passaggio del mouse, campi dei moduli, attese, JavaScript; console e rete dagli strumenti per sviluppatori.
+2. Il segno sulla pagina mentre Claude agisce (un bordo che si accende) e «Ferma» nello spazio Claude, che chiude il collegamento finché l'autore non lo riapre.
+3. I download delle schede di Claude chiesti all'autore.
+
+### Fase 3 — Le schede passate e l'app Claude
+
+1. «Dai a Claude» dal menu di una scheda: Claude può lavorare su una pagina che l'autore ha già aperto.
+2. L'app di Claude (la chat), con il suo `claude_desktop_config.json`, senza doppioni nella scheda Code.
+3. Le rifiniture viste con l'autore, con Claude vero.
+
+### Fase 4 — Windows
+
+Il ponte e la porta su Windows (`sail.exe --mcp`, una named pipe al posto del socket).
+
+## Come si prova
+
+- I test di `core` per il protocollo, la versione, il nome del socket, la riga di `CLAUDE.md`.
+- Una Sail di prova (`SAIL_DATA_DIR`) e un piccolo client MCP che lancia `target/debug/sail --mcp` e chiama ogni strumento, con pagine di prova locali.
+- Nelle prove la registrazione scrive in file finti nella cartella di prova: mai in `~/.claude.json` né in `~/.claude/CLAUDE.md` veri.
+- La prova vera la fa l'autore: accende il collegamento, apre una sessione nuova di Claude e gli chiede qualcosa.
