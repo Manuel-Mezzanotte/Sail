@@ -14,6 +14,7 @@ pub mod history;
 pub mod import;
 pub mod keys;
 pub mod links;
+pub mod mcp;
 pub mod native_messaging;
 pub mod navigation;
 pub mod note_blocks;
