@@ -1017,6 +1017,13 @@ impl Browser {
                 }
             }
             "claude-resume" => crate::claude::resume(cx),
+            // The sections' panel, and one of its rows chosen as a click
+            // does: `sections-pick Cronologia`.
+            "sections-pick" => {
+                self.on_show_sections(&ShowSections, window, cx);
+                let label = argument.trim().to_string();
+                cx.defer(move |cx| crate::popover::pick_for_trial(&label, cx));
+            }
             "claude" => {
                 let on = argument.trim() == "on";
                 crate::settings::update(cx, move |settings| settings.claude = on);

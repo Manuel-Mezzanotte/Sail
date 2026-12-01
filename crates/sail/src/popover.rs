@@ -54,6 +54,27 @@ pub struct AdblockSummary {
     pub hosts: Vec<(String, u32)>,
 }
 
+thread_local! {
+    /// The panel open now and its window, for trials (`sections-pick`).
+    static OPEN: std::cell::RefCell<Option<(WeakEntity<Popover>, AnyWindowHandle)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For trials: chooses a row of the sections' panel by its label, as a
+/// click does.
+pub fn pick_for_trial(label: &str, cx: &mut gpui::App) {
+    let Some(section) = SECTIONS_TOP.iter().chain(SECTIONS_BOTTOM).find(|section| section.label == label) else {
+        eprintln!("sail: no row «{label}» in the sections");
+        return;
+    };
+    let action = (section.action)();
+    let Some((popover, handle)) = OPEN.with(|open| open.borrow().clone()) else { return };
+    let _ = handle.update(cx, |_, window, cx| {
+        if let Some(popover) = popover.upgrade() {
+            popover.update(cx, |popover, cx| popover.run(action, window, cx));
+        }
+    });
+}
+
 /// A row of the sections.
 struct Section {
     icon: &'static str,
@@ -151,6 +172,7 @@ impl Popover {
         cx: &mut Context<Self>,
     ) -> Self {
         let Opening { room, summary, compact } = opening;
+        OPEN.with(|open| *open.borrow_mut() = Some((cx.entity().downgrade(), window.window_handle())));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
@@ -192,13 +214,22 @@ impl Popover {
     /// Closes the panel and does `action` in the browser window.
     fn run(&mut self, action: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
         self.close(false, window, cx);
-        let browser = self.browser.clone();
-        let _ = self.parent.update(cx, |_, window, cx| {
-            window.activate_window();
-            if let Some(browser) = browser.upgrade() {
-                browser.update(cx, |browser, cx| browser.run_menu_action(action, window, cx));
-            }
-        });
+        let (browser, parent) = (self.browser.clone(), self.parent);
+        let _ = parent.update(cx, |_, window, _| window.activate_window());
+        // GPUI brings the window forward on its next turn. The action waits
+        // for it: a window it opens (the history, the extensions) would
+        // otherwise lose the keyboard to the browser window at once, and
+        // close.
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                let _ = parent.update(cx, |_, window, cx| {
+                    if let Some(browser) = browser.upgrade() {
+                        browser.update(cx, |browser, cx| browser.run_menu_action(action, window, cx));
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
