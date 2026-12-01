@@ -13,6 +13,34 @@ pub const HANDLER: &str = "sail";
 /// Sail's developer tools in the page's world (see `devtools.js`).
 pub const DEVTOOLS: &str = include_str!("devtools.js");
 
+/// Claude's eyes in a page (`claude.js`), for the tools Sail gives Claude:
+/// run in Sail's world, where the page cannot change what they read. Each
+/// is the body of an async function, giving a string.
+pub const CLAUDE: &str = include_str!("claude.js");
+
+/// The page's text, its main content first, as JSON: title, url, text.
+pub fn claude_text() -> String {
+    format!("{CLAUDE}\nreturn JSON.stringify(window.__sailClaude.text());")
+}
+
+/// The page as a tree of roles, names and refs; with `interactive` only
+/// what can be clicked or typed into. At most `limit` characters.
+pub fn claude_tree(interactive: bool, limit: usize) -> String {
+    format!("{CLAUDE}\nreturn window.__sailClaude.tree({interactive}, {limit});")
+}
+
+/// Up to 20 elements whose role, name or text has the words of `query`.
+pub fn claude_find(query: &str) -> String {
+    let query = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+    format!("{CLAUDE}\nreturn window.__sailClaude.find({query});")
+}
+
+/// The viewport, as JSON: width and height in CSS pixels, and the
+/// screenshot's pixels for each of them (`shot`).
+pub fn claude_view() -> String {
+    format!("{CLAUDE}\nreturn JSON.stringify(window.__sailClaude.view());")
+}
+
 /// A script with the system's way of posting to Sail in place of
 /// `__sailPost`: a function, or a method written in full
 /// (`window.webkit.messageHandlers.sail.postMessage` on the Mac).

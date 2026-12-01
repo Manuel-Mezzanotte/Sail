@@ -1820,6 +1820,46 @@ impl WebView {
         unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &handler) };
     }
 
+    /// Runs one of Claude's reading scripts (`scripts::claude_…`) in Sail's
+    /// world, where the page cannot change what it reads, and gives back the
+    /// string it returns.
+    pub fn claude_run(&self, body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                done(eval_outcome(result, error));
+            }
+        });
+        unsafe {
+            self.view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(body),
+                None,
+                None,
+                &self.world,
+                Some(&handler),
+            )
+        };
+    }
+
+    /// A picture of the visible page for Claude, about `width` pixels wide
+    /// (its height follows), as JPEG with its size in pixels.
+    pub fn claude_picture(&self, width: f64, done: impl FnOnce(Option<(Vec<u8>, usize, usize)>) + 'static) {
+        let Some(mtm) = MainThreadMarker::new() else { return done(None) };
+        // WebKit draws the snapshot at the screen's scale: half the width
+        // in points gives the pixels asked for on a Retina screen.
+        let scale = self.view.window().map_or(2., |window| window.backingScaleFactor()).max(1.);
+        let configuration = unsafe { objc2_web_kit::WKSnapshotConfiguration::new(mtm) };
+        unsafe { configuration.setSnapshotWidth(Some(&NSNumber::new_f64((width / scale).max(1.)))) };
+        let done = RefCell::new(Some(done));
+        let handler = RcBlock::new(move |image: *mut objc2_app_kit::NSImage, _error: *mut NSError| {
+            if let Some(done) = done.borrow_mut().take() {
+                // SAFETY: WebKit passes the image alive, or null.
+                done(unsafe { image.as_ref() }.and_then(jpeg));
+            }
+        });
+        unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &handler) };
+    }
+
     /// The whole page as a PDF, for «Salva come PDF».
     pub fn create_pdf(&self, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
         let done = RefCell::new(Some(done));
@@ -2643,6 +2683,18 @@ const DEVTOOLS_HANDLER: &str = "sailDevtools";
 
 /// What JavaScript gave back, as text: a string as it is, anything else
 /// as Foundation describes it.
+/// An image as JPEG, with its size in pixels.
+fn jpeg(image: &objc2_app_kit::NSImage) -> Option<(Vec<u8>, usize, usize)> {
+    let tiff = image.TIFFRepresentation()?;
+    let bitmap = objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff)?;
+    let (width, height) = (bitmap.pixelsWide(), bitmap.pixelsHigh());
+    let key = NSString::from_str("NSImageCompressionFactor");
+    let quality = NSNumber::new_f64(0.8);
+    let properties = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[&*quality as &AnyObject]);
+    let data = unsafe { bitmap.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::JPEG, &properties) }?;
+    Some((data.to_vec(), width.max(0) as usize, height.max(0) as usize))
+}
+
 fn eval_outcome(result: *mut AnyObject, error: *mut NSError) -> Result<String, String> {
     if let Some(error) = unsafe { error.as_ref() } {
         return Err(crate::error_text(error));

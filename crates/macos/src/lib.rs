@@ -9,6 +9,7 @@
 //! builds there.
 #![cfg(target_os = "macos")]
 
+pub mod claude;
 pub mod dialogs;
 mod downloads;
 pub mod extensions;

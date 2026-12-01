@@ -14,6 +14,7 @@
 //! builds there.
 #![cfg(windows)]
 
+pub mod claude;
 mod devtools;
 pub mod dialogs;
 mod downloads;

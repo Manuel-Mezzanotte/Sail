@@ -625,6 +625,17 @@ impl WebView {
         false
     }
 
+    /// Claude's reading scripts: not yet on Windows (phase 4 of
+    /// `docs/PIANO-CLAUDE.md`).
+    pub fn claude_run(&self, _body: &str, done: impl FnOnce(Result<String, String>) + 'static) {
+        done(Err("Claude non legge ancora le pagine su Windows".into()));
+    }
+
+    /// Claude's picture of the page: not yet on Windows.
+    pub fn claude_picture(&self, _width: f64, done: impl FnOnce(Option<(Vec<u8>, usize, usize)>) + 'static) {
+        done(None);
+    }
+
     /// Only the page itself reports here, never a frame gone: its last
     /// report holds (see the Mac's).
     pub fn media_now(&self) -> Option<sail_core::MediaState> {
