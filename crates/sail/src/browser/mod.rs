@@ -449,6 +449,8 @@ pub struct Tab {
     /// The memory its page's process used when the tab fell asleep: what
     /// sleeping gives back. 0 when unknown, a tab asleep since the start.
     pub freed: u64,
+    /// When Claude last worked on it (`claude.rs`).
+    claude_at: Option<Instant>,
 }
 
 impl Tab {
@@ -479,6 +481,7 @@ impl Tab {
             blocked: 0,
             blocked_hosts: Default::default(),
             freed: 0,
+            claude_at: None,
         }
     }
 
@@ -552,6 +555,8 @@ pub struct Space {
     pub icon: Option<String>,
     /// A WebKit profile of its own: cookies and logins apart.
     pub profile: Option<String>,
+    /// Claude's space, where Claude browses (`claude.rs`).
+    pub claude: bool,
     /// Its folders of tabs, in order.
     pub folders: Vec<Folder>,
 }
@@ -566,7 +571,7 @@ pub struct Folder {
 
 impl Space {
     fn named(id: SpaceId, name: String) -> Self {
-        Self { id, name, selected: None, color: None, icon: None, profile: None, folders: Vec::new() }
+        Self { id, name, selected: None, color: None, icon: None, profile: None, claude: false, folders: Vec::new() }
     }
 }
 
@@ -1303,7 +1308,13 @@ impl Browser {
         let mut selected = saved
             .selected_favorite
             .and_then(|index| favorite_tabs.get(index).copied());
+        let claude_on = cx.global::<Settings>().claude;
+        let mut current = 0;
         for (index, saved_space) in saved.spaces.iter().enumerate() {
+            // Claude's space comes back only with Claude's connection on.
+            if saved_space.claude && !claude_on {
+                continue;
+            }
             let space = self.next_id();
             let folders: Vec<Folder> = saved_space
                 .folders
@@ -1325,18 +1336,22 @@ impl Browser {
                 color: saved_space.color.clone(),
                 icon: saved_space.icon.clone(),
                 profile: saved_space.profile.clone(),
+                claude: saved_space.claude,
                 folders,
                 ..Space::named(space, saved_space.name.clone())
             });
-            if index == saved.current_space && selected.is_none() {
-                selected = space_selected;
+            if index == saved.current_space {
+                current = self.spaces.len() - 1;
+                if selected.is_none() {
+                    selected = space_selected;
+                }
             }
         }
         if self.spaces.is_empty() {
             let id = self.next_id();
             self.spaces.push(Space::named(id, sail_core::session::FIRST_SPACE.into()));
         }
-        self.current = saved.current_space.min(self.spaces.len() - 1);
+        self.current = current.min(self.spaces.len() - 1);
         if selected.is_some() {
             self.activate(selected, window, cx);
         }
@@ -1451,6 +1466,7 @@ impl Browser {
                         color: space.color.clone(),
                         icon: space.icon.clone(),
                         profile: space.profile.clone(),
+                        claude: space.claude,
                     }
                 })
                 .collect(),
@@ -1646,6 +1662,7 @@ impl Browser {
                     Place::Space(id) if id == space => Where::ThisSpace,
                     Place::Space(_) => Where::OtherSpace,
                 },
+                busy: tab.claude_at.is_some_and(|at| now.duration_since(at) < sail_core::sleep::CLAUDE_HOLDS),
             })
             .collect();
         let sleepy = tabs_to_sleep(&awake, rule);

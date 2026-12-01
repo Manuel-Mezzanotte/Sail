@@ -60,6 +60,9 @@ pub struct SavedSpace {
     /// A WebKit profile of its own (cookies, logins), a UUID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Claude's space, where Claude browses: one at most, in one window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude: bool,
     /// The folders of the space, in order; tabs say which they are in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<SavedFolder>,

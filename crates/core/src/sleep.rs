@@ -8,7 +8,7 @@
 //! - beyond the most recently used ones, at most `max_awake` stay awake.
 //!
 //! A tab in view, beside it (split view), docked in the sidebar, playing
-//! something or in picture-in-picture never sleeps.
+//! something, in picture-in-picture or in Claude's hands never sleeps.
 
 use std::time::Duration;
 
@@ -23,6 +23,10 @@ pub const OTHER_SPACE_WAIT: Duration = Duration::from_secs(2 * 60);
 pub const OVER_LIMIT_WAIT: Duration = Duration::from_secs(30);
 /// Tabs awake at most, unless changed.
 pub const MAX_AWAKE: usize = 4;
+/// A tab Claude used stays awake this long after Claude's last call: Claude
+/// may think for minutes between two steps, and a page put to sleep loses
+/// what was typed in it.
+pub const CLAUDE_HOLDS: Duration = Duration::from_secs(10 * 60);
 
 /// Where an open tab sits, for the waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,11 +47,13 @@ pub struct AwakeTab {
     pub shown: bool,
     pub media: MediaState,
     pub place: Where,
+    /// Claude used it less than [`CLAUDE_HOLDS`] ago.
+    pub busy: bool,
 }
 
 impl AwakeTab {
     fn kept(&self) -> bool {
-        self.shown || self.media.audible || self.media.pip
+        self.shown || self.busy || self.media.audible || self.media.pip
     }
 }
 
@@ -110,7 +116,19 @@ mod tests {
             shown: false,
             media: MediaState::default(),
             place,
+            busy: false,
         }
+    }
+
+    #[test]
+    fn a_tab_claude_works_on_stays_awake() {
+        let mut busy = tab(1, 30, Where::OtherSpace);
+        busy.busy = true;
+        let tabs = [busy, tab(2, 30, Where::OtherSpace)];
+        assert_eq!(tabs_to_sleep(&tabs, RULE), [2]);
+        // Over the limit too.
+        let rule = SleepRule { after: RULE.after, max_awake: Some(0) };
+        assert_eq!(tabs_to_sleep(&[busy], rule), Vec::<TabId>::new());
     }
 
     #[test]

@@ -107,6 +107,9 @@ pub struct Settings {
     /// The window is glass: the desktop shows through the sidebar,
     /// blurred by macOS, and the command bar frosts the page under it.
     pub glass: bool,
+    /// Claude may browse with Sail: Sail opens its door to Claude's bridge
+    /// (`sail --mcp`) and shows Claude's space (`claude/`).
+    pub claude: bool,
 }
 
 impl Default for Settings {
@@ -137,6 +140,7 @@ impl Default for Settings {
             custom_theme: CustomTheme::default(),
             saved_themes: Vec::new(),
             glass: true,
+            claude: false,
             focus_sites: None,
             focus_until: None,
             focus_minutes: None,
