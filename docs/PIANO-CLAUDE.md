@@ -1,6 +1,6 @@
 # Sail e Claude — il piano
 
-*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta.*
+*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta: la fase 1 è fatta (1° dicembre).*
 
 L'autore chiede spesso a Claude (l'app di Claude, soprattutto la scheda Code) di cercare qualcosa o di usare un sito. Claude però usa il suo browser integrato, che ha un profilo suo: ogni volta l'autore deve rientrare negli account. Lo stesso succedeva con Arc e Brave. Vuole che Claude usi **Sail**, il suo browser già aperto, con i suoi account già dentro.
 
@@ -64,13 +64,20 @@ I nomi sono quelli del browser integrato di Claude, così Claude li sa già usar
 
 ## Le fasi
 
-### Fase 1 — Il collegamento e la lettura (Mac)
+### Fase 1 — Il collegamento e la lettura (Mac) *(fatta il 1° dicembre)*
 
 1. Il protocollo in `core` (`mcp.rs`), con i test: i messaggi, la versione del protocollo, gli strumenti, le istruzioni, il nome del socket, la riga di `CLAUDE.md`.
 2. Il ponte `sail --mcp` e la porta dentro Sail (socket Unix nel crate del Mac; su Windows per ora non c'è).
 3. Gli strumenti di lettura della tabella, con lo script di Sail nel suo mondo (la pagina non lo vede e non può falsarlo).
 4. Impostazioni → Claude: l'interruttore, lo stato (collegato, quante sessioni), la registrazione in Claude Code e la riga in `CLAUDE.md`.
 5. Lo spazio Claude nel menu degli spazi, con il segno di Claude.
+
+Fatta così (dettagli in `HANDOFF.md`, punto 4.12):
+- il socket sta nella cartella temporanea dell'utente (`/var/folders/…/T`), non nella cartella dei dati: l'indirizzo di un socket sul Mac sta in 104 byte, e Claude può cambiare `TMPDIR`, quindi la cartella si chiede al sistema (`confstr`);
+- il ponte risponde da solo all'avvio e alla lista degli strumenti, e apre Sail alla prima chiamata solo se il collegamento è acceso nel suo `settings.json`;
+- le schede di Claude nascono senza audio, restano fuori dalla cronologia e da ⌘⇧T, e non dormono per 10 minuti dall'ultima chiamata;
+- la foto di una pagina nascosta viene giusta: Claude lavora anche con lo spazio Claude non in vista;
+- provato tutto con un client MCP di prova e una Sail di prova; `claude mcp add` vero solo con una cartella di configurazione finta. Manca la prova con Claude vero, che fa l'autore.
 
 ### Fase 2 — Le azioni
 
