@@ -430,7 +430,32 @@ pub const YOUTUBE_ADS: &str = r#"
 (() => {
     if (!/(^|\.)youtube\.com$/.test(location.hostname) || window.__sailYoutube) return;
     window.__sailYoutube = true;
-    const AD_KEYS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+    // The check that follows a page whose ads went missing: uBlock Origin
+    // gives it nothing to do; so does Sail.
+    window.Promise.prototype.then = new Proxy(window.Promise.prototype.then, {
+        apply(target, self, args) {
+            if (typeof args[0] === 'function' && String(args[0]).includes('onAbnormalityDetected')) {
+                args[0] = function () {};
+            }
+            return Reflect.apply(target, self, args);
+        },
+    });
+    // A page that strips YouTube's ads waits 17 seconds before its video,
+    // on a timer whose callback is a native (bound) function. uBlock
+    // Origin shortens that timer (`nano-stb [native code], 17000, 0.001`);
+    // so does Sail.
+    window.setTimeout = new Proxy(window.setTimeout, {
+        apply(target, self, args) {
+            if (args[1] === 17000 && typeof args[0] === 'function' && String(args[0]).includes('[native code]')) {
+                args[1] = 17;
+            }
+            return Reflect.apply(target, self, args);
+        },
+    });
+    // Only what uBlock Origin takes away today: without `playerAds` or
+    // `adBreakHeartbeatParams` YouTube sees the page blocks its ads, and
+    // makes the video wait.
+    const AD_KEYS = ['adPlacements', 'adSlots'];
     const strip = data => {
         if (data && typeof data === 'object') {
             for (const key of AD_KEYS) {
@@ -444,6 +469,17 @@ pub const YOUTUBE_ADS: &str = r#"
     JSON.parse = function (...args) { return strip(parse.apply(this, args)); };
     const json = Response.prototype.json;
     Response.prototype.json = function (...args) { return json.apply(this, args).then(strip); };
+    // Requests whose answer the browser reads as JSON by itself.
+    const response = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+    if (response && response.get) {
+        Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+            ...response,
+            get() {
+                const value = response.get.call(this);
+                return this.responseType === 'json' ? strip(value) : value;
+            },
+        });
+    }
     let initial;
     try {
         Object.defineProperty(window, 'ytInitialPlayerResponse', {
