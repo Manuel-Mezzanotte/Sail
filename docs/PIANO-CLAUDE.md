@@ -1,6 +1,6 @@
 # Sail e Claude — il piano
 
-*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta: le fasi 1 e 2 sono fatte (1° dicembre).*
+*Scritto il 1° dicembre 2026, su richiesta dell'autore. Si aggiorna a ogni fase fatta: le fasi 1, 2 e 3 sono fatte (1° dicembre); la 4, Windows, per ora non si fa.*
 
 L'autore chiede spesso a Claude (l'app di Claude, soprattutto la scheda Code) di cercare qualcosa o di usare un sito. Claude però usa il suo browser integrato, che ha un profilo suo: ogni volta l'autore deve rientrare negli account. Lo stesso succedeva con Arc e Brave. Vuole che Claude usi **Sail**, il suo browser già aperto, con i suoi account già dentro.
 
@@ -92,15 +92,20 @@ Fatta così (dettagli in `HANDOFF.md`, punto 4.12):
 - il bordo arancione fuori dalla pagina, e «Ferma»/«Riprendi» nella barra laterale e nelle impostazioni;
 - «Ferma» rifiuta le chiamate invece di chiudere il collegamento: Claude riceve un messaggio che gli dice di fermarsi e aspettare, e ripartire non richiede niente.
 
-### Fase 3 — Le schede passate e l'app Claude
+### Fase 3 — Le schede passate e l'app Claude *(fatta il 1° dicembre)*
 
 1. «Dai a Claude» dal menu di una scheda: Claude può lavorare su una pagina che l'autore ha già aperto.
 2. L'app di Claude (la chat), con il suo `claude_desktop_config.json`, senza doppioni nella scheda Code.
 3. Le rifiniture viste con l'autore, con Claude vero.
 
-### Fase 4 — Windows
+Fatta così (dettagli in `HANDOFF.md`, punto 4.12):
+- la scheda prestata resta dov'è, nello spazio dell'autore: Claude la vede in `tabs_context` come «lent», con il suo spazio, e la usa per numero (anche in un'altra finestra: la chiamata va alla finestra che la tiene). Non può chiuderla. I suoi dialoghi, permessi e download restano dell'autore, come per ogni sua pagina. Nella barra laterale ha l'asterisco di Claude, che con un clic la riprende; il bordo si accende anche su di lei quando Claude ci lavora. Spegnere il collegamento riprende tutte le schede prestate;
+- la chat ha un interruttore suo, spento di serie, sotto il primo: Sail scrive il ponte in `claude_desktop_config.json` con lo stesso nome, `sail`, perché la scheda Code dell'app legge anche quel file e un nome solo evita i doppioni (la documentazione non dice cosa succede con due nomi uguali). L'app legge i server quando si apre: va riaperta (⌘Q). Il file tiene le sue preferenze, e la voce non ha `type`, che quel file non usa;
+- la prova con Claude vero non è partita: il 1° dicembre l'account dell'autore aveva raggiunto il limite delle 5 ore. Resta da fare con l'autore.
 
-Il ponte e la porta su Windows (`sail.exe --mcp`, una named pipe al posto del socket).
+### Fase 4 — Windows *(per ora no)*
+
+Il ponte e la porta su Windows (`sail.exe --mcp`, una named pipe al posto del socket). **Il 1° dicembre l'autore ha deciso che Windows per ora resta com'è e non si aggiorna.** Le parti per Claude su Windows sono solo segnaposto che dicono «non ancora».
 
 ## Come si prova
 
