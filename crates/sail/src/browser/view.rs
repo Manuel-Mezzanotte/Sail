@@ -955,6 +955,7 @@ impl Browser {
             .as_ref()
             .filter(|renaming| renaming.space == id)
             .map(|renaming| renaming.input.clone());
+        let pill = if space.claude { self.render_claude_pill(cx) } else { None };
         let dots = self.spaces.iter().enumerate().filter(|_| self.spaces.len() > 1).map(|(index, space)| {
             let current = index == self.current;
             let space_id = space.id;
@@ -1060,6 +1061,8 @@ impl Browser {
                     .child(sized_icon("icons/chevron-down.svg", style::faint_text(), 12.))
                     .into_any_element(),
             })
+            // While Claude works: «Ferma»; once stopped: «Riprendi».
+            .children(pill)
             .children(dots)
             .child(
                 div()
@@ -1679,6 +1682,9 @@ impl Browser {
         let device = self.devtools.as_ref().and_then(|tools| tools.device);
 
         let caption = style::draws_window_controls();
+        // Claude is working on the page in view: its edge lights up in
+        // Claude's orange, outside the page, where the page cannot reach.
+        let claude_at_work = self.active.is_some_and(|id| self.is_claude_tab(id)) && crate::claude::working(cx);
         div()
             .relative()
             .flex_1()
@@ -1703,6 +1709,15 @@ impl Browser {
                     .shadow_lg()
                     .border_1()
                     .border_color(style::veil(if style::is_light() { 0.5 } else { 0.07 }))
+                    .when(claude_at_work, |page| {
+                        page.border_color(claude_color()).shadow(vec![gpui::BoxShadow {
+                            color: claude_color().opacity(0.55),
+                            offset: gpui::point(px(0.), px(0.)),
+                            blur_radius: px(16.),
+                            spread_radius: px(1.),
+                            inset: false,
+                        }])
+                    })
                     .overflow_hidden()
                     // ⌘F: the find bar takes the top of the panel, the page
                     // the rest.
@@ -1819,6 +1834,44 @@ fn file_icon(name: &str) -> &'static str {
         Some("mp3" | "wav" | "m4a" | "flac") => "icons/file-music.svg",
         Some("pdf" | "txt" | "md" | "doc" | "docx" | "rtf" | "pages") => "icons/file-text.svg",
         _ => "icons/file.svg",
+    }
+}
+
+impl Browser {
+    /// «Ferma» while Claude works, «Riprendi» once the user stopped it.
+    fn render_claude_pill(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let stopped = crate::claude::stopped(cx);
+        if !stopped && !crate::claude::working(cx) {
+            return None;
+        }
+        let (label, tip_text) = if stopped { ("Riprendi", "Claude può continuare") } else { ("Ferma", "Ferma Claude") };
+        Some(
+            div()
+                .id("claude-stop")
+                .flex_none()
+                .h(px(20.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(!stopped, |pill| pill.bg(claude_color()).text_color(gpui::white()))
+                .when(stopped, |pill| pill.bg(style::veil(0.10)).text_color(style::text()))
+                .cursor_pointer()
+                .hover(|pill| pill.opacity(0.85))
+                .tooltip(tip(tip_text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    if stopped {
+                        crate::claude::resume(cx);
+                    } else {
+                        crate::claude::stop(cx);
+                    }
+                })
+                .child(label)
+                .into_any_element(),
+        )
     }
 }
 

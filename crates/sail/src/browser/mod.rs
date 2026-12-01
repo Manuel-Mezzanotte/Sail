@@ -998,6 +998,9 @@ impl Browser {
             // Claude's space, as from the spaces' menu; `claude on|off`
             // turns the connection on or off, as in the settings.
             "claude-space" => self.show_claude_space(window, cx),
+            // «Ferma» and «Riprendi», as from Claude's space.
+            "claude-stop" => crate::claude::stop(cx),
+            "claude-resume" => crate::claude::resume(cx),
             "claude" => {
                 let on = argument.trim() == "on";
                 crate::settings::update(cx, move |settings| settings.claude = on);
@@ -1523,6 +1526,7 @@ impl Browser {
         let profile = self.profile_for(tab, cx);
         let blocking = blocks_ads(cx, &tab.url);
         let picture = tab.opened() && self.previews.contains_key(&id);
+        let claude = self.is_claude_tab(id);
         let rules = if blocking { adblock_lists(cx) } else { Vec::new() };
         let Some(tab) = self.tab_mut(id) else { return };
         tab.blocking = Some(blocking);
@@ -1538,6 +1542,10 @@ impl Browser {
         web.set_site_zoom(sites::zoom_for(cx, &tab.url));
         if tab.muted {
             web.set_muted(true);
+        }
+        // Claude's page: before it loads, so its first document is too.
+        if claude {
+            web.set_claude(true);
         }
         // An extension's page opens afresh: its history is not worth the
         // risk of a state saved before the extension could serve it.
@@ -1741,6 +1749,9 @@ impl Browser {
         cx: &mut Context<Self>,
     ) {
         let web = page.0;
+        if self.is_claude_tab(opener) {
+            return self.claude_adopt(opener, web, url, window, cx);
+        }
         let space = match self.tab(opener).map(|tab| tab.place) {
             Some(Place::Space(space)) => space,
             _ => self.current_space().id,
@@ -2598,7 +2609,11 @@ impl Browser {
             }
             WebEvent::DownloadStarted { tab, download } => {
                 downloads::started(download, cx);
-                self.downloads_open = true;
+                // Claude's downloads ask the user on the window; the
+                // sidebar stays as it is.
+                let claude = self.is_claude_tab(tab);
+                self.downloads_open |= !claude;
+                self.quiet_close = claude;
                 // A tab opened only for the file has nothing to show.
                 let empty = self.tab(tab).is_some_and(|tab| {
                     tab.place != Place::Favorite
@@ -2607,13 +2622,15 @@ impl Browser {
                 if empty {
                     self.close_tab(tab, window, cx);
                 }
+                self.quiet_close = false;
             }
             WebEvent::DownloadNamed { id, path } => downloads::named(id, path, cx),
             WebEvent::DownloadFinished(id) => downloads::finished(id, cx),
             WebEvent::DownloadFailed { id, resume } => downloads::failed(id, resume, cx),
             WebEvent::DownloadResumed(download) => downloads::resumed(download, cx),
             WebEvent::Attention(id) => {
-                if self.active != Some(id) && self.tab(id).is_some() {
+                // Claude's pages never come in front of the user by themselves.
+                if self.active != Some(id) && self.tab(id).is_some() && !self.is_claude_tab(id) {
                     self.activate(Some(id), window, cx);
                 }
             }
@@ -2639,6 +2656,15 @@ impl Browser {
     /// A page asks for the camera, the microphone or the location: the
     /// answer given once and for all, or a question on its tab.
     fn on_permission(&mut self, request: PermissionRequest, window: &mut Window, cx: &mut Context<Self>) {
+        // Claude's pages get no camera, microphone or location, and ask
+        // the user nothing.
+        if self.is_claude_tab(request.tab) {
+            if let Some(web) = self.tab(request.tab).and_then(|tab| tab.web.clone()) {
+                web.claude_note(format!("The page asked for {}: Sail said no; Claude's tabs never get it.", request.permission.asks_for()));
+            }
+            request.answer(false);
+            return;
+        }
         if let Some(allowed) = sites::permission(cx, &request.site, request.permission) {
             request.answer(allowed);
             return;

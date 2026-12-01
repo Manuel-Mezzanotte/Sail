@@ -120,6 +120,10 @@ impl Browser {
             "get_page_text" | "read_page" | "find" => self.claude_read(tool, arguments, reply, window, cx),
             "screenshot" => self.claude_screenshot(arguments, reply, window, cx),
             "tabs_close" => self.claude_close(arguments, reply, window, cx),
+            "click" | "hover" | "type" | "key" | "scroll" | "form_input" => self.claude_act(tool, arguments, reply, cx),
+            "javascript" => self.claude_javascript(arguments, reply, cx),
+            "read_console" | "read_network" => self.claude_page_read(tool, arguments, reply, cx),
+            "wait" => self.claude_wait(arguments, reply, cx),
             _ => reply.fail(format!("Sail has no tool called {tool}."), cx),
         }
         cx.notify();
@@ -153,7 +157,49 @@ impl Browser {
         if loading {
             said["loading"] = json!(true);
         }
-        serde_json::to_string_pretty(&said).unwrap_or_default()
+        let mut text = serde_json::to_string_pretty(&said).unwrap_or_default();
+        // What the page did meanwhile: dialogs answered, things refused.
+        for note in tab.web.as_ref().map(|web| web.claude_notes()).unwrap_or_default() {
+            text.push('\n');
+            text.push_str(&note);
+        }
+        text
+    }
+
+    /// Claude's tabs, by number.
+    fn claude_tab_ids(&self) -> Vec<TabId> {
+        self.claude_space().map(|space| self.space_tabs(space).map(|tab| tab.id).collect()).unwrap_or_default()
+    }
+
+    /// A page opened by a page of Claude's (`target="_blank"`,
+    /// `window.open`): a tab of Claude's space, and the user's view stays
+    /// where it is unless it shows Claude's space.
+    pub(super) fn claude_adopt(&mut self, opener: TabId, web: std::rc::Rc<platform::WebView>, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.claude_space() else { return };
+        let mut tab = Tab::new(web.tab(), Place::Space(space));
+        tab.url = url;
+        tab.loading = true;
+        tab.opener = Some(opener);
+        tab.muted = true;
+        tab.claude_at = Some(Instant::now());
+        web.set_claude(true);
+        web.set_muted(true);
+        tab.web = Some(web);
+        let id = tab.id;
+        let first = self.tabs.iter().position(|other| other.place == tab.place).unwrap_or(self.tabs.len());
+        self.tabs.insert(first, tab);
+        self.claude_select(id, window, cx);
+    }
+
+    /// The pages of Claude's space stop loading: the user pressed «Ferma».
+    pub fn stop_claude_pages(&mut self, cx: &mut Context<Self>) {
+        for id in self.claude_tab_ids() {
+            if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+                web.stop();
+                web.claude_accept_dialogs(false);
+            }
+        }
+        cx.notify();
     }
 
     /// The tab a call names, among Claude's: the one given, or the one
@@ -404,6 +450,199 @@ impl Browser {
         self.close_tab(id, window, cx);
         self.quiet_close = false;
         reply.text(format!("Tab {id} closed."), cx);
+    }
+}
+
+impl Browser {
+    /// One of Claude's actions in the page (click, hover, type, key,
+    /// scroll, form_input): done by Sail's script in the page, then a
+    /// moment for what it starts, a page loading or a tab opening.
+    fn claude_act(&mut self, tool: &str, arguments: &Value, reply: Reply, cx: &mut Context<Self>) {
+        let id = match self.claude_tab(arguments) {
+            Ok(id) => id,
+            Err(why) => return reply.fail(why, cx),
+        };
+        let (action, call) = match tool {
+            "key" => {
+                let written = arguments.get("keys").and_then(Value::as_str).unwrap_or_default();
+                let keys = match mcp::keys(written) {
+                    Ok(keys) => keys,
+                    Err(why) => return reply.fail(why, cx),
+                };
+                let repeat = arguments.get("repeat").and_then(Value::as_u64).unwrap_or(1).clamp(1, 50);
+                ("press", json!({ "keys": keys, "repeat": repeat }))
+            }
+            "type" => {
+                let Some(text) = arguments.get("text").and_then(Value::as_str) else {
+                    return reply.fail("Say what to type (text).", cx);
+                };
+                ("type", json!({ "text": text, "ref": arguments.get("ref") }))
+            }
+            "form_input" => {
+                let (Some(reference), Some(value)) = (arguments.get("ref").and_then(Value::as_str), arguments.get("value")) else {
+                    return reply.fail("Say which field (ref) and what to put in it (value).", cx);
+                };
+                ("formInput", json!({ "ref": reference, "value": value }))
+            }
+            "click" => ("click", arguments.clone()),
+            "hover" => ("hover", arguments.clone()),
+            _ => ("scroll", arguments.clone()),
+        };
+        let script = platform::scripts::claude_act(action, &call);
+        let accept = mcp::accepts_dialogs(arguments);
+        self.claude_wake(id, cx);
+        self.claude_when_loaded(id, reply, cx, move |browser, id, reply, cx| {
+            let Some(web) = browser.tab(id).and_then(|tab| tab.web.clone()) else {
+                return reply.fail("The tab has no page.", cx);
+            };
+            web.claude_accept_dialogs(accept);
+            let before = browser.claude_tab_ids();
+            let this = cx.entity().downgrade();
+            let app = cx.to_async();
+            web.claude_run(&script, move |outcome| claude_back(&app, &this, id, outcome, before, reply));
+        });
+    }
+
+    /// After an action: what it did, the tabs it opened, and the page as
+    /// it stands once loaded.
+    fn claude_after(&mut self, id: TabId, outcome: Result<String, String>, before: Vec<TabId>, reply: Reply, cx: &mut Context<Self>) {
+        let said = match outcome {
+            Ok(said) => said,
+            Err(why) => {
+                if let Some(web) = self.tab(id).and_then(|tab| tab.web.clone()) {
+                    web.claude_accept_dialogs(false);
+                }
+                let tab = self.claude_tab_said(id);
+                return reply.fail(format!("{why}\n\n{tab}"), cx);
+            }
+        };
+        self.claude_when_loaded(id, reply, cx, move |browser, id, reply, cx| {
+            if let Some(web) = browser.tab(id).and_then(|tab| tab.web.clone()) {
+                web.claude_accept_dialogs(false);
+            }
+            let mut text = said;
+            for opened in browser.claude_tab_ids().into_iter().filter(|tab| !before.contains(tab)) {
+                text.push_str(&format!("\nThe page opened a new tab:\n{}", browser.claude_tab_said(opened)));
+            }
+            text.push_str(&format!("\n\n{}", browser.claude_tab_said(id)));
+            reply.text(text, cx);
+        });
+    }
+
+    /// Claude's code in the page's own world: first as an expression, and
+    /// as statements if it does not parse as one.
+    fn claude_javascript(&mut self, arguments: &Value, reply: Reply, cx: &mut Context<Self>) {
+        let id = match self.claude_tab(arguments) {
+            Ok(id) => id,
+            Err(why) => return reply.fail(why, cx),
+        };
+        let code = arguments.get("code").and_then(Value::as_str).unwrap_or_default().to_string();
+        if code.trim().is_empty() {
+            return reply.fail("Say what code to run.", cx);
+        }
+        let accept = mcp::accepts_dialogs(arguments);
+        self.claude_wake(id, cx);
+        self.claude_when_loaded(id, reply, cx, move |browser, id, reply, cx| {
+            let Some(web) = browser.tab(id).and_then(|tab| tab.web.clone()) else {
+                return reply.fail("The tab has no page.", cx);
+            };
+            web.claude_accept_dialogs(accept);
+            let before = browser.claude_tab_ids();
+            let this = cx.entity().downgrade();
+            let app = cx.to_async();
+            let again = web.clone();
+            web.claude_run_page(&platform::scripts::claude_javascript(&code, false), move |outcome| match outcome {
+                // An error from WebKit: the code is not an expression.
+                Err(_) => again.claude_run_page(&platform::scripts::claude_javascript(&code, true), move |outcome| {
+                    claude_back(&app, &this, id, ran(outcome), before, reply);
+                }),
+                outcome => claude_back(&app, &this, id, ran(outcome), before, reply),
+            });
+        });
+    }
+
+    /// The console or the requests of a page, read in its own world.
+    fn claude_page_read(&mut self, tool: &str, arguments: &Value, reply: Reply, cx: &mut Context<Self>) {
+        let id = match self.claude_tab(arguments) {
+            Ok(id) => id,
+            Err(why) => return reply.fail(why, cx),
+        };
+        let pattern = arguments.get("pattern").and_then(Value::as_str).unwrap_or_default();
+        let script = if tool == "read_console" {
+            let only_errors = arguments.get("only_errors").and_then(Value::as_bool).unwrap_or(false);
+            platform::scripts::claude_console(pattern, only_errors)
+        } else {
+            platform::scripts::claude_network(pattern)
+        };
+        self.claude_wake(id, cx);
+        self.claude_when_loaded(id, reply, cx, move |browser, id, reply, cx| {
+            let Some(web) = browser.tab(id).and_then(|tab| tab.web.clone()) else {
+                return reply.fail("The tab has no page.", cx);
+            };
+            let app = cx.to_async();
+            web.claude_run_page(&script, move |outcome| {
+                app.update(|cx| match outcome {
+                    Ok(read) => reply.text(mcp::cut(&read, mcp::TEXT_LIMIT), cx),
+                    Err(error) => reply.fail(format!("The page could not be read: {error}"), cx),
+                });
+            });
+        });
+    }
+
+    /// A pause for the page, then where it stands.
+    fn claude_wait(&mut self, arguments: &Value, reply: Reply, cx: &mut Context<Self>) {
+        let id = match self.claude_tab(arguments) {
+            Ok(id) => id,
+            Err(why) => return reply.fail(why, cx),
+        };
+        let seconds = arguments.get("seconds").and_then(Value::as_f64).unwrap_or(1.).clamp(0.1, 30.);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs_f64(seconds)).await;
+            let mut waiting = Some(reply);
+            let _ = this.update(cx, |browser, cx| {
+                if let Some(reply) = waiting.take() {
+                    browser.claude_when_loaded(id, reply, cx, |browser, id, reply, cx| reply.text(browser.claude_tab_said(id), cx));
+                }
+            });
+            if let Some(reply) = waiting {
+                cx.update(|cx| reply.fail("Sail's window was closed meanwhile.", cx));
+            }
+        })
+        .detach();
+    }
+}
+
+/// Back from the page to the window after an action, with its answer
+/// given even if the window is gone.
+fn claude_back(
+    app: &gpui::AsyncApp,
+    this: &gpui::WeakEntity<Browser>,
+    id: TabId,
+    outcome: Result<String, String>,
+    before: Vec<TabId>,
+    reply: Reply,
+) {
+    app.update(|cx| {
+        let mut waiting = Some(reply);
+        let _ = this.update(cx, |browser, cx| {
+            if let Some(reply) = waiting.take() {
+                browser.claude_after(id, outcome, before, reply, cx);
+            }
+        });
+        if let Some(reply) = waiting {
+            reply.fail("Sail's window was closed meanwhile.", cx);
+        }
+    });
+}
+
+/// What Claude's code gave: its value, or the error it threw.
+fn ran(outcome: Result<String, String>) -> Result<String, String> {
+    match outcome {
+        Ok(text) => match text.strip_prefix(platform::scripts::CLAUDE_THREW) {
+            Some(error) => Err(format!("The code threw {error}")),
+            None => Ok(format!("Result:\n{}", mcp::cut(&text, mcp::TEXT_LIMIT))),
+        },
+        Err(error) => Err(format!("The code could not run: {error}")),
     }
 }
 

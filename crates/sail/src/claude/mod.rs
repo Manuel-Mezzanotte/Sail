@@ -46,8 +46,47 @@ pub struct ClaudeLink {
     pub claude_code: setup::Status,
     /// Claude Code is being told, or made to forget.
     pub following: bool,
-    /// When Claude last called a tool.
+    /// When Claude last called a tool, and how many calls are running.
     pub last_call: Option<Instant>,
+    pub calls: usize,
+    /// The user stopped Claude («Ferma»): calls are refused until resumed.
+    pub stopped: bool,
+}
+
+/// How long the page's ring stays lit after Claude's last call: the steps
+/// of one task come seconds apart.
+const LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Claude is working in Sail now, or was a moment ago: the ring around its
+/// page is lit, and «Ferma» is offered.
+pub fn working(cx: &App) -> bool {
+    cx.try_global::<ClaudeLink>().is_some_and(|link| {
+        !link.stopped && (link.calls > 0 || link.last_call.is_some_and(|at| at.elapsed() < LINGER))
+    })
+}
+
+/// Claude is stopped by the user.
+pub fn stopped(cx: &App) -> bool {
+    cx.try_global::<ClaudeLink>().is_some_and(|link| link.stopped)
+}
+
+/// «Ferma»: Claude's calls are refused, and its pages stop loading, until
+/// the user resumes.
+pub fn stop(cx: &mut App) {
+    cx.global_mut::<ClaudeLink>().stopped = true;
+    // Later, out of whatever window asked: it may be one of these.
+    cx.defer(|cx| {
+        for browser in library::browsers(cx) {
+            browser.update(cx, |browser, cx| browser.stop_claude_pages(cx));
+        }
+    });
+    cx.refresh_windows();
+}
+
+/// «Riprendi»: Claude may go on.
+pub fn resume(cx: &mut App) {
+    cx.global_mut::<ClaudeLink>().stopped = false;
+    cx.refresh_windows();
 }
 
 impl Global for ClaudeLink {}
@@ -118,6 +157,7 @@ fn close_door(cx: &mut App) {
     }
     link.sessions.clear();
     link.problem = None;
+    link.stopped = false;
     for browser in library::browsers(cx) {
         let handle = browser.read(cx).window_handle();
         let _ = handle.update(cx, |_, window, cx| {
@@ -212,7 +252,16 @@ fn call(reply: Reply, params: &Value, cx: &mut App) {
         let line = mcp::error(&reply.id, mcp::INVALID_PARAMS, &format!("Unknown tool: {name}"));
         return send(reply.session, line, cx);
     }
-    cx.global_mut::<ClaudeLink>().last_call = Some(Instant::now());
+    if stopped(cx) {
+        return reply.fail(
+            "The user stopped you in Sail. Stop here: tell the user what you were doing and wait for them. They can let you go on from Sail.",
+            cx,
+        );
+    }
+    let link = cx.global_mut::<ClaudeLink>();
+    link.last_call = Some(Instant::now());
+    link.calls += 1;
+    cx.refresh_windows();
     let Some(browser) = claude_browser(cx) else {
         return reply.fail("Sail has no window to work in.", cx);
     };
@@ -260,6 +309,16 @@ pub struct Reply {
 impl Reply {
     pub fn done(self, result: Value, cx: &mut App) {
         send(self.session, mcp::answer(&self.id, result), cx);
+        let link = cx.global_mut::<ClaudeLink>();
+        link.calls = link.calls.saturating_sub(1);
+        link.last_call = Some(Instant::now());
+        // The ring goes out a while after the last answer.
+        cx.refresh_windows();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(LINGER + std::time::Duration::from_millis(100)).await;
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
     }
 
     pub fn text(self, text: impl Into<String>, cx: &mut App) {

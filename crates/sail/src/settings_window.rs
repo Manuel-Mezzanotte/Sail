@@ -1594,7 +1594,12 @@ impl SettingsView {
             (None, false) => ("Non collegato".to_string(), true),
         };
         let sessions = crate::claude::sessions(cx);
-        let connected = if sessions.is_empty() { "Nessuna in questo momento".to_string() } else { sessions.join(", ") };
+        let stopped = crate::claude::stopped(cx);
+        let connected = match (stopped, sessions.is_empty()) {
+            (true, _) => "Fermato da te".to_string(),
+            (false, true) => "Nessuna in questo momento".to_string(),
+            (false, false) => sessions.join(", "),
+        };
         let lit = if sessions.is_empty() { style::veil(0.18) } else { hsla(152. / 360., 0.7, 0.42, 1.) };
         blocks.push(group(
             "Collegamento",
@@ -1608,7 +1613,15 @@ impl SettingsView {
                         div().into_any_element()
                     },
                 ),
-                row("Sessioni collegate", Some(&connected), div().size(px(8.)).rounded_full().bg(lit).into_any_element()),
+                row(
+                    "Sessioni collegate",
+                    Some(&connected),
+                    if stopped {
+                        button("claude-resume", "Riprendi", true, false, |_, _, cx| crate::claude::resume(cx)).into_any_element()
+                    } else {
+                        div().size(px(8.)).rounded_full().bg(lit).into_any_element()
+                    },
+                ),
                 row(
                     "Spazio Claude",
                     None,
