@@ -110,6 +110,9 @@ pub struct Settings {
     /// Claude may browse with Sail: Sail opens its door to Claude's bridge
     /// (`sail --mcp`) and shows Claude's space (`claude/`).
     pub claude: bool,
+    /// The Claude app's chat may browse with Sail too
+    /// (`claude_desktop_config.json`).
+    pub claude_chat: bool,
 }
 
 impl Default for Settings {
@@ -141,6 +144,7 @@ impl Default for Settings {
             saved_themes: Vec::new(),
             glass: true,
             claude: false,
+            claude_chat: false,
             focus_sites: None,
             focus_until: None,
             focus_minutes: None,

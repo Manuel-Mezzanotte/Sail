@@ -120,15 +120,19 @@ pub fn sessions(cx: &App) -> Vec<String> {
 /// Opens or closes the door as the settings say.
 fn follow_settings(cx: &mut App) {
     let on = is_on(cx);
-    if on == cx.global::<ClaudeLink>().server.is_some() {
-        return;
-    }
-    if on {
-        open_door(cx);
-    } else {
-        close_door(cx);
+    if on != cx.global::<ClaudeLink>().server.is_some() {
+        if on {
+            open_door(cx);
+        } else {
+            close_door(cx);
+        }
     }
     follow_claude_code(cx);
+}
+
+/// The Claude app's chat has Sail too (its own switch, under the first).
+fn chat_wanted(cx: &App) -> bool {
+    is_on(cx) && cx.global::<Settings>().claude_chat
 }
 
 fn open_door(cx: &mut App) {
@@ -171,8 +175,10 @@ fn close_door(cx: &mut App) {
 /// in step with the connection.
 fn follow_claude_code(cx: &mut App) {
     let on = is_on(cx);
+    let chat = chat_wanted(cx);
     let link = cx.global::<ClaudeLink>();
-    if link.following || (link.claude_code.registered == on && link.claude_code.line == on) {
+    let now = &link.claude_code;
+    if link.following || (now.registered == on && now.line == on && now.chat == chat) {
         return;
     }
     tell_claude_code(cx);
@@ -191,14 +197,15 @@ fn tell_claude_code(cx: &mut App) {
     let on = is_on(cx);
     cx.global_mut::<ClaudeLink>().following = true;
     cx.refresh_windows();
-    let told = cx.background_executor().spawn(async move { setup::follow(on) });
+    let chat = chat_wanted(cx);
+    let told = cx.background_executor().spawn(async move { setup::follow(on, chat) });
     cx.spawn(async move |cx| {
         let status = told.await;
         cx.update(|cx| {
             let link = cx.global_mut::<ClaudeLink>();
             link.claude_code = status;
             link.following = false;
-            if is_on(cx) != on {
+            if is_on(cx) != on || chat_wanted(cx) != chat {
                 follow_claude_code(cx);
             }
             cx.refresh_windows();

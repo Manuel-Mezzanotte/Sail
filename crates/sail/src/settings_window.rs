@@ -1593,6 +1593,9 @@ impl SettingsView {
             (None, false) if status.registered && status.line => ("Pronto: le sessioni nuove usano Sail".to_string(), false),
             (None, false) => ("Non collegato".to_string(), true),
         };
+        let chat = cx.global::<Settings>().claude_chat;
+        // The app reads its servers when it opens.
+        let chat_said = (chat && status.chat).then(|| "Pronto dopo aver riaperto l'app Claude (⌘Q)".to_string());
         let sessions = crate::claude::sessions(cx);
         let stopped = crate::claude::stopped(cx);
         let connected = match (stopped, sessions.is_empty()) {
@@ -1621,6 +1624,12 @@ impl SettingsView {
                     } else {
                         div().size(px(8.)).rounded_full().bg(lit).into_any_element()
                     },
+                ),
+                row(
+                    "Anche nella chat dell'app Claude",
+                    chat_said.as_deref(),
+                    toggle("claude-chat", chat, |_, _, cx| settings::update(cx, |settings| settings.claude_chat = !settings.claude_chat))
+                        .into_any_element(),
                 ),
                 row(
                     "Spazio Claude",

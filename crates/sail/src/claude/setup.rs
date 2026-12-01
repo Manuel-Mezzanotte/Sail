@@ -4,7 +4,11 @@
 //!   (`claude mcp add --scope user sail -- <sail> --mcp`, kept in
 //!   `~/.claude.json`), which the Code tab of the Claude app loads too;
 //! - Sail's line in `~/.claude/CLAUDE.md`, the user's instruction to browse
-//!   with Sail rather than the app's built-in browser.
+//!   with Sail rather than the app's built-in browser;
+//! - with its own switch, the bridge in the Claude app's chat too
+//!   (`claude_desktop_config.json`), under the same name: the app's Code
+//!   tab reads that file as well, and one name keeps it from having Sail
+//!   twice.
 //!
 //! Nothing is done twice: what is already in place is left alone. A trial
 //! Sail (`SAIL_DATA_DIR`) writes in files of its own folder and never runs
@@ -24,6 +28,8 @@ pub struct Status {
     pub registered: bool,
     /// Sail's line is in `CLAUDE.md`.
     pub line: bool,
+    /// The bridge is in the Claude app's chat.
+    pub chat: bool,
     /// What went wrong last, in the user's words.
     pub problem: Option<String>,
 }
@@ -32,6 +38,8 @@ pub struct Status {
 struct Places {
     servers: PathBuf,
     instructions: PathBuf,
+    /// The Claude app's own settings, with its chat's servers.
+    desktop: Option<PathBuf>,
     /// Only in the real Claude: `claude` is run rather than the file
     /// written.
     real: bool,
@@ -43,6 +51,7 @@ fn places() -> Option<Places> {
         return Some(Places {
             servers: home.join(".claude.json"),
             instructions: home.join(".claude").join("CLAUDE.md"),
+            desktop: Some(home.join("claude_desktop_config.json")),
             real: false,
         });
     }
@@ -50,6 +59,7 @@ fn places() -> Option<Places> {
     Some(Places {
         servers: home.join(".claude.json"),
         instructions: home.join(".claude").join("CLAUDE.md"),
+        desktop: platform::claude::claude_desktop_config(),
         real: true,
     })
 }
@@ -68,7 +78,12 @@ fn bridge_entry() -> Option<Value> {
 /// What is in place now, read from the files.
 pub fn status() -> Status {
     let Some(places) = places() else { return Status::default() };
-    Status { registered: registered(&places.servers), line: has_line(&places.instructions), problem: None }
+    Status {
+        registered: registered(&places.servers),
+        line: has_line(&places.instructions),
+        chat: places.desktop.as_deref().is_some_and(registered),
+        problem: None,
+    }
 }
 
 fn registered(servers: &Path) -> bool {
@@ -87,7 +102,7 @@ fn has_line(instructions: &Path) -> bool {
 /// Puts Claude Code in step with the connection: registered and with the
 /// line when on, without both when off. Slow (it may run `claude`): call it
 /// off the main thread.
-pub fn follow(on: bool) -> Status {
+pub fn follow(on: bool, chat: bool) -> Status {
     let Some(places) = places() else {
         return Status { problem: Some("Cartella di Claude non trovata".into()), ..Status::default() };
     };
@@ -103,9 +118,24 @@ pub fn follow(on: bool) -> Status {
     {
         problems.push(problem);
     }
+    // The chat: the app's own file, written by hand as its guide says.
+    let chat = on && chat;
+    if let Some(desktop) = &places.desktop
+        && chat != registered(desktop)
+    {
+        let done = if desktop.parent().is_some_and(Path::is_dir) {
+            edit_servers(desktop, chat)
+        } else {
+            Err("L'app Claude non è installata".into())
+        };
+        if let Err(problem) = done {
+            problems.push(problem);
+        }
+    }
     Status {
         registered: registered(&places.servers),
         line: has_line(&places.instructions),
+        chat: places.desktop.as_deref().is_some_and(registered),
         problem: (!problems.is_empty()).then(|| problems.join(" · ")),
     }
 }
@@ -152,7 +182,14 @@ fn edit_servers(servers: &Path, on: bool) -> Result<(), String> {
     let servers_map = object.entry("mcpServers").or_insert_with(|| json!({}));
     let Some(servers_map) = servers_map.as_object_mut() else { return Err("mcpServers non è un oggetto".into()) };
     if on {
-        servers_map.insert(sail_core::mcp::SERVER_NAME.into(), bridge_entry().ok_or("Sail non trova il suo programma")?);
+        let mut entry = bridge_entry().ok_or("Sail non trova il suo programma")?;
+        // The Claude app's own file knows no `type`: its servers are programs.
+        if servers.file_name().is_some_and(|name| name == "claude_desktop_config.json")
+            && let Some(entry) = entry.as_object_mut()
+        {
+            entry.remove("type");
+        }
+        servers_map.insert(sail_core::mcp::SERVER_NAME.into(), entry);
     } else {
         servers_map.remove(sail_core::mcp::SERVER_NAME);
     }
@@ -209,6 +246,23 @@ mod tests {
         let config: Value = serde_json::from_str(&std::fs::read_to_string(&servers).unwrap()).unwrap();
         assert_eq!(config["mcpServers"]["other"]["command"], "x");
         std::fs::remove_file(&servers).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_claude_apps_file_keeps_its_preferences() {
+        let folder = folder("desktop");
+        let desktop = folder.join("claude_desktop_config.json");
+        std::fs::write(&desktop, r#"{"preferences": {"sidebarMode": "chat"}, "coworkUserFilesPath": "/x"}"#).unwrap();
+        edit_servers(&desktop, true).unwrap();
+        assert!(registered(&desktop));
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(&desktop).unwrap()).unwrap();
+        assert_eq!(config["preferences"]["sidebarMode"], "chat");
+        assert_eq!(config["coworkUserFilesPath"], "/x");
+        assert!(config["mcpServers"]["sail"].get("type").is_none());
+        edit_servers(&desktop, false).unwrap();
+        assert!(!registered(&desktop));
+        std::fs::remove_file(&desktop).unwrap();
         std::fs::remove_dir(&folder).unwrap();
     }
 

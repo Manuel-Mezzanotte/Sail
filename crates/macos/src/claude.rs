@@ -114,6 +114,12 @@ pub fn claude_cli() -> Option<PathBuf> {
     places.into_iter().find(|place| place.is_file())
 }
 
+/// The Claude app's own settings, where its chat finds local servers.
+pub fn claude_desktop_config() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(home.join("Library/Application Support/Claude/claude_desktop_config.json"))
+}
+
 /// Where Claude Code keeps its settings: `~/.claude.json` and `~/.claude/`.
 pub fn claude_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)

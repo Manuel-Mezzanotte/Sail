@@ -77,6 +77,10 @@ pub fn claude_cli() -> Option<PathBuf> {
     None
 }
 
+pub fn claude_desktop_config() -> Option<PathBuf> {
+    None
+}
+
 pub fn claude_home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
 }
