@@ -609,15 +609,25 @@ impl Browser {
         let can_go_back = tab.is_some_and(|tab| tab.can_go_back);
         let can_go_forward = tab.is_some_and(|tab| tab.can_go_forward);
         let opened = tab.is_some_and(Tab::opened);
+        let at_home = self.at_home();
         [
-            // Home: the new tab with its backdrop.
-            icon_button(
-                "home",
-                "icons/house.svg",
-                true,
-                cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)),
-            )
-            .into_any_element(),
+            // Home: a place of its own, lit while there.
+            div()
+                .id("home")
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(at_home, |home| home.bg(style::accent().opacity(0.18)))
+                .when(!at_home, |home| {
+                    home.hover(|home| home.bg(style::veil(0.07))).active(|home| home.bg(style::veil(0.13)))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)))
+                .child(icon("icons/house.svg", if at_home { style::accent() } else { style::muted() }))
+                .into_any_element(),
             icon_button(
                 "back",
                 "icons/arrow-left.svg",

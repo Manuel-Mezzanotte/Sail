@@ -45,6 +45,7 @@ impl Browser {
         };
         let downloading = cx.global::<Downloads>().overall().is_some();
         let sections = self.sections_bounds.clone();
+        let at_home = self.at_home();
         div()
             .w(px(COMPACT_WIDTH))
             .h_full()
@@ -82,8 +83,9 @@ impl Browser {
             )
             .child(
                 square("compact-home")
+                    .when(at_home, |home| home.bg(style::accent().opacity(0.18)))
                     .on_click(cx.listener(|this, _, window, cx| this.on_go_home(&super::GoHome, window, cx)))
-                    .child(sized_icon("icons/house.svg", style::muted(), 17.)),
+                    .child(sized_icon("icons/house.svg", if at_home { style::accent() } else { style::muted() }, 17.)),
             )
             .child(div().my(px(8.)).w(px(28.)).h(px(1.)).flex_none().bg(style::veil(0.10)))
             .child(

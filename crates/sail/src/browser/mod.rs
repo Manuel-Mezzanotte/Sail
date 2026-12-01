@@ -987,6 +987,8 @@ impl Browser {
             }
             "pip" => self.on_toggle_pip(&TogglePictureInPicture, window, cx),
             "pip-dump" => platform::system::describe_pip(),
+            // The house: home, no tab chosen.
+            "home" => self.on_go_home(&GoHome, window, cx),
             // The picture-in-picture window's buttons and lines.
             "pip-do" => platform::system::pip_debug(&argument),
             // Code in the page in view, its result in the log.
@@ -3146,22 +3148,22 @@ impl Browser {
 
     /// ⇧⌘H: home, the new tab with its backdrop: an empty tab of the
     /// space if there is one, else a new one, without the command bar.
+    /// Home is a place of its own, not a tab: no tab is chosen, the start
+    /// page shows, and the house is lit (`at_home`). A tab chosen leaves it.
     pub(super) fn on_go_home(&mut self, _: &GoHome, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab().is_some_and(|tab| !tab.opened()) {
+        if self.at_home() {
             return;
         }
-        let space = self.current_space().id;
-        let empty = self
-            .tabs
-            .iter()
-            .find(|tab| !tab.opened() && tab.place == Place::Space(space))
-            .map(|tab| tab.id);
-        match empty {
-            Some(id) => self.activate(Some(id), window, cx),
-            None => self.open_tab(None, window, cx),
-        }
+        self.activate(None, window, cx);
+        // Back in this space later: home again, not the tab left.
+        self.spaces[self.current].selected = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// At home: no tab chosen, the start page in view.
+    pub(super) fn at_home(&self) -> bool {
+        self.active.is_none()
     }
 
     /// ⌘S: the sidebar never goes away any more; closing it leaves the
