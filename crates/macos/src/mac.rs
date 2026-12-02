@@ -174,6 +174,10 @@ pub struct DelegateIvars {
     /// Claude works in this page (Claude's space): its dialogs answer by
     /// themselves, and what happened is kept for Claude (`notes`).
     claude: Cell<bool>,
+    /// When the user last pressed the mouse or a key in the page (the
+    /// view's, shared): on Claude's pages, a file panel is the user's only
+    /// if they just asked for it.
+    touched: Rc<Cell<Option<Instant>>>,
     /// Claude asked to accept the page's dialogs, for its current action.
     accept_dialogs: Cell<bool>,
     notes: RefCell<Vec<String>>,
@@ -510,7 +514,10 @@ define_class!(
             );
         }
 
-        /// `<input type="file">`: the system's panel, as a sheet.
+        /// `<input type="file">`: the system's panel, as a sheet. On
+        /// Claude's pages only when the user just pressed in the page:
+        /// Claude acts with events from code, never with the real mouse or
+        /// keys, so a panel it asks for is refused and Claude is told.
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
         fn run_open_panel(
             &self,
@@ -519,7 +526,8 @@ define_class!(
             _frame: &WKFrameInfo,
             completion: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
         ) {
-            if self.ivars().claude.get() {
+            let asked_by_user = self.ivars().touched.get().is_some_and(|at| at.elapsed() < USER_ASKED);
+            if self.ivars().claude.get() && !asked_by_user {
                 self.note("The page asked for files to upload: Sail chose none, the user's files are not Claude's. Ask the user.".into());
                 completion.call((null_mut(),));
                 return;
@@ -766,6 +774,7 @@ impl Delegate {
         host: Retained<NSView>,
         floating: Rc<Cell<bool>>,
         video_frame: Rc<RefCell<Option<Retained<WKFrameInfo>>>>,
+        touched: Rc<Cell<Option<Instant>>>,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(DelegateIvars {
@@ -780,6 +789,7 @@ impl Delegate {
             video_frame,
             error_page: RefCell::default(),
             claude: Cell::new(false),
+            touched,
             accept_dialogs: Cell::new(false),
             notes: RefCell::default(),
         });
@@ -1013,7 +1023,13 @@ pub struct PageViewIvars {
     sink: Sink,
     /// Where the right click was, in the page's CSS pixels.
     menu_point: Cell<(f64, f64)>,
+    /// When the user last pressed the mouse or a key here (the delegate's).
+    touched: Rc<Cell<Option<Instant>>>,
 }
+
+/// How long a press of the user's counts as asking for what the page then
+/// opens: WebKit's own time for a gesture to count.
+const USER_ASKED: Duration = Duration::from_secs(5);
 
 define_class!(
     /// `WKWebView`, able to let clicks through to the window behind it.
@@ -1052,6 +1068,19 @@ define_class!(
         fn sail_inspect(&self, _sender: *mut AnyObject) {
             let (x, y) = self.ivars().menu_point.get();
             (self.ivars().sink)(WebEvent::Inspect { tab: self.ivars().tab, x, y });
+        }
+
+        /// The user's press: kept, then the page's as always.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.ivars().touched.set(Some(Instant::now()));
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.ivars().touched.set(Some(Instant::now()));
+            let _: () = unsafe { msg_send![super(self), keyDown: event] };
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
@@ -1370,7 +1399,8 @@ impl WebView {
         keep_cursor_rects_off_pages();
         let floating = Rc::new(Cell::new(false));
         let video_frame = Rc::new(RefCell::new(None));
-        let delegate = Delegate::new(tab, sink.clone(), host.clone(), floating.clone(), video_frame.clone(), mtm);
+        let touched = Rc::new(Cell::new(None));
+        let delegate = Delegate::new(tab, sink.clone(), host.clone(), floating.clone(), video_frame.clone(), touched.clone(), mtm);
         unsafe {
             let world = WKContentWorld::worldWithName(&NSString::from_str(scripts::WORLD), mtm);
             // A page opened by another comes with its opener's
@@ -1390,6 +1420,7 @@ impl WebView {
                 tab,
                 sink,
                 menu_point: Cell::new((0., 0.)),
+                touched,
             });
             let view: Retained<PageView> =
                 msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: config];
@@ -1773,6 +1804,37 @@ impl WebView {
                 &WKContentWorld::pageWorld(MainThreadMarker::from(&*self.view)),
                 Some(&done),
             );
+        }
+    }
+
+    /// A click of the real mouse at `x`, `y` of the page (its CSS pixels,
+    /// from the top left), through the window as the user's: for trials
+    /// (`SAIL_DEBUG`'s `page-click`).
+    pub fn debug_click(&self, x: f64, y: f64) {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let Some(window) = (unsafe { self.view.window() }) else { return };
+        let zoom = unsafe { self.view.pageZoom() * self.view.magnification() }.max(0.01);
+        let height = self.view.bounds().size.height;
+        let y = if self.view.isFlipped() { y * zoom } else { height - y * zoom };
+        let location = self.view.convertPoint_toView(NSPoint::new(x * zoom, y), None);
+        let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+        let event = |kind| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                location,
+                NSEventModifierFlags::empty(),
+                now,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.,
+            )
+        };
+        // The button let go waits in the queue, as when a hand clicks.
+        if let (Some(down), Some(up)) = (event(NSEventType::LeftMouseDown), event(NSEventType::LeftMouseUp)) {
+            window.postEvent_atStart(&up, true);
+            window.sendEvent(&down);
         }
     }
 

@@ -1048,6 +1048,16 @@ impl Browser {
                     web.debug_js(&argument);
                 }
             }
+            // A click of the real mouse on the page in view, at its CSS
+            // pixels: `page-click 120 48`.
+            "page-click" => {
+                let mut numbers = argument.split_whitespace().filter_map(|number| number.parse::<f64>().ok());
+                if let (Some(x), Some(y), Some(web)) =
+                    (numbers.next(), numbers.next(), self.active_tab().and_then(|tab| tab.web.clone()))
+                {
+                    web.debug_click(x, y);
+                }
+            }
             // The buttons of Sail's picture-in-picture window.
             "float-back" | "float-close" => {
                 if let Some(id) = self.floating_tab() {
