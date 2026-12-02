@@ -1328,6 +1328,8 @@ impl Browser {
             let running = item.status == Status::Running;
             let paused = item.status == Status::Paused;
             let detail: SharedString = match item.status {
+                // No folder yet: it waits for the user's choice.
+                Status::Running if item.path.is_none() => "In attesa…".into(),
                 Status::Running => match item.fraction() {
                     Some(fraction) => format!(
                         "{} di {} · {}%",
@@ -1345,6 +1347,7 @@ impl Browser {
                 Status::Done if !item.exists() => "Spostato o eliminato".into(),
                 Status::Done => format_size(item.received.max(0) as u64),
                 Status::Failed => "Non riuscito".into(),
+                Status::Cancelled => "Annullato".into(),
             }
             .into();
             let group = SharedString::from(format!("download-{id}"));
@@ -1449,14 +1452,14 @@ impl Browser {
                         .hover(|button| button.bg(style::veil(0.10)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
-                            if running {
+                            if running || paused {
                                 downloads::cancel(id, cx);
                             } else if let Some(path) = &reveal_path {
                                 downloads::reveal(path);
                             }
                         })
                         .child(icon(
-                            if running { "icons/x.svg" } else { "icons/folder-open.svg" },
+                            if running || paused { "icons/x.svg" } else { "icons/folder-open.svg" },
                             style::muted(),
                         )),
                 )

@@ -36,7 +36,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
-pub use downloads::{Download, downloads_dir, set_ask_where, set_download_folder};
+pub use downloads::{Download, downloads_dir, resume_download, set_ask_where, set_download_folder};
 pub use page::{
     NewPage, WebView, fetch_bytes, fetch_text, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration,
     refresh_cursor, set_focus, set_navigation_options,

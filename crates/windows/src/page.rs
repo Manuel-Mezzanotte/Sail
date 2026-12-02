@@ -767,11 +767,6 @@ impl WebView {
         }
     }
 
-    /// Starts a paused download again; `sink` hears it as `id`.
-    pub fn resume_download(&self, _data: &[u8], id: u64, sink: Sink) {
-        crate::downloads::resume(id, &sink);
-    }
-
     /// A small picture of the page (phase 5, for the tabs' previews).
     /// A small picture of the page as it is now, as PNG, for the preview
     /// of its tab: WebView2's capture, made small.

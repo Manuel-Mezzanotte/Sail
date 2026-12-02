@@ -23,6 +23,8 @@ pub enum Status {
     Paused,
     Done,
     Failed,
+    /// Stopped for good by the user.
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +42,9 @@ pub struct Item {
     /// What WebKit needs to go on with a paused download.
     #[serde(skip)]
     pub resume: Option<Vec<u8>>,
+    /// The profile of the page it came from, to go on in the same one.
+    #[serde(skip)]
+    profile: Option<String>,
 }
 
 impl Item {
@@ -122,7 +127,7 @@ impl Downloads {
     }
 }
 
-pub fn started(download: Download, cx: &mut App) {
+pub fn started(download: Download, profile: Option<String>, cx: &mut App) {
     let downloads = cx.global_mut::<Downloads>();
     downloads.items.insert(
         0,
@@ -135,6 +140,7 @@ pub fn started(download: Download, cx: &mut App) {
             total: -1,
             handle: Some(download),
             resume: None,
+            profile,
         },
     );
     downloads.items.truncate(KEPT + 10);
@@ -173,12 +179,12 @@ pub fn finished(id: u64, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// A download that stopped: paused when WebKit can go on with it.
+/// A download that stopped by itself: paused when WebKit can go on with
+/// it. One the user paused or cancelled keeps what it is.
 pub fn failed(id: u64, resume: Option<Vec<u8>>, cx: &mut App) {
     if let Some(item) = cx.global_mut::<Downloads>().item_mut(id) {
         item.handle = None;
-        // A pause already kept its data; a cancel has none.
-        if item.status != Status::Paused {
+        if item.status == Status::Running {
             item.status = if resume.is_some() { Status::Paused } else { Status::Failed };
             item.resume = resume;
         }
@@ -187,28 +193,40 @@ pub fn failed(id: u64, resume: Option<Vec<u8>>, cx: &mut App) {
 }
 
 /// Pauses a download: WebKit stops it and hands what it needs to go on.
+/// WebKit may answer within the call (a download already over, or one that
+/// had not started): the answer is read on a later turn, never inside the
+/// click that asked.
 pub fn pause(id: u64, cx: &mut App) {
     let Some(item) = cx.global_mut::<Downloads>().item_mut(id) else { return };
     let Some(handle) = item.handle.take() else { return };
     item.status = Status::Paused;
-    let app = cx.to_async();
+    let (answer, answered) = futures::channel::oneshot::channel::<Option<Vec<u8>>>();
     handle.pause(move |resume| {
-        app.update(|cx| {
-            if let Some(item) = cx.global_mut::<Downloads>().item_mut(id) {
-                item.resume = resume;
-                if item.resume.is_none() {
-                    item.status = Status::Failed;
+        let _ = answer.send(resume);
+    });
+    cx.spawn(async move |cx| {
+        let resume = answered.await.unwrap_or(None);
+        cx.update(|cx| {
+            if let Some(item) = cx.global_mut::<Downloads>().item_mut(id)
+                && item.status == Status::Paused
+            {
+                // Nothing to go on with: it stopped for good.
+                if resume.is_none() {
+                    item.status = Status::Cancelled;
                 }
+                item.resume = resume;
             }
             cx.refresh_windows();
         });
-    });
+    })
+    .detach();
     cx.refresh_windows();
 }
 
 /// The data to go on with a paused download, taken for the resume.
-pub fn take_resume(id: u64, cx: &mut App) -> Option<Vec<u8>> {
-    cx.global_mut::<Downloads>().item_mut(id)?.resume.take()
+pub fn take_resume(id: u64, cx: &mut App) -> Option<(Vec<u8>, Option<String>)> {
+    let item = cx.global_mut::<Downloads>().item_mut(id)?;
+    Some((item.resume.take()?, item.profile.clone()))
 }
 
 /// A paused download running again.
@@ -225,12 +243,22 @@ pub fn resumed(download: Download, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Stops a download for good: at once in the list, whatever WebKit says
+/// after (a download still waiting for its folder has nothing to say).
 pub fn cancel(id: u64, cx: &mut App) {
-    if let Some(item) = cx.global_mut::<Downloads>().item_mut(id)
-        && let Some(handle) = &item.handle
-    {
+    let Some(item) = cx.global_mut::<Downloads>().item_mut(id) else { return };
+    if !matches!(item.status, Status::Running | Status::Paused) {
+        return;
+    }
+    // A paused one has no handle left, only what it needed to go on.
+    let handle = item.handle.take();
+    item.status = Status::Cancelled;
+    item.resume = None;
+    // Out of the list's borrow: WebKit may answer within the call.
+    if let Some(handle) = handle {
         handle.cancel();
     }
+    cx.refresh_windows();
 }
 
 /// Takes a finished or failed download off the list; the file stays.
@@ -249,7 +277,9 @@ async fn poll(cx: &mut AsyncApp) {
                 if let Some(handle) = &item.handle {
                     let (received, total) = handle.progress();
                     item.received = received;
-                    item.total = total;
+                    // A download resumed twice may be given only what was
+                    // left as its size: a file never gets smaller.
+                    item.total = total.max(item.total);
                 }
             }
             let running = downloads.running().count();
@@ -263,6 +293,22 @@ async fn poll(cx: &mut AsyncApp) {
             break;
         }
     }
+}
+
+/// For trials: the downloads as the panel shows them, newest first, and
+/// the id of the one at `index`.
+pub fn trial_state(cx: &App) -> String {
+    cx.global::<Downloads>()
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| format!("{index}: {} {:?} {}/{}{}", item.name, item.status, item.received, item.total, if item.resume.is_some() { " (resume data)" } else { "" }))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+pub fn trial_id(index: usize, cx: &App) -> Option<u64> {
+    cx.global::<Downloads>().items.get(index).map(|item| item.id)
 }
 
 /// Opens a downloaded file with its app.

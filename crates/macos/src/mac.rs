@@ -988,14 +988,14 @@ impl Delegate {
     }
 
     fn adopt_download(&self, download: &WKDownload) {
-        // Claude's downloads wait for the user's yes, on the window.
-        let asking = if self.ivars().claude.get() {
+        // Its questions (where to save, Claude's yes) go on the window of
+        // the page it came from, kept now: the page may close first.
+        let window = unsafe { download.webView() }.and_then(|view| view.window());
+        let claude = self.ivars().claude.get();
+        if claude {
             self.note("The page started a download: it waits for the user's yes in Sail.".into());
-            unsafe { download.webView() }.and_then(|view| view.window())
-        } else {
-            None
-        };
-        let download = crate::Download::adopt_asking(download, self.ivars().sink.clone(), asking);
+        }
+        let download = crate::Download::adopt_from(download, self.ivars().sink.clone(), window, claude);
         self.send(WebEvent::DownloadStarted {
             tab: self.ivars().tab,
             download,
@@ -1851,20 +1851,6 @@ impl WebView {
 
     pub fn stop(&self) {
         unsafe { self.view.stopLoading() };
-    }
-
-    /// Starts a paused download again; `sink` hears it as `id`.
-    pub fn resume_download(&self, data: &[u8], id: u64, sink: Sink) {
-        let handler = RcBlock::new(move |download: NonNull<WKDownload>| {
-            // SAFETY: WebKit passes the new download alive.
-            let download = unsafe { download.as_ref() };
-            let download = crate::Download::adopt_as(download, id, sink.clone());
-            sink(WebEvent::DownloadResumed(download));
-        });
-        unsafe {
-            self.view
-                .resumeDownloadFromResumeData_completionHandler(&NSData::with_bytes(data), &handler)
-        };
     }
 
     /// A small picture of the page as it is now, as PNG, for the preview
@@ -2889,6 +2875,7 @@ pub(crate) fn data_store(profile: &str, mtm: MainThreadMarker) -> Option<Retaine
 /// Lets a private window's store go once the window closed.
 pub fn forget_private_store(profile: &str) {
     PRIVATE_STORES.with(|stores| stores.borrow_mut().remove(profile));
+    crate::downloads::forget_resumer(profile);
 }
 
 /// A new profile identifier.

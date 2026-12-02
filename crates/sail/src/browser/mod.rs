@@ -1017,6 +1017,18 @@ impl Browser {
                 }
             }
             "claude-resume" => crate::claude::resume(cx),
+            // The downloads, as the panel's buttons use them: `downloads`
+            // writes them in the log, the others take a row's number.
+            "downloads-state" => eprintln!("sail: downloads {}", downloads::trial_state(cx)),
+            "download-pause" | "download-resume" | "download-cancel" => {
+                if let Some(id) = argument.trim().parse().ok().and_then(|index| downloads::trial_id(index, cx)) {
+                    match command {
+                        "download-pause" => self.on_pause_download(&PauseDownload(id), window, cx),
+                        "download-resume" => self.on_resume_download(&ResumeDownload(id), window, cx),
+                        _ => downloads::cancel(id, cx),
+                    }
+                }
+            }
             // The sections' panel, and one of its rows chosen as a click
             // does: `sections-pick Cronologia`.
             "sections-pick" => {
@@ -2632,7 +2644,8 @@ impl Browser {
                 }
             }
             WebEvent::DownloadStarted { tab, download } => {
-                downloads::started(download, cx);
+                let profile = self.tab(tab).and_then(|tab| self.profile_for(tab, cx));
+                downloads::started(download, profile, cx);
                 // Claude's downloads ask the user on the window; the
                 // sidebar stays as it is.
                 let claude = self.is_claude_tab(tab);

@@ -158,6 +158,12 @@ fn forget(id: u64) {
     OPERATIONS.with_borrow_mut(|operations| operations.remove(&id));
 }
 
+/// Starts a paused download again, as on the Mac: WebView2 keeps the
+/// download itself, so neither the profile nor the data are needed.
+pub fn resume_download(_profile: Option<&str>, _data: &[u8], id: u64, sink: Sink) {
+    resume(id, &sink);
+}
+
 /// Goes on with the paused download `id`; `sink` hears it start again, or
 /// stop for good when WebView2 no longer has it.
 pub(crate) fn resume(id: u64, sink: &Sink) {

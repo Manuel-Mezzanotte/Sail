@@ -285,11 +285,10 @@ impl Browser {
     /// Goes on with a paused download, through any page of this window:
     /// WebKit needs a view to start it again.
     pub(super) fn on_resume_download(&mut self, action: &ResumeDownload, _: &mut Window, cx: &mut Context<Self>) {
-        let web = self.active_tab().and_then(|tab| tab.web.clone()).or_else(|| self.tabs.iter().find_map(|tab| tab.web.clone()));
-        let Some(web) = web else { return };
-        let Some(resume) = crate::downloads::take_resume(action.0, cx) else { return };
+        // No tab needed: the one the file came from is often closed.
+        let Some((resume, profile)) = crate::downloads::take_resume(action.0, cx) else { return };
         let events = self.events.clone();
-        web.resume_download(&resume, action.0, Rc::new(move |event| {
+        platform::resume_download(profile.as_deref(), &resume, action.0, Rc::new(move |event| {
             let _ = events.unbounded_send(event);
         }));
     }

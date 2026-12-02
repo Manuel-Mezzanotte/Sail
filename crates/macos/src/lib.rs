@@ -39,7 +39,7 @@ pub(crate) fn error_text(error: &objc2_foundation::NSError) -> String {
     unsafe { objc2::rc::Retained::from_raw(text) }.map(|text| text.to_string()).unwrap_or_default()
 }
 
-pub use downloads::{Download, downloads_dir, set_ask_where, set_download_folder};
+pub use downloads::{Download, downloads_dir, resume_download, set_ask_where, set_download_folder};
 pub use mac::{
     NewPage, WebView, focus_host, forget_private_store, new_profile_id, opt_out_of_restoration, refresh_cursor,
     fetch_bytes, fetch_text, set_focus, set_navigation_options,

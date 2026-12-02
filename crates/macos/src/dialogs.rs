@@ -69,10 +69,22 @@ pub fn choose_among(
 /// action's button, red, and Annulla.
 /// A question of Sail's with two answers, the first the default and
 /// nothing destructive about it.
-pub fn ask_yes_no(window: &NSWindow, title: &str, message: &str, yes: &str, no: &str, done: impl FnOnce(bool) + 'static) {
-    let Some(mtm) = MainThreadMarker::new() else { return done(false) };
+/// The alert is given back, to end it if the question no longer stands.
+pub fn ask_yes_no(
+    window: &NSWindow,
+    title: &str,
+    message: &str,
+    yes: &str,
+    no: &str,
+    done: impl FnOnce(bool) + 'static,
+) -> Option<Retained<NSAlert>> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        done(false);
+        return None;
+    };
     let alert = alert(mtm, title, message, &[yes, no]);
     present(&alert, window, move |response| done(response == NSAlertFirstButtonReturn));
+    Some(alert)
 }
 
 pub fn confirm_action(
