@@ -1054,10 +1054,6 @@ fn value_color() -> Hsla {
     hsla(200. / 360., 0.70, 0.75, 1.)
 }
 
-fn piece(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
-    div().flex_none().text_color(color).child(text.into()).into_any_element()
-}
-
 /// The chosen element's ancestors, from the top: each a click away.
 fn crumbs(tree: &Tree, path: &[usize], cx: &mut Context<Browser>) -> AnyElement {
     let mut items: Vec<(Vec<usize>, String, bool)> = (0..=path.len())
@@ -1118,23 +1114,27 @@ fn crumbs(tree: &Tree, path: &[usize], cx: &mut Context<Browser>) -> AnyElement 
 #[allow(clippy::too_many_arguments)]
 fn node_row(row: usize, path: &[usize], depth: usize, node: &Node, open: bool, selected: bool, cx: &mut Context<Browser>) -> AnyElement {
     let opens = node.opens();
-    let mut pieces: Vec<AnyElement> = Vec::new();
+    // The row's text, colored, selectable as one line (`selectable.rs`);
+    // the layout badge after it.
+    let mut pieces: Vec<(String, Hsla)> = Vec::new();
+    let mut badge = None;
+    let piece = |text: String, color: Hsla| (text, color);
     let punctuation = style::faint_text();
     let mut hidden = false;
     match node {
         Node::Element { tag, attrs, inline, layout, hidden: is_hidden, .. } => {
             hidden = *is_hidden;
-            pieces.push(piece("<", punctuation));
+            pieces.push(piece("<".into(), punctuation));
             pieces.push(piece(tag.clone(), tag_color()));
             for (name, value) in attrs {
                 pieces.push(piece(format!(" {name}"), name_color()));
                 if !value.is_empty() {
-                    pieces.push(piece("=\"", punctuation));
+                    pieces.push(piece("=\"".into(), punctuation));
                     pieces.push(piece(value.chars().take(MOST_VALUE).collect::<String>(), value_color()));
-                    pieces.push(piece("\"", punctuation));
+                    pieces.push(piece("\"".into(), punctuation));
                 }
             }
-            pieces.push(piece(">", punctuation));
+            pieces.push(piece(">".into(), punctuation));
             match inline {
                 Some(text) => {
                     pieces.push(piece(text.clone(), style::text()));
@@ -1145,7 +1145,7 @@ fn node_row(row: usize, path: &[usize], depth: usize, node: &Node, open: bool, s
                 None => {}
             }
             if !layout.is_empty() {
-                pieces.push(div().flex_none().ml(px(6.)).child(small_badge(layout.clone(), hsla(270. / 360., 0.55, 0.72, 1.))).into_any_element());
+                badge = Some(div().flex_none().ml(px(6.)).child(small_badge(layout.clone(), hsla(270. / 360., 0.55, 0.72, 1.))));
             }
         }
         Node::Text(text) => pieces.push(piece(format!("\"{text}\""), style::text())),
@@ -1214,7 +1214,8 @@ fn node_row(row: usize, path: &[usize], depth: usize, node: &Node, open: bool, s
                         .child(sized_icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, style::faint_text(), 10.))
                 }),
         )
-        .children(pieces)
+        .child(crate::selectable::Selectable::colored(("dom-text", row), pieces).order(row as u64))
+        .children(badge)
         .into_any_element()
 }
 

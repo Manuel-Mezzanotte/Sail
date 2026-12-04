@@ -260,6 +260,43 @@ mod tests {
         assert_eq!(drag(cx, (1., 50.), (299., 70.)), "Stato\n200 OK\nTipo\napplication/json");
     }
 
+    /// The same text inside a panel that stops every press, as the
+    /// developer tools did before the 4th of December.
+    struct Stopping;
+
+    impl Render for Stopping {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(TextSelectionLayer).child(
+                div()
+                    .w(px(300.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(div().h(px(20.)).child(Selectable::new("code", "{\"a\": 1}"))),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_press_stopped_on_the_way_never_starts_a_selection(cx: &mut TestAppContext) {
+        // The selection starts after every element has heard the press:
+        // no element around selectable text may stop it.
+        let (_, cx) = cx.add_window_view(|_, _| Stopping);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert_eq!(drag(cx, (1., 10.), (299., 10.)), "");
+    }
+
+    #[gpui::test]
+    fn a_click_without_dragging_selects_nothing(cx: &mut TestAppContext) {
+        // So a click on a style or an attribute still opens it to edit.
+        let (_, cx) = cx.add_window_view(|_, _| Tools);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        drag(cx, (20., 10.), (20., 10.));
+        assert!(!cx.update(TextSelection::has_selection));
+    }
+
     #[test]
     fn colored_pieces_make_one_text() {
         let line = Selectable::colored("line", [("\"a\"", hsla(0., 0., 1., 1.)), (": ", hsla(0., 0., 0.5, 1.)), ("1", hsla(0.5, 0.5, 0.5, 1.))]);

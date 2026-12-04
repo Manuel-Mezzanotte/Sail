@@ -1123,8 +1123,10 @@ impl Browser {
                 // A press in the tools takes the keyboard from the page, as
                 // in Chrome: ⌘C then copies the text selected here
                 // (`selectable.rs`) and not the page's.
+                // No press is stopped in here: the window's text selection
+                // hears it last, after every element, and a press stopped
+                // on the way never starts one.
                 .capture_any_mouse_down(cx.listener(|this, _, _, _| platform::focus_host(this.host)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .h(px(44.))

@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::super::console::{Arg, value_rows};
 use super::super::{MONO, action_link, chip, field_size, small_badge};
 use super::{Browser, Tree, js_path, json, name_color, tag_color, trim, value_color};
+use crate::selectable::Selectable;
 use crate::style;
 use crate::widgets::sized_icon;
 
@@ -667,6 +668,7 @@ impl Browser {
 
     /// The chosen element in full, under the tree.
     pub(super) fn render_detail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        crate::selectable::start_reading_order();
         let tools = self.devtools.as_ref()?;
         let tree = &tools.tree;
         tree.selected.as_ref()?;
@@ -985,13 +987,17 @@ fn decl_row(rule: &Rule, decl: &Decl, index: (usize, usize, usize), cx: &mut Con
                 .when(faded, |text| text.line_through().opacity(0.5))
                 .when(!read_only, |text| {
                     text.cursor_text().on_click(cx.listener(move |this, _, window, cx| {
+                        // A drag that selected text is not a click to edit.
+                        if gpui_base::TextSelection::has_selection(window, cx) {
+                            return;
+                        }
                         this.start_edit(Edit::Decl { rule: id, name: edited.clone() }, written.clone(), window, cx);
                     }))
                 })
-                .child(div().flex_none().text_color(property_color()).child(SharedString::from(decl.name.clone())))
+                .child(div().flex_none().text_color(property_color()).child(Selectable::new("name", decl.name.clone()).in_reading_order()))
                 .child(div().flex_none().text_color(style::faint_text()).mr(px(5.)).child(":"))
                 .children(css_color(&decl.value).map(|color| div().mr(px(4.)).child(swatch(color))))
-                .child(div().min_w_0().text_color(style::text()).child(SharedString::from(decl.value.clone())))
+                .child(div().min_w_0().text_color(style::text()).child(Selectable::new("value", decl.value.clone()).in_reading_order()))
                 .when(decl.important, |text| text.child(div().ml(px(5.)).text_color(style::danger()).child("!important")))
                 .child(div().text_color(style::faint_text()).child(";")),
         )
@@ -1027,8 +1033,9 @@ fn computed_tab(tree: &Tree, search: &Entity<InputState>, cx: &mut Context<Brows
                 })))
                 .child(div().flex_none().text_size(px(10.5)).text_color(style::faint_text()).child(SharedString::from(count.to_string()))),
         )
-        .children(shown.into_iter().map(|row| {
+        .children(shown.into_iter().enumerate().map(|(at, row)| {
             div()
+                .id(("computed", at))
                 .py(px(3.))
                 .border_b_1()
                 .border_color(style::veil(0.04))
@@ -1042,10 +1049,15 @@ fn computed_tab(tree: &Tree, search: &Entity<InputState>, cx: &mut Context<Brows
                         .flex_wrap()
                         .items_center()
                         .gap(px(4.))
-                        .child(div().flex_none().text_color(property_color()).child(SharedString::from(row.name.clone())))
+                        .child(div().flex_none().text_color(property_color()).child(Selectable::new("name", row.name.clone()).in_reading_order()))
                         .child(div().flex_none().text_color(style::faint_text()).mr(px(2.)).child(":"))
                         .children(css_color(&row.value).filter(|_| row.name.contains("color") || row.name.starts_with("fill") || row.name.starts_with("stroke")).map(swatch))
-                        .child(div().min_w_0().text_color(if row.default { style::muted() } else { style::text() }).child(SharedString::from(row.value.chars().take(400).collect::<String>()))),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_color(if row.default { style::muted() } else { style::text() })
+                                .child(Selectable::new("value", row.value.chars().take(400).collect::<String>()).in_reading_order()),
+                        ),
                 )
                 .when(!row.from.is_empty(), |line| {
                     line.child(
@@ -1209,10 +1221,14 @@ fn attributes_tab(
                         .gap(px(10.))
                         .cursor_text()
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            // A drag that selected text is not a click to edit.
+                            if gpui_base::TextSelection::has_selection(window, cx) {
+                                return;
+                            }
                             this.start_edit(Edit::Attr { name: edited.clone() }, written.clone(), window, cx);
                         }))
-                        .child(div().w(px(130.)).flex_none().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(name_color()).child(SharedString::from(name.clone())))
-                        .child(div().flex_1().min_w_0().text_color(value_color()).child(SharedString::from(value.chars().take(800).collect::<String>()))),
+                        .child(div().w(px(130.)).flex_none().overflow_hidden().whitespace_nowrap().text_color(name_color()).child(Selectable::new("name", name.clone()).in_reading_order()))
+                        .child(div().flex_1().min_w_0().text_color(value_color()).child(Selectable::new("value", value.chars().take(800).collect::<String>()).in_reading_order())),
                 )
                 .child(
                     div()
