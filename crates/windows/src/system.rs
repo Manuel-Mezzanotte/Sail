@@ -114,6 +114,9 @@ pub fn describe_pip() {}
 /// Sail's own picture-in-picture is the Mac's (`pip-do`).
 pub fn pip_debug(_line: &str) {}
 
+/// Trials drive the mouse on the Mac only.
+pub fn debug_drag(_host: NonNull<c_void>, _from: (f64, f64), _to: (f64, f64)) {}
+
 /// Windows' sharing comes later, if it is wanted.
 pub fn share(_host: NonNull<c_void>, _rect: [f64; 4], _address: &str) {}
 

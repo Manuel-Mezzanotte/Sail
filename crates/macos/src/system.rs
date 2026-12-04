@@ -274,6 +274,48 @@ pub fn describe_pip() {
     }
 }
 
+/// A drag of the real mouse on Sail's own window, from `from` to `to`
+/// (points from the top left of `host`): pressed, moved in steps, let go.
+/// For trials (`SAIL_DEBUG`'s `window-drag`), such as selecting text.
+pub fn debug_drag(host: NonNull<c_void>, from: (f64, f64), to: (f64, f64)) {
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
+    use objc2_foundation::NSPoint;
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: Sail passes its window's live NSView.
+    let host = unsafe { host.cast::<NSView>().as_ref() };
+    let Some(window) = host.window() else { return };
+    let height = host.frame().size.height;
+    let event = |kind, (x, y): (f64, f64)| {
+        let location = host.convertPoint_toView(NSPoint::new(x, if host.isFlipped() { y } else { height - y }), None);
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            location,
+            NSEventModifierFlags::empty(),
+            objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.,
+        )
+    };
+    if let Some(down) = event(NSEventType::LeftMouseDown, from) {
+        window.sendEvent(&down);
+    }
+    for step in 1..=8 {
+        let t = f64::from(step) / 8.;
+        let point = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        if let Some(moved) = event(NSEventType::LeftMouseDragged, point) {
+            window.sendEvent(&moved);
+        }
+    }
+    if let Some(up) = event(NSEventType::LeftMouseUp, to) {
+        window.sendEvent(&up);
+    }
+}
+
 /// The share menu of macOS for an address (Messages, Mail, AirDrop,
 /// Notes…), opening below `rect` (from the top left of `host`).
 pub fn share(host: std::ptr::NonNull<c_void>, rect: [f64; 4], address: &str) {

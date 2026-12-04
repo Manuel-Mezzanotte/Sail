@@ -1048,6 +1048,16 @@ impl Browser {
                     web.debug_js(&argument);
                 }
             }
+            // A drag of the real mouse on Sail's own window, in points from
+            // its top left (`window-drag 400 300 700 340`), and the text it
+            // selected, in the log rather than in the clipboard.
+            "window-drag" => {
+                let numbers: Vec<f64> = argument.split_whitespace().filter_map(|number| number.parse().ok()).collect();
+                if let [x1, y1, x2, y2] = numbers[..] {
+                    platform::system::debug_drag(self.host, (x1, y1), (x2, y2));
+                }
+            }
+            "selected-text" => eprintln!("sail: selected «{}»", gpui_base::TextSelection::selected_text(window, cx)),
             // A click of the real mouse on the page in view, at its CSS
             // pixels: `page-click 120 48`.
             "page-click" => {
