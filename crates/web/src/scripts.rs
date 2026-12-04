@@ -423,6 +423,8 @@ pub const GENERIC_HIDE_AGAIN: &str = "window.__sailHideAgain && window.__sailHid
 /// video's own data. Runs in the page's world, at the start of every
 /// youtube.com document, as uBlock's scriptlets do:
 /// - the ad entries are taken out of the JSON the player parses and fetches;
+/// - a video YouTube refuses with its message about ad blockers is asked
+///   again through the player, and the message taken off the page;
 /// - an ad that plays anyway is muted, run to its end and skipped, and the
 ///   sound comes back after it;
 /// - the ad slots in the pages are hidden.
@@ -456,12 +458,28 @@ pub const YOUTUBE_ADS: &str = r#"
     // `adBreakHeartbeatParams` YouTube sees the page blocks its ads, and
     // makes the video wait.
     const AD_KEYS = ['adPlacements', 'adSlots'];
-    const strip = data => {
-        if (data && typeof data === 'object') {
-            for (const key of AD_KEYS) {
-                if (key in data) delete data[key];
+    const stripOne = data => {
+        for (const key of AD_KEYS) {
+            if (key in data) delete data[key];
+        }
+        // The window YouTube may open over a page it thinks blocks its ads.
+        const messages = data.auxiliaryUi && data.auxiliaryUi.messageRenderers;
+        if (messages && typeof messages === 'object') {
+            for (const key of Object.keys(messages)) {
+                if (/enforcementMessageViewModel$/i.test(key)) delete messages[key];
             }
-            if (data.playerResponse && typeof data.playerResponse === 'object') strip(data.playerResponse);
+        }
+        if (data.playerResponse && typeof data.playerResponse === 'object') stripOne(data.playerResponse);
+    };
+    const strip = data => {
+        if (Array.isArray(data)) {
+            // `get_watch`, the request of a video opened from another one,
+            // answers with a list: one of its entries has the player's part.
+            for (const entry of data) {
+                if (entry && typeof entry === 'object' && !Array.isArray(entry)) stripOne(entry);
+            }
+        } else if (data && typeof data === 'object') {
+            stripOne(data);
         }
         return data;
     };
@@ -489,8 +507,63 @@ pub const YOUTUBE_ADS: &str = r#"
         });
     } catch (_) {}
 
+    // YouTube's answer to an account it thinks blocks its ads: no video,
+    // only its message in the player's place
+    // (`playabilityStatus.errorScreen.enforcementMessageViewModel`). On
+    // 4 December 2026 the watch page and `get_watch` gave that answer, while
+    // the player's own request (`loadVideoById`, `/youtubei/v1/player`)
+    // still gave the video: Sail asks again that way, once per video, then
+    // takes the message off the page. uBlock Origin did the same in 2025.
+    let askedAgain = '';
+    const refused = response => !!(response && response.playabilityStatus
+        && response.playabilityStatus.errorScreen
+        && response.playabilityStatus.errorScreen.enforcementMessageViewModel);
+    // A refused answer may come without `videoDetails`; its microformat
+    // still names the video.
+    const videoOf = response => {
+        if (response.videoDetails && response.videoDetails.videoId) return response.videoDetails.videoId;
+        const microformat = response.microformat && response.microformat.playerMicroformatRenderer;
+        return microformat && microformat.externalVideoId;
+    };
+    const startOf = response => {
+        const config = response.playerConfig && response.playerConfig.playbackStartConfig;
+        if (config && config.startSeconds) return config.startSeconds;
+        const time = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(new URLSearchParams(location.search).get('t') || '');
+        return time ? (+time[1] || 0) * 3600 + (+time[2] || 0) * 60 + (+time[3] || 0) : 0;
+    };
+    const askAgain = () => {
+        const page = document.querySelector('ytd-watch-flexy');
+        const player = document.getElementById('movie_player');
+        const id = new URLSearchParams(location.search).get('v');
+        if (!page || !player || !id || typeof player.getPlayerResponse !== 'function') return;
+        // The window with YouTube's message, should it open anyway.
+        for (const dialog of document.querySelectorAll('tp-yt-paper-dialog[opened]')) {
+            if (dialog.querySelector('ytd-enforcement-message-view-model') && typeof dialog.close === 'function') {
+                dialog.close();
+                player.playVideo();
+            }
+        }
+        const response = player.getPlayerResponse();
+        if (!response || videoOf(response) !== id) return;
+        if (refused(response)) {
+            if (askedAgain === id) return;
+            askedAgain = id;
+            player.loadVideoById({ videoId: id, startSeconds: startOf(response) });
+        } else if (askedAgain === id) {
+            // The video came, but the page still thinks there is none.
+            if (page.hasAttribute('player-unavailable')) page.removeAttribute('player-unavailable');
+            if (!page.hasAttribute('sail-unblocked')) page.setAttribute('sail-unblocked', '');
+        }
+    };
+    document.addEventListener('yt-navigate-start', () => {
+        askedAgain = '';
+        const page = document.querySelector('ytd-watch-flexy');
+        if (page) page.removeAttribute('sail-unblocked');
+    });
+
     let mutedForAd = false;
     setInterval(() => {
+        askAgain();
         const player = document.querySelector('.html5-video-player');
         const video = player && player.querySelector('video');
         if (!video) return;
@@ -514,7 +587,8 @@ pub const YOUTUBE_ADS: &str = r#"
         ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer,
         ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-player-legacy-desktop-watch-ads-renderer,
         #masthead-ad, #player-ads, .ytp-ad-overlay-container, ytd-merch-shelf-renderer,
-        ytd-rich-item-renderer:has(ytd-ad-slot-renderer) { display: none !important; }`;
+        ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+        ytd-watch-flexy[sail-unblocked] #error-screen { display: none !important; }`;
     (document.head || document.documentElement).appendChild(style);
 })();
 "#;
