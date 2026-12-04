@@ -40,6 +40,7 @@ mod passwords;
 mod popover;
 mod paths;
 mod peek;
+mod selectable;
 mod services;
 mod settings;
 mod sky;

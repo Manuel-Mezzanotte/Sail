@@ -16,6 +16,7 @@ futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+gpui-base.workspace = true
 gpui-kit-assets.workspace = true
 raw-window-handle.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -36,6 +37,11 @@ sail-windows = { path = "../windows" }
 # The icon, manifest and version inside sail.exe (build.rs).
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
+
+# GPUI's test windows, for the selectable text's tests (they draw without
+# the screen).
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

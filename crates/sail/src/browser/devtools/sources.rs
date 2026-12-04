@@ -681,7 +681,9 @@ pub(super) fn code_line(number: usize, line: &str, kind: &str, gutter: f32, stat
                 .text_color(style::faint_text())
                 .child(SharedString::from(number.to_string())),
         )
-        .children(colored(line, kind, state).into_iter().map(|(text, color)| div().flex_none().text_color(color).child(SharedString::from(text))))
+        // One selectable text per line, in the line's order: a selection
+        // over several lines copies them one per line.
+        .child(crate::selectable::Selectable::colored(("code", number), colored(line, kind, state)).order(number as u64))
         .into_any_element()
 }
 

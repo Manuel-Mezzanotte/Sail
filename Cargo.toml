@@ -12,6 +12,9 @@ publish = false
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
 gpui-component = "=0.9.1"
+# The window's text selection (its layer is in every window's Root), for
+# text that can be selected and copied: `selectable.rs`.
+gpui-base = "=0.9.1"
 gpui-kit-assets = "=0.9.1"
 
 futures = "0.3.31"

@@ -18,6 +18,8 @@ use sail_core::downloads::format_size;
 use platform::ResourceEvent;
 use serde_json::Value;
 
+use crate::selectable::Selectable;
+
 use super::sources::{Highlight, code_line};
 use super::{Browser, Devtools, Kind, Level, Line, MONO, Request, chip, empty, now, seconds, small_badge, tool_button};
 use crate::style;
@@ -716,6 +718,7 @@ impl Browser {
     // MARK: A request in full
 
     pub(super) fn render_request_detail(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        crate::selectable::start_reading_order();
         let Some(tools) = self.devtools.as_ref() else { return empty("") };
         let Some(request) = tools.requests.get(index).cloned() else { return empty("") };
         let tab = tools.detail_tab;
@@ -952,8 +955,10 @@ impl Browser {
                     })),
             )
             .child(
+                // Each response its own list, so a selection stays with
+                // the response it was made in.
                 uniform_list(
-                    "response-lines",
+                    ("response-lines", index),
                     count,
                     cx.processor(move |this: &mut Browser, range: Range<usize>, _, _| {
                         let Some(view) = this.devtools.as_ref().and_then(|tools| tools.response_view.as_ref()) else { return Vec::new() };
@@ -1035,11 +1040,14 @@ fn section(title: String, rows: Vec<AnyElement>) -> AnyElement {
                 .text_color(style::faint_text())
                 .child(SharedString::from(title.to_uppercase())),
         )
-        .children(rows)
+        // Numbered, so the same header twice (`set-cookie`) keeps its own
+        // selectable text.
+        .children(rows.into_iter().enumerate().map(|(at, row)| div().id(("row", at)).child(row)))
         .into_any_element()
 }
 
-/// A row of name and value, the value wrapping.
+/// A row of name and value, the value wrapping; both can be selected and
+/// copied (`selectable.rs`), as in Chrome.
 fn pair(name: &str, value: &str, color: Option<Hsla>) -> AnyElement {
     div()
         .px(px(12.))
@@ -1048,8 +1056,14 @@ fn pair(name: &str, value: &str, color: Option<Hsla>) -> AnyElement {
         .gap(px(10.))
         .font_family(MONO)
         .text_size(px(11.5))
-        .child(div().w(px(150.)).flex_none().text_color(hsla(30. / 360., 0.80, 0.72, 1.)).child(SharedString::from(name.to_string())))
-        .child(div().flex_1().min_w_0().text_color(color.unwrap_or(style::text())).child(SharedString::from(value.chars().take(4000).collect::<String>())))
+        .child(div().w(px(150.)).flex_none().text_color(hsla(30. / 360., 0.80, 0.72, 1.)).child(Selectable::new("name", name.to_string()).in_reading_order()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(color.unwrap_or(style::text()))
+                .child(Selectable::new("value", value.chars().take(4000).collect::<String>()).in_reading_order()),
+        )
         .into_any_element()
 }
 

@@ -1120,6 +1120,10 @@ impl Browser {
                 .border_color(style::veil(0.09))
                 .bg(style::color(style::DESK_BOTTOM))
                 .text_color(style::text())
+                // A press in the tools takes the keyboard from the page, as
+                // in Chrome: ⌘C then copies the text selected here
+                // (`selectable.rs`) and not the page's.
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| platform::focus_host(this.host)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
@@ -1278,7 +1282,8 @@ impl Browser {
                         div()
                             .font_family(MONO)
                             .text_size(px(11.5))
-                            .child(SharedString::from(line.text.chars().take(6000).collect::<String>()))
+                            // The whole message, to select and copy a piece.
+                            .child(crate::selectable::Selectable::new("console-message", line.text.chars().take(6000).collect::<String>()))
                             .into_any_element(),
                     );
                 }
