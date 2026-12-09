@@ -958,12 +958,12 @@ impl SettingsView {
                 list_card(vec![
                     row(
                         "Addormenta dopo",
-                        Some("Una scheda che dorme libera la memoria e torna dov'era."),
+                        Some("Una scheda che dorme libera la memoria e si ricarica quando ci torni. Con «Mai» restano tutte sveglie, preferiti compresi."),
                         dropdown("sleep", sleep_label(settings.sleep_after_minutes), sleep, cx).into_any_element(),
                     ),
                     row(
                         "Sveglie al massimo",
-                        Some("Le altre dormono subito; i preferiti dopo 5 minuti, gli altri spazi dopo 2."),
+                        Some("Le altre dormono dopo 30 secondi; i preferiti dopo 5 minuti, gli altri spazi dopo 2. Con «Mai» non conta."),
                         dropdown("awake", awake_label(settings.max_awake_tabs), awake, cx).into_any_element(),
                     ),
                     row(
