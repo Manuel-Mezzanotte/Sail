@@ -425,6 +425,8 @@ pub const GENERIC_HIDE_AGAIN: &str = "window.__sailHideAgain && window.__sailHid
 /// - the ad entries are taken out of the JSON the player parses and fetches;
 /// - a video YouTube refuses with its message about ad blockers is asked
 ///   again through the player, and the message taken off the page;
+/// - a video YouTube keeps black and loading is asked again through the
+///   player as uBlock Origin does, and the playlist given back to it;
 /// - an ad that plays anyway is muted, run to its end and skipped, and the
 ///   sound comes back after it;
 /// - the ad slots in the pages are hidden.
@@ -450,6 +452,24 @@ pub const YOUTUBE_ADS: &str = r#"
         apply(target, self, args) {
             if (args[1] === 17000 && typeof args[0] === 'function' && String(args[0]).includes('[native code]')) {
                 args[1] = 17;
+            }
+            return Reflect.apply(target, self, args);
+        },
+    });
+    // The player's next request for this video asks it as uBlock Origin
+    // does when a video is kept waiting: `params: "eAFgAQ"`, and
+    // `#reloadxhr` at the end of the referer (see `unstick` below).
+    let quickly = '';
+    window.JSON.stringify = new Proxy(window.JSON.stringify, {
+        apply(target, self, args) {
+            const request = args[0];
+            if (quickly && request && typeof request === 'object' && request.attestationRequest && request.videoId === quickly) {
+                quickly = '';
+                request.params = 'eAFgAQ';
+                const playback = request.playbackContext && request.playbackContext.contentPlaybackContext;
+                if (playback && typeof playback.referer === 'string' && !playback.referer.endsWith('#reloadxhr')) {
+                    playback.referer += '#reloadxhr';
+                }
             }
             return Reflect.apply(target, self, args);
         },
@@ -531,6 +551,36 @@ pub const YOUTUBE_ADS: &str = r#"
         const time = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(new URLSearchParams(location.search).get('t') || '');
         return time ? (+time[1] || 0) * 3600 + (+time[2] || 0) * 60 + (+time[3] || 0) : 0;
     };
+    // A video asked again through the player (`loadVideoById`) leaves the
+    // page's playlist out of the player, and «next» would not follow it
+    // (seen on 9 December 2026). Once the video has its picture, the page's
+    // playlist manager gives it back, as uBlock Origin does.
+    let relist = '';
+    const askPlayer = (player, id, start, quick) => {
+        relist = typeof player.getPlaylistId === 'function' && player.getPlaylistId() ? id : '';
+        if (quick) quickly = id;
+        player.loadVideoById({ videoId: id, startSeconds: start });
+    };
+    const giveListBack = player => {
+        if (!relist) return;
+        const data = typeof player.getVideoData === 'function' && player.getVideoData();
+        if (!data || data.video_id !== relist) {
+            relist = '';
+            return;
+        }
+        const video = player.querySelector('video');
+        if (!video || video.videoWidth === 0) return;
+        relist = '';
+        if (player.getPlaylistId()) return;
+        const manager = document.querySelector('yt-playlist-manager');
+        const list = manager && typeof manager.getPlaylistData === 'function' && manager.getPlaylistData();
+        if (list && typeof manager.setPlaylistData === 'function') {
+            manager.setPlaylistData(list);
+            if (typeof manager.setPlayerPlaybackControlData === 'function') {
+                manager.setPlayerPlaybackControlData({ playlistPanelRenderer: list });
+            }
+        }
+    };
     const askAgain = () => {
         const page = document.querySelector('ytd-watch-flexy');
         const player = document.getElementById('movie_player');
@@ -548,15 +598,47 @@ pub const YOUTUBE_ADS: &str = r#"
         if (refused(response)) {
             if (askedAgain === id) return;
             askedAgain = id;
-            player.loadVideoById({ videoId: id, startSeconds: startOf(response) });
+            askPlayer(player, id, startOf(response), false);
         } else if (askedAgain === id) {
             // The video came, but the page still thinks there is none.
             if (page.hasAttribute('player-unavailable')) page.removeAttribute('player-unavailable');
             if (!page.hasAttribute('sail-unblocked')) page.setAttribute('sail-unblocked', '');
         }
     };
+    // The wait: on 9 December 2026 YouTube kept the author's videos black
+    // and loading for 13–25 seconds, about as long as the ads Sail took away,
+    // without asking for a single piece of the video (the old 17-second
+    // timer above was not used). Asked again through the player with
+    // uBlock Origin's `params: "eAFgAQ"` (see `quickly`), the video came
+    // about a second later, 4 times out of 4; asked again plainly, after
+    // 5–13 seconds. Sail does that, once per video and page, when a video
+    // has had no picture for 1.5 seconds while loading.
+    const unstuck = new Set();
+    let stuck = { id: '', since: 0 };
+    const unstick = player => {
+        const video = player.querySelector('video');
+        const data = typeof player.getVideoData === 'function' && player.getVideoData();
+        const id = data && data.video_id;
+        if (!video || !id || unstuck.has(id) || typeof player.loadVideoById !== 'function') return;
+        const waiting = player.getPlayerState() === 3 && video.videoWidth === 0 && video.currentTime === 0
+            && !player.classList.contains('ad-showing');
+        if (!waiting) {
+            stuck = { id: '', since: 0 };
+            return;
+        }
+        if (stuck.id !== id) {
+            stuck = { id, since: Date.now() };
+            return;
+        }
+        if (Date.now() - stuck.since < 1500) return;
+        unstuck.add(id);
+        const response = typeof player.getPlayerResponse === 'function' && player.getPlayerResponse();
+        askPlayer(player, id, response ? startOf(response) : 0, true);
+    };
     document.addEventListener('yt-navigate-start', () => {
         askedAgain = '';
+        unstuck.clear();
+        relist = '';
         const page = document.querySelector('ytd-watch-flexy');
         if (page) page.removeAttribute('sail-unblocked');
     });
@@ -564,6 +646,11 @@ pub const YOUTUBE_ADS: &str = r#"
     let mutedForAd = false;
     setInterval(() => {
         askAgain();
+        const main = document.getElementById('movie_player');
+        if (main) {
+            unstick(main);
+            giveListBack(main);
+        }
         const player = document.querySelector('.html5-video-player');
         const video = player && player.querySelector('video');
         if (!video) return;
