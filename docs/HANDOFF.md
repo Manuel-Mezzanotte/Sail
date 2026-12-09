@@ -763,7 +763,7 @@ Una pagina è il costo più grosso di Sail (da 40 a 700 MB, misurato il 27 novem
 - un **preferito** lasciato da **5 minuti** e una scheda di **un altro spazio** da **2**, se l'attesa scelta è più lunga;
 - un **tetto di schede sveglie** per finestra (`max_awake_tabs`, di serie **4**): oltre, dormono quelle usate meno di recente, purché lasciate da almeno 30 secondi, così andare avanti e indietro fra poche schede non le ricarica.
 
-Non dormono mai la scheda in vista, quella accanto nella vista divisa, il video agganciato, e tutto ciò che suona o è in PiP; contano comunque nel tetto. Con «Mai» non dorme nessuna scheda. Le scelte sono nelle impostazioni, sezione Schede.
+Non dormono mai la scheda in vista, quella accanto nella vista divisa, il video agganciato, e tutto ciò che suona o è in PiP; contano comunque nel tetto. Con «Mai» non dorme nessuna scheda, preferiti compresi, nemmeno con la memoria in avviso (dal 9 dicembre, punto sotto). Le scelte sono nelle impostazioni, sezione Schede.
 
 Addormentare una scheda vuol dire salvare il suo `interactionState` e **chiudere la sua `WKWebView`**, liberando il processo della pagina. Quando la si sceglie, Sail crea una vista nuova e le ridà lo stato salvato: WebKit ricarica la pagina dov'era. Nella barra laterale le schede addormentate hanno il testo più chiaro, i preferiti addormentati sono più trasparenti.
 
@@ -772,8 +772,8 @@ Addormentare una scheda vuol dire salvare il suo `interactionState` e **chiudere
 #### Il sonno quando la memoria scarseggia
 
 - **Le schede dormono prima quando la memoria scarseggia:** a ogni controllo, ogni 30 secondi, Sail legge la pressione sulla memoria che macOS dà alle app (`kern.memorystatus_vm_pressure_level`, `system::memory_pressure`).
-  - Con «avviso» una scheda ferma dorme dopo al massimo un minuto, anche con «Mai».
-  - Con «critica» dorme subito, sempre che non sia in vista e non suoni (`core::sleep_wait`, con i test).
+  - Con «avviso» una scheda ferma dorme dopo al massimo un minuto, **ma non con «Mai»** (dal 9 dicembre). Prima dormiva anche con «Mai»: l'autore si lamentava delle schede che, lasciate per poco, si ricaricavano piano quando ci tornava, e il suo Mac (24 GB) segna «avviso» per ore di fila (35 controlli su 84 il 7 e l'8 dicembre, dal registro della memoria). Chi sceglie «Mai» ha scelto proprio contro quei ricaricamenti.
+  - Con «critica» dorme subito, sempre che non sia in vista e non suoni, anche con «Mai» (`core::sleep_wait`, con i test): lì macOS sta per chiudere le pagine da sé, e una scheda addormentata da Sail almeno torna dov'era. Nel registro dell'autore «critica» non compare mai.
 
 #### La cronologia e i suggerimenti
 
@@ -1517,6 +1517,7 @@ Primo push su richiesta: `develop` e `main` su GitHub.
 - **30 novembre:** l'adblock su tutti i siti con le sue eccezioni (`71baca2`); le password solo su https, dietro Touch ID, chieste in un riquadro di vetro (`f8037d6`, `ce8e445`); il PiP di Sail, rifatto più volte nella giornata (da `e5c3747` a `f6817cc`, punto 4.3); gli strumenti che illuminano la pagina solo indicando (`622a66d`).
 - **1° dicembre:** la Home come posto suo (`1c45b34`), indietro e avanti con la barra compatta e dai tasti del mouse (`170ce00`), le icone disegnate dalla pagina (`d6a5364`); poi, su richiesta dell'autore, il piano per Claude (`384f580`), la sua fase 1, la fase 2 (le azioni) e la fase 3 (le schede prestate e la chat; punto 4.12).
 - **2 dicembre:** i download, dopo la segnalazione dell'autore (`9523860`, punto 4.5): pausa e × che non chiudono più Sail, i pannelli «Salva» uno alla volta, la ripresa senza schede e sempre dai dati della prima pausa. Poi il pannello dei file che si apre anche nelle schede di Claude, se l'ha chiesto l'autore (`93dd9e4`, punto 4.12).
+- **9 dicembre:** «Mai» nelle schede ferme vale anche con la memoria in avviso: le schede restano tutte sveglie, preferiti compresi (punto «Il sonno quando la memoria scarseggia»).
 - **4 dicembre:** il testo degli strumenti che si seleziona e si copia, come in Chrome (`271981e`; poi `d7b86bc`: il pannello fermava ogni pressione e non si selezionava nulla, e gli Elementi; punto 4.10). YouTube rifiutava i video dell'autore con il suo messaggio sui blocchi degli annunci: Sail li richiede al lettore e toglie il messaggio (punto «Le pubblicità di YouTube e Twitch»).
 
 ### Come è stato verificato
@@ -1584,6 +1585,7 @@ Le prove dei primi giorni, nel dettaglio:
 ### Subito: le prove a mano
 
 Cose che non si potevano provare senza mouse e tastiera nella finestra, o senza toccare i dati veri. Vanno chieste all'autore, o provate con lui. Le più recenti prima:
+- **del 9 dicembre, le schede sempre sveglie:** con «Addormenta dopo: Mai» nelle impostazioni, lasciare per un po' più di 4 schede, un preferito e una scheda di un altro spazio, anche mentre il registro della memoria segna «warning», e tornarci: nessuna deve ricaricarsi. Guardare anche nel registro quanta memoria prendono le pagine tutte sveglie;
 - **del 4 dicembre, YouTube:** nella Sail riaperta, con l'account dell'autore: un video aperto da zero (anche con `&t=`) e uno aperto da un altro devono partire senza il messaggio sui blocchi degli annunci; un video davvero privato o rimosso deve mostrare il suo errore; un video di una playlist, per vedere se la playlist continua. Prima della Sail riaperta lo script nuovo era stato provato solo eseguendolo a mano nella scheda di Claude (la parte che richiede il video) e con `node` (la parte che pulisce le risposte);
 - **del 4 dicembre, il testo degli strumenti:** nella Sail installata, con gli strumenti aperti e la pagina che aveva la tastiera: trascinare su un pezzo della Risposta JSON, delle intestazioni, delle Sorgenti e del messaggio aperto della Console; ⌘C e incollarlo altrove (deve uscire solo il pezzo, una riga per riga); che i clic su righe, schede e pulsanti degli strumenti funzionino come prima, e che dopo un clic nella pagina ⌘C copi di nuovo dalla pagina;
 - **del 2 dicembre, i download:** nella Sail installata, con file veri e grandi: pausa e ripresa più volte (il file deve aprirsi intero), × su uno in corso e su uno in pausa, un download fermo (il server che non risponde più) e subito un altro che deve partire; con «Chiedi dove salvare» acceso, due download di fila (il secondo pannello solo dopo il primo) e «Annulla» nel pannello. Un download annullato lascia il pezzo di file già scaricato nella cartella, come prima: se l'autore lo vuole togliere, è una scelta da fargli fare;
